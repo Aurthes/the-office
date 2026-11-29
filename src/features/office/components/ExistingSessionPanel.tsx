@@ -17,6 +17,7 @@ import { SessionWorkspace } from "./SessionWorkspace";
 import { SessionListDivider } from "./SessionListDivider";
 import type { SessionAsset } from "./SessionControls";
 import { SessionVoiceHistory } from "./SessionVoice";
+import { SessionSubagents } from "./SessionSubagents";
 import { SessionTranscript } from "./SessionTranscript";
 import { useUiText } from "@/lib/i18n/ui-language";
 import { OfficeCodexAccount } from "./OfficeCodexAccount";
@@ -328,7 +329,7 @@ export function ExistingSessionPanel({ client, threadId, active = true, focusMod
     event.currentTarget.closest("details")?.removeAttribute("open");
     setCharacterMode(mode);
   };
-  return <LibraryContext.Provider value={{ departmentId: sessionDepartment(threadId, organization, gateway), scope: `${gateway}:${threadId}`, saved: librarySaved, inFlight: libraryInFlight, open: () => { setLibraryRequest(n=>n+1); setWorkspaceOpen(true); onOpenWorkspace?.(); } }}><SessionPreviewContext.Provider value={openPreview}><section className="session-panel relative flex min-h-0 min-w-0 flex-1 flex-col text-white" aria-label={t("Codex session")}>
+  return <SessionSubagents key={threadId} client={client} threadId={threadId}><LibraryContext.Provider value={{ departmentId: sessionDepartment(threadId, organization, gateway), scope: `${gateway}:${threadId}`, saved: librarySaved, inFlight: libraryInFlight, open: () => { setLibraryRequest(n=>n+1); setWorkspaceOpen(true); onOpenWorkspace?.(); } }}><SessionPreviewContext.Provider value={openPreview}><section className="session-panel relative flex min-h-0 min-w-0 flex-1 flex-col text-white" aria-label={t("Codex session")}>
     {shownMessageTarget ? <SessionMessageLocation client={client} target={shownMessageTarget} onClose={messageTarget && onCloseMessage ? onCloseMessage : () => setQuestionTarget(null)} headerStart={headerStart} /> : null}
     <div inert={Boolean(shownMessageTarget) || refreshOpen} aria-hidden={Boolean(shownMessageTarget) || refreshOpen} className="flex min-h-0 flex-1 flex-col">
     <header className="session-panel-header flex shrink-0 items-center gap-2 border-b border-white/10 px-3 py-2">
@@ -419,5 +420,5 @@ export function ExistingSessionPanel({ client, threadId, active = true, focusMod
     </div>
     </div>
     {refreshOpen ? <SessionRefresh onOpenAgentState={openRefreshState} key={threadId} client={client} threadId={threadId} intent={nextIntent} onIntent={intent => setNextTopic(intent ? { ownerId: threadId, intent } : null)} onClose={() => setRefreshOpen(false)} /> : null}
-  </section></SessionPreviewContext.Provider></LibraryContext.Provider>;
+  </section></SessionPreviewContext.Provider></LibraryContext.Provider></SessionSubagents>;
 }
