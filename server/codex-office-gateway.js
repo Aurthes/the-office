@@ -22,7 +22,7 @@ const { CodexSessionControls } = require("./codex-session-controls");
 const { CodexSessionStream } = require("./codex-session-stream");
 const { CodexSessionWorkspace } = require("./codex-session-workspace");
 const { CodexOfficeVoice } = require("./codex-office-voice");
-const { loadConversationHistoryPage } = require("./codex-session-history");
+const { loadConversationHistoryPage, loadContinuousHistoryPage } = require("./codex-session-history");
 const { createOfficeDictation } = require("./office-model-services");
 const { createOfficeVoicePreviews } = require("./office-voice-previews");
 const { CodexSessionPredictions } = require("./codex-session-predictions");
@@ -413,7 +413,9 @@ const methods = {
   "sessions.preview": async p => ({ ts: Date.now(), previews: (p.keys || []).map(key => ({ key, status: "empty", items: [] })) }),
   "chat.history": async p => ({ sessionKey: p.sessionKey, ...await history(String(p.sessionKey).split(":")[1], p.cursor) }),
   "session.subagent.history": p => subagents.history(p),
-  "session.history": p => history(p.threadId, p.cursor, p.historyEpoch, p.conversationVersion),
+  "session.history": p => p.continuous
+    ? loadContinuousHistoryPage({ store, controls, replyContext, userSends, journalUnavailable: () => { controls.state(p.threadId).version++; stream.changed(p.threadId); } }, p.threadId, p.cursor)
+    : history(p.threadId, p.cursor, p.historyEpoch, p.conversationVersion),
   "session.search": p => messageSearch.search(p),
   "session.messageContext": p => messageSearch.context(p),
   "session.inspect": async p => { store.get(p.threadId); return { ...store.list().find(row => row.id === p.threadId), historyEpoch: controls.state(p.threadId).historyEpoch, statusSource: "Office Codex runtime", runtime: "office", terminalAvailable: true, readOnly: false, controlsAvailable: native.ready, ...(p.includeHistory === false ? {} : await history(p.threadId)) }; },

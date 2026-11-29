@@ -37,7 +37,7 @@ function CharacterLoading() {
 }
 const DuckCharacterPanel = dynamic(() => import("@/features/ring-ship/DuckCharacterPanel").then(module => module.DuckCharacterPanel), { ssr: false, loading: CharacterLoading });
 type Message = LiveSessionItem;
-type HistoryPage = { historyEpoch?: string; threadId: string; messages: Message[]; nextCursor: string | null };
+type HistoryPage = { conversationVersion?: number; pageVersion?: number; nextPageVersion?: number | null; readOnly?: boolean; historyEnd?: "start" | "unavailable"; historyEpoch?: string; threadId: string; messages: Message[]; nextCursor: string | null };
 type LoadMode = "latest" | "older" | "sync";
 function reconcileLocalSends(messages: Message[]) {
   const received = new Set(messages.filter(message => message.role === "user" && !message.delivery && message.clientId).map(message => message.clientId));
@@ -114,6 +114,11 @@ export function ExistingSessionPanel({ client, threadId, active = true, focusMod
   const [recoveryStatus, setRecoveryStatus] = useState<string | null>(null);
   const [activeTurnId, setActiveTurnId] = useState<string | null>(null);
   const [olderCursor, setOlderCursor] = useState<string | null>(null);
+  const [retired, setRetired] = useState<{ version: number; messages: Message[] }[]>([]);
+  const [historyEnd, setHistoryEnd] = useState<"start" | "unavailable" | undefined>();
+  const conversationVersion = useRef<number | undefined>(undefined);
+  const [visibleVersion, setVisibleVersion] = useState<number | undefined>();
+  const pendingReset = useRef<{ version?: number; messages: Message[]; following: boolean } | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [loading, setLoading] = useState(true);
   const [showLatest, setShowLatest] = useState(false);
@@ -159,6 +164,7 @@ export function ExistingSessionPanel({ client, threadId, active = true, focusMod
   const onLiveItems = useCallback((items: LiveSessionItem[]) => {
     for (const item of items) liveItems.current.set(item.id, item);
     while (liveItems.current.size > 128) liveItems.current.delete(liveItems.current.keys().next().value!);
+    if (pendingReset.current) return;
     setMessages(previous => {
       const next = [...previous];
       for (const item of items) {
@@ -178,7 +184,7 @@ export function ExistingSessionPanel({ client, threadId, active = true, focusMod
     } else if (follow.current) node.scrollTop = Math.max(0, node.scrollHeight - node.clientHeight);
     lastTop.current = node.scrollTop;
     setShowLatest(node.scrollHeight - node.clientHeight - node.scrollTop > 60);
-  }, [messages, loaded, active, workspaceOpen, characterOpen]);
+  }, [messages, retired, loaded, active, workspaceOpen, characterOpen]);
 
   useLayoutEffect(() => {
     const node = scroll.current;
@@ -203,13 +209,16 @@ export function ExistingSessionPanel({ client, threadId, active = true, focusMod
       // A destructive native reset is different from a bounded catch-up page.
       // Cancel every old read/cursor, including reads owned by hidden panels.
       readVersion++; busy = false; reloadLatest = false; cursor = null;
-      liveItems.current.clear(); messagesRef.current = [];
-      setMessages([]); setOlderCursor(null); setLoaded(false); setActiveTurnId(null); setRecoveryStatus(null);
-      anchor.current = null; follow.current = true;
+      pendingReset.current = { version: conversationVersion.current, messages: messagesRef.current, following: follow.current };
+      liveItems.current.clear();
+      setOlderCursor(null); setActiveTurnId(null); setRecoveryStatus(null);
+      anchor.current = null;
       void readPage("latest");
       return true;
     };
     resetHistory.current = epoch => { acceptEpoch(epoch); };
+    historyEpoch.current = undefined; conversationVersion.current = undefined; pendingReset.current = null;
+    setRetired([]); setHistoryEnd(undefined); setVisibleVersion(undefined);
     setShowLatest(false);
     setData(null); setMessages([]); setOlderCursor(null); setLoaded(false); setError(""); setMetadataError("");
     follow.current = true; anchor.current = null; lastTop.current = 0;
@@ -236,20 +245,42 @@ export function ExistingSessionPanel({ client, threadId, active = true, focusMod
       const previousIds = new Set(messagesRef.current.filter(message => !message.delivery).map(message => message.id));
       const before = mode === "older" && scroll.current ? { height: scroll.current.scrollHeight, top: scroll.current.scrollTop } : null;
       try {
-        const result = await client.call("session.history", { threadId, ...(mode === "older" ? { cursor, historyEpoch: historyEpoch.current } : {}) }) as HistoryPage;
+        const result = await client.call("session.history", { threadId, continuous: true, ...(mode === "older" ? { cursor, historyEpoch: historyEpoch.current } : {}) }) as HistoryPage;
         if (stopped || readId !== readVersion || connectionAtRead !== connectionVersion) return;
         if (acceptEpoch(result.historyEpoch)) return;
         if (result.threadId !== threadId) throw new Error("Session history mismatch. Please retry.");
         // Catch up to a retained timeline, paging only across the missed gap.
         // Stream bootstrap items are a cache, so use canonical history order.
-        while (mode === "sync" && previousIds.size && result.nextCursor && !result.messages.some(message => previousIds.has(message.id))) {
-          const older = await client.call("session.history", { threadId, cursor: result.nextCursor, historyEpoch: historyEpoch.current }) as HistoryPage;
+        while (mode === "sync" && previousIds.size && result.nextCursor && (result.nextPageVersion === undefined || result.nextPageVersion === result.conversationVersion) && !result.messages.some(message => previousIds.has(message.id))) {
+          const older = await client.call("session.history", { threadId, continuous: true, cursor: result.nextCursor, historyEpoch: historyEpoch.current }) as HistoryPage;
           if (stopped || readId !== readVersion || connectionAtRead !== connectionVersion) return;
           if (acceptEpoch(older.historyEpoch)) return;
           if (older.threadId !== threadId) throw new Error("Session history mismatch. Please retry.");
-          result.messages = [...older.messages, ...result.messages]; result.nextCursor = older.nextCursor;
+          result.messages = [...older.messages, ...result.messages]; result.nextCursor = older.nextCursor; result.nextPageVersion = older.nextPageVersion; result.historyEnd = older.historyEnd;
         }
-        if (mode !== "sync") { anchor.current = before; follow.current = mode === "latest"; }
+        const reset = pendingReset.current;
+        const refreshed = reset && reset.version !== undefined && result.conversationVersion !== undefined && result.conversationVersion > reset.version;
+        if (reset) {
+          pendingReset.current = null;
+          if (refreshed) setRetired(previous => {
+            const kept = previous.filter(segment => segment.version !== reset.version);
+            return [...kept, { version: reset.version!, messages: reset.messages.filter(message => !message.delivery).map(message => ({ ...message, conversationVersion: reset.version, readOnly: true })) }].sort((a, b) => a.version - b.version);
+          });
+          else setRetired([]); // Same-version native rewind is still destructive.
+        }
+        conversationVersion.current = result.conversationVersion ?? conversationVersion.current;
+        setVisibleVersion(result.conversationVersion);
+        if (mode !== "sync") { anchor.current = before; follow.current = refreshed ? reset.following : mode === "latest"; }
+        if (result.readOnly) {
+          setRetired(previous => {
+            if (!result.pageVersion) return previous;
+            const segment = previous.find(entry => entry.version === result.pageVersion), seen = new Set(segment?.messages.map(message => message.id));
+            const messages = [...result.messages.filter(message => !seen.has(message.id)), ...(segment?.messages || [])];
+            return [...previous.filter(entry => entry.version !== result.pageVersion), { version: result.pageVersion, messages }].sort((a, b) => a.version - b.version);
+          });
+          cursor = result.nextCursor; setOlderCursor(cursor); setHistoryEnd(result.historyEnd); setLoaded(true); setError("");
+          return;
+        }
         const syncedIds = new Set(result.messages.map(message => message.id));
         const overlap = mode === "sync" && result.nextCursor !== null && messagesRef.current.some(message => syncedIds.has(message.id));
         setMessages(previous => {
@@ -276,10 +307,13 @@ export function ExistingSessionPanel({ client, threadId, active = true, focusMod
           const existing = new Set(previous.map(message => message.id));
           return reconcileLocalSends([...result.messages.filter(message => !existing.has(message.id)), ...previous]);
         });
-        if (!overlap) cursor = result.nextCursor;
+        if (!overlap) { cursor = result.nextCursor; setHistoryEnd(result.historyEnd); }
         setOlderCursor(cursor); setLoaded(true); setError("");
       } catch (cause) {
-        if (!stopped && readId === readVersion && connectionAtRead === connectionVersion) setError(cause instanceof Error ? cause.message : "Could not load this page");
+        if (!stopped && readId === readVersion && connectionAtRead === connectionVersion) {
+          if (mode === "older" && (cause as { code?: string })?.code === "SESSION_VERSION_CHANGED") reloadLatest = true;
+          else setError(cause instanceof Error ? cause.message : "Could not load this page");
+        }
       } finally {
         if (!stopped && readId === readVersion) {
           busy = false;
@@ -396,9 +430,16 @@ export function ExistingSessionPanel({ client, threadId, active = true, focusMod
     }} className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-3 py-3 [overflow-anchor:none] md:px-4">
       <div className="mx-auto w-full max-w-3xl space-y-3">
       <div className="flex min-h-8 items-center justify-center text-[10px] text-white/50">
-        {loading ? <span role="status">{t("Loading messages…")}</span> : olderCursor ? <button onClick={() => void load.current?.("older")} className="px-3 py-1 text-cyan-200">{t("↑ Load older messages")}</button> : loaded ? t("Start of history") : null}
+        {loading ? <span role="status">{t("Loading messages…")}</span> : olderCursor ? <button onClick={() => void load.current?.("older")} className="px-3 py-1 text-cyan-200">{t("↑ Load older messages")}</button> : loaded ? t(historyEnd === "unavailable" ? "Earlier history is unavailable. It may have expired or been removed." : "Start of retained history") : null}
       </div>
       {loaded && messages.length === 0 ? <p className="text-center text-xs text-white/50">{t("No chat text on this page (tool activity omitted).")}{olderCursor ? t("Scroll up or use the button above to load older messages.") : ""}</p> : null}
+      {retired.map((segment, index) => <div key={segment.version} data-history-version={segment.version} className="space-y-3">
+        <SessionVoiceHistory messages={segment.messages} currentBoundaryId={null} currentCallId={null} />
+        <SessionTranscript messages={segment.messages} onOpenQuestion={openQuestion} />
+        <p className="border-y border-white/10 py-2 text-center text-[10px] text-white/45" aria-label={t("Context refreshed")}>
+          {t("Context refreshed")} · v{segment.version} → v{retired[index + 1]?.version ?? visibleVersion} · {t("Earlier messages are read-only and are not in the current model context")}
+        </p>
+      </div>)}
       <SessionVoiceHistory messages={messages} currentBoundaryId={voice?.threadId === threadId && voice.visible ? voice.boundaryId : null} currentCallId={voice?.threadId === threadId && voice.visible ? voice.nativeCallId : null} />
       <SessionTranscript messages={messages} activeTurnId={activeTurnId} recoveryStatus={recoveryStatus} workActivity={workActivity} onForkFrom={onFork ? lastTurnId => onFork(undefined, lastTurnId) : undefined} forkDisabled={forkDisabled || !data?.controlsAvailable} onOpenQuestion={openQuestion} />
       </div>

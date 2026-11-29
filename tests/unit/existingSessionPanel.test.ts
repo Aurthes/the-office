@@ -301,7 +301,7 @@ describe("existing session history pagination", () => {
     await act(async () => older.resolve(page("previous", null)));
     expect(scroller.scrollTop).toBe(300);
     expect(screen.getByText("previous").compareDocumentPosition(screen.getByText("latest")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(call).toHaveBeenLastCalledWith("session.history", { threadId: "original", cursor: "older" });
+    expect(call).toHaveBeenLastCalledWith("session.history", { threadId: "original", continuous: true, cursor: "older" });
   });
   it("offers a jump back to latest while reading history and resumes following without another history read", async () => {
     const events = sessionEvents(); let subscriptionId = "", height = 1400;
@@ -423,4 +423,53 @@ it("does not carry a previous Head's progress into a worker on thread switch or 
   await waitFor(()=>expect(screen.queryByText("Old Head private progress")).toBeNull());
   expect(screen.queryByRole("tab",{name:"Task progress"})).toBeNull();
   expect(screen.queryByRole("button",{name:"Task progress"})).toBeNull();
+});
+
+
+describe("continuous read-only version history", () => {
+  const versionPage = (version: number, text: string, nextCursor: string | null, root = 2) => ({ ...page(text,nextCursor), conversationVersion: root, pageVersion: version, historyEpoch: `e${root}`, readOnly: version < root, nextPageVersion: nextCursor ? version-1 : null });
+  it("starts at the current tail and loads an old version only on demand, without offering old forks", async () => {
+    const call=vi.fn(async(method:string,p:unknown)=>method==="session.inspect"?metadata():versionPage((p as {cursor?:string}).cursor?1:2,(p as {cursor?:string}).cursor?"Old context":"New context",(p as {cursor?:string}).cursor?null:"v1"));
+    render(React.createElement(ExistingSessionPanel,{client:{call},threadId:"original",onFork:vi.fn()}));
+    await screen.findByText("New context");expect(call.mock.calls.filter(([m])=>m==="session.history")).toHaveLength(1);expect(screen.queryByText("Old context")).toBeNull();
+    fireEvent.click(screen.getByText("↑ Load older messages"));await screen.findByText("Old context");
+    expect(screen.getByText("New context")).toBeVisible();expect(screen.getByLabelText("Context refreshed")).toHaveTextContent("v1 → v2");
+    expect(document.querySelector('[data-history-version="1"] button[title*="Keep this turn"]')).toBeNull();
+    expect(call.mock.calls.some(([m])=>["session.send","thread/inject_items","session.refresh"].includes(m))).toBe(false);
+  });
+  it("keeps current stream changes independent from a delayed old page, even for equal native message IDs", async () => {
+    const events=sessionEvents(),old=deferred();let subscriptionId="";
+    const call=vi.fn(async(method:string,p:unknown)=>{
+      if(method==="session.inspect")return {...metadata(),controlsAvailable:true};
+      if(method==="session.subscribe"){subscriptionId=(p as {subscriptionId:string}).subscriptionId;return {};}
+      if(method==="session.history")return (p as {cursor?:string}).cursor?old.promise:{...versionPage(2,"Current tail","v1"),messages:[{id:"shared",role:"assistant",content:"Current tail"}]};
+      return {};
+    });
+    render(React.createElement(ExistingSessionPanel,{client:{call,onEvent:events.onEvent},threadId:"original"}));await screen.findByText("Current tail");
+    const push=(version:number,items:unknown[])=>act(async()=>events.emit({event:"session.stream",payload:{threadId:"original",subscriptionId,version,historyEpoch:"e2",connected:true,activeTurnId:null,approvals:[],items}}));
+    await push(0,[]);fireEvent.click(screen.getByText("↑ Load older messages"));
+    await push(1,[{id:"shared",role:"assistant",content:"Live current final",status:"completed"}]);
+    await act(async()=>old.resolve({...versionPage(1,"Older reply",null),messages:[{id:"shared",role:"assistant",content:"Older reply"}]}));
+    expect(screen.getByText("Live current final")).toBeVisible();expect(screen.getByText("Older reply")).toBeVisible();
+  });
+  it("keeps the draft and already visible old messages across a context refresh", async () => {
+    const events=sessionEvents();let root=1, subscriptionId="";
+    const call=vi.fn(async(method:string,p:unknown)=>{ if(method==="session.subscribe"){ subscriptionId=(p as {subscriptionId:string}).subscriptionId; return {}; } return method==="session.inspect"?{...metadata(),controlsAvailable:true}:method==="session.history"?versionPage(root,root===1?"Before refresh":"After refresh",null,root):{}; });
+    render(React.createElement(ExistingSessionPanel,{client:{call,onEvent:events.onEvent},threadId:"original"}));await screen.findByText("Before refresh");
+    await act(async()=>events.emit({event:"session.stream",payload:{threadId:"original",subscriptionId,version:0,historyEpoch:"e1",connected:true,activeTurnId:null,approvals:[],items:[]}}));
+    fireEvent.change(screen.getByRole("textbox",{name:"Send to session"}),{target:{value:"Keep this draft"}});
+    expect(screen.getByRole("textbox",{name:"Send to session"})).toHaveValue("Keep this draft");
+    root=2;await act(async()=>events.emit({event:"session.historyReset",payload:{threadId:"original",historyEpoch:"e2"}}));
+    await screen.findByText("After refresh");expect(screen.getByText("Before refresh")).toBeVisible();expect(screen.getByRole("textbox",{name:"Send to session"})).toHaveValue("Keep this draft");expect(screen.getByLabelText("Context refreshed")).toBeVisible();
+  });
+  it("still discards invalidated content for a rewind within the same version", async () => {
+    const events=sessionEvents();let epoch="e1";
+    const call=vi.fn(async(method:string)=>method==="session.inspect"?metadata():{...versionPage(1,epoch==="e1"?"Rewound away":"Replacement",null,1),historyEpoch:epoch});
+    render(React.createElement(ExistingSessionPanel,{client:{call,onEvent:events.onEvent},threadId:"original"}));await screen.findByText("Rewound away");
+    epoch="e1-rewind";await act(async()=>events.emit({event:"session.historyReset",payload:{threadId:"original",historyEpoch:epoch}}));await screen.findByText("Replacement");expect(screen.queryByText("Rewound away")).toBeNull();
+  });
+  it("retains the current tail and explains an unavailable old-version terminal",async()=>{
+    const call=vi.fn(async(method:string,p:unknown)=>method==="session.inspect"?metadata():(p as {cursor?:string}).cursor?{...versionPage(1,"",null),messages:[],historyEnd:"unavailable"}:versionPage(2,"Still current","old"));
+    render(React.createElement(ExistingSessionPanel,{client:{call},threadId:"original"}));await screen.findByText("Still current");fireEvent.click(screen.getByText("↑ Load older messages"));await screen.findByText("Earlier history is unavailable. It may have expired or been removed.");expect(screen.getByText("Still current")).toBeVisible();expect(screen.queryByText("↑ Load older messages")).toBeNull();
+  });
 });

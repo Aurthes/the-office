@@ -69,4 +69,42 @@ async function loadConversationHistoryPage({ store, controls, replyContext, user
   return { ...result, nextCursor, historyEpoch: current, conversationVersion: selected.version, readOnly: !selected.current };
 }
 
-module.exports = { loadConversationHistoryPage, loadSessionHistoryPage, boundHistoryMessages, PAGE_ENTRIES, PAGE_TEXT_BYTES };
+// One native page per request. Office cursors bind the employee and current
+// context generation; they never authorize a caller-selected native thread.
+async function loadContinuousHistoryPage(deps, id, cursor) {
+  const { conversation, versionChanged } = require("./codex-conversations");
+  const row = deps.store.get(id), root = conversation(row), rootEpoch = deps.controls.state(id).historyEpoch;
+  let selectedVersion = root.version, pageCursor;
+  if (cursor !== undefined) {
+    try {
+      if (typeof cursor !== "string" || cursor.length > 16384) throw new Error();
+      const saved = JSON.parse(Buffer.from(cursor, "base64url").toString());
+      if (saved.type !== "office-continuous-v1" || saved.employee !== id || saved.root !== root.nativeThreadId || saved.rootVersion !== root.version || saved.rootEpoch !== rootEpoch
+        || !Number.isSafeInteger(saved.version) || saved.version < 1 || saved.version > root.version || saved.cursor !== null && typeof saved.cursor !== "string") throw new Error();
+      selectedVersion = saved.version; pageCursor = saved.cursor ?? undefined;
+    } catch { throw versionChanged("Continuous history cursor changed or belongs to another employee. Reload the latest messages."); }
+  }
+  const selected = conversation(row, selectedVersion);
+  const assertCurrent = () => {
+    const latest = conversation(deps.store.get(id));
+    if (latest.version !== root.version || latest.nativeThreadId !== root.nativeThreadId || deps.controls.state(id).historyEpoch !== rootEpoch) throw versionChanged("Conversation changed during the history read. Reload the latest messages.");
+  };
+  let page;
+  try { page = await loadConversationHistoryPage(deps, id, pageCursor, selected.current ? rootEpoch : selected.historyEpoch, selectedVersion); }
+  catch (error) {
+    assertCurrent();
+    // Missing old storage is an honest terminal, not a successful empty page.
+    // Network/permission/unknown failures keep the retry path intact.
+    if (!selected.current && (error.code === "THREAD_NOT_FOUND" || /(?:thread|rollout|conversation)[^\n]{0,160}(?:not found|does not exist|has been deleted)/i.test(error.message || "")))
+      return { threadId: id, messages: [], nextCursor: null, historyEpoch: rootEpoch, conversationVersion: root.version, pageVersion: selected.version, readOnly: true, historyEnd: "unavailable" };
+    throw error;
+  }
+  assertCurrent();
+  const nextVersion = page.nextCursor ? selected.version : selected.version > 1 ? selected.version - 1 : null;
+  const nextCursor = nextVersion === null ? null : Buffer.from(JSON.stringify({ type: "office-continuous-v1", employee: id, root: root.nativeThreadId, rootVersion: root.version, rootEpoch, version: nextVersion, cursor: page.nextCursor || null })).toString("base64url");
+  return { ...page, messages: page.messages.map(message => ({ ...message, conversationVersion: selected.version, readOnly: !selected.current })),
+    nextCursor, nextPageVersion: nextVersion, historyEpoch: rootEpoch, conversationVersion: root.version, pageVersion: selected.version,
+    historyEnd: nextCursor ? undefined : "start" };
+}
+
+module.exports = { loadContinuousHistoryPage, loadConversationHistoryPage, loadSessionHistoryPage, boundHistoryMessages, PAGE_ENTRIES, PAGE_TEXT_BYTES };

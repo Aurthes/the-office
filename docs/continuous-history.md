@@ -1,0 +1,7 @@
+# Continuous employee history
+
+The Office timeline loads the current native tail first. Upward pagination reads one native page per request and crosses retained conversation versions in descending order only after exhausting each native cursor. Old versions are independent read-only segments; the current stream and composer remain attached to the current native conversation. Context-refresh boundaries identify version changes. No old transcript is injected into a new model context or duplicated into a new history store.
+
+The opt-in `session.history` parameter `continuous: true` preserves the existing explicit-version reader used by source links and refresh inspection. Its cursor binds employee, current native thread/version/history epoch and target page version. Every message retains original turn/item identity and explicit conversationVersion/readOnly provenance. A refresh invalidates cursor reads; the browser reloads the current tail and retains already visible retired messages separately. A same-version native rewind still discards invalidated current content. Existing Q/source resolution and old-thread mutation rejection are unchanged.
+
+Missing old thread storage is shown as unavailable, possibly expired or removed. Network and permission errors remain retryable. The start of retained history is not a promise of permanent or complete history. The planned7-day compression/14-day deletion policy is not implemented by this UI; no native database/log files are edited, compressed or deleted. Actual lifecycle/reclamation remains a separate delivery.
