@@ -21,7 +21,7 @@ class CodexSubagents {
       if (identity(metadata?.nativeThreadId) && identity(metadata.parentNativeThreadId) && this.owner(metadata.parentNativeThreadId)) this.edges.set(metadata.nativeThreadId, metadata.parentNativeThreadId);
     }
     if (["item/started", "item/completed"].includes(frame.method)) {
-      const c = collaboration(item);
+      const c = collaboration(item, p.threadId);
       if (c?.tool === "spawnAgent" && c.parentThreadId === p.threadId && this.owner(c.parentThreadId)) {
         for (const agent of c.agents) { this.edges.set(agent.threadId, c.parentThreadId); }
       }
@@ -56,12 +56,12 @@ class CodexSubagents {
     // Proof is re-read for every page. Never trust a browser-supplied native ID
     // or a cached usage association to authorize access to another conversation.
     const proof = await this.native.call("thread/items/read", { threadId: p.parentThreadId, turnId: p.turnId, itemIds: [p.itemId] });
-    const entry = proof.data?.find(e => e.turnId === p.turnId && e.item?.id === p.itemId), c = collaboration(entry?.item);
+    const entry = proof.data?.find(e => e.turnId === p.turnId && e.item?.id === p.itemId), c = collaboration(entry?.item, p.parentThreadId);
     if (!c || c.parentThreadId !== p.parentThreadId || !c.agents.some(a => a.threadId === p.childThreadId)) throw new Error("This subagent is not linked to the selected collaboration");
     const child = await this.native.call("thread/read", { threadId: p.childThreadId, includeTurns: false });
     const metadata = nativeMetadata(child.thread);
     if (child.thread?.id !== p.childThreadId || metadata?.parentNativeThreadId && metadata.parentNativeThreadId !== p.parentThreadId
-      || !metadata?.parentNativeThreadId && c.tool !== "spawnAgent") throw new Error("This thread is not a child of the selected conversation");
+      || !metadata?.parentNativeThreadId && (c.tool !== "spawnAgent" || c.source === "activity")) throw new Error("This thread is not a child of the selected conversation");
     let cursor;
     if (p.cursor !== undefined) {
       try {

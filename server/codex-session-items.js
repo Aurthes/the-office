@@ -5,7 +5,7 @@ const { describeSessionAssets } = require("./codex-session-assets");
 const { visibleUserText, realtimeDelegation } = require("../src/lib/text/codex-visible-text");
 
 // Preserve native phases. Only public reasoning summaries belong in the UI.
-function sessionItem(item, turnId) {
+function sessionItem(item, turnId, parentThreadId) {
   const timestamp = [item.startedAtMs, item.completedAtMs].find(value => Number.isFinite(value) && value >= 0);
   const base = { id: `${turnId}:${item.id}`, turnId, ...(timestamp === undefined ? {} : { timestamp }) };
   if (item.type === "userMessage") {
@@ -14,7 +14,7 @@ function sessionItem(item, turnId) {
   }
   if (item.type === "agentMessage") return { ...base, role: "assistant", phase: item.phase, content: item.text || "", assets: describeSessionAssets(item.text || "") };
   if (item.type === "plan") return { ...base, role: "assistant", phase: "partial_answer", content: item.text || "" };
-  const collab = collaboration(item);
+  const collab = collaboration(item, parentThreadId);
   if (collab) return { ...base, role: "tool", content: collab.tool.slice(0, 80), status: item.status, collaboration: collab, workSummary: { key: "Working with another agent" } };
   const text = item.type === "reasoning" ? (item.summary || []).join("\n")
     : item.command || item.tool || item.query || ({ fileChange: "修改文件", webSearch: "搜索网页", mcpToolCall: "调用工具", dynamicToolCall: "调用工具", collabToolCall: "协作任务", contextCompaction: "整理上下文" })[item.type];

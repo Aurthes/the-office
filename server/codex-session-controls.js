@@ -339,7 +339,7 @@ class CodexSessionControls {
       const previous = state.items.get(`${p.turnId}:${item.id}`);
       if (frame.method === "item/started" && previous?.status && previous.status !== "inProgress") return;
       const normalized = sessionItem({ ...item, startedAtMs: item.startedAtMs ?? p.startedAtMs ?? previous?.timestamp,
-        completedAtMs: item.completedAtMs ?? p.completedAtMs }, p.turnId);
+        completedAtMs: item.completedAtMs ?? p.completedAtMs }, p.turnId, this.options.nativeThread?.(id));
       const action = workAction(item, this.options.taskCode);
       if (!normalized && !action) return;
       const key = `${p.turnId}:${item.id}`;
