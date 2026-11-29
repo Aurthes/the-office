@@ -74,6 +74,7 @@ describe("retained session lifetime", () => {
 });
 
 it.each(["html", "markdown"] as const)("retains loaded older history, scroll position and the open %s workspace without reading it again", async kind => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
   const asset = { kind, name: `report.${kind === "html" ? "html" : "md"}`, source: "/repo/report", url: "/api/session-assets?ref=report" };
   const fetcher = vi.fn(async () => ({ ok: true, json: async () => ({ content: "# Cached report", assets: [] }) }));
   vi.stubGlobal("fetch", fetcher);
@@ -92,7 +93,7 @@ it.each(["html", "markdown"] as const)("retains loaded older history, scroll pos
   let visibleHeight = 200;
   Object.defineProperty(scroll, "scrollHeight", { value: 1000 }); Object.defineProperty(scroll, "clientHeight", { get: () => visibleHeight });
   fireEvent.click(screen.getByRole("button", { name: /Load older messages/ })); await screen.findByText("Older history already loaded");
-  fireEvent.click(screen.getByRole("button", { name: "Open workspace" })); fireEvent.click(await screen.findByRole("button", { name: asset.name }));
+  fireEvent.click(screen.getByRole("button", { name: "Workspace" })); fireEvent.click(screen.getByRole("menuitem", { name: "Files" })); fireEvent.click(await screen.findByRole("button", { name: asset.name }));
   const preview = kind === "html" ? await screen.findByTitle(asset.name) : await screen.findByRole("heading", { name: "Cached report" });
   scroll.scrollTop = 150; fireEvent.scroll(scroll);
   const reads = call.mock.calls.filter(([method, params]) => (params as { threadId: string }).threadId === "A" && ["session.history", "session.workspace.read", "session.workspace.list"].includes(method)).length;

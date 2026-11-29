@@ -473,3 +473,35 @@ describe("continuous read-only version history", () => {
     render(React.createElement(ExistingSessionPanel,{client:{call},threadId:"original"}));await screen.findByText("Still current");fireEvent.click(screen.getByText("↑ Load older messages"));await screen.findByText("Earlier history is unavailable. It may have expired or been removed.");expect(screen.getByText("Still current")).toBeVisible();expect(screen.queryByText("↑ Load older messages")).toBeNull();
   });
 });
+
+
+it("chooses Workspace views before mounting a panel, keeps drafts and supports repeated choices", async () => {
+  const call = vi.fn(async (method: string) => method === "session.inspect" ? { ...metadata(), controlsAvailable: true, terminalAvailable: false } : method === "session.history" ? page("History", null) : { connected: true, items: [], approvals: [], activeTurnId: null });
+  const opened = vi.fn();
+  render(React.createElement(ExistingSessionPanel, { client: { call }, threadId: "original", onOpenWorkspace: opened, taskProgress: React.createElement("p", null, "Bound progress") }));
+  const trigger = await screen.findByRole("button", { name: "Workspace" });
+  await waitFor(() => expect(trigger).toBeEnabled());
+  const input = screen.getByRole("textbox", { name: "Send to session" });
+  fireEvent.change(input, { target: { value: "Keep this draft" } });
+  fireEvent.click(trigger);
+  expect(screen.getByRole("menu", { name: "Workspace views" })).toBeTruthy();
+  expect(screen.queryByLabelText("Session workspace")).toBeNull();
+  expect(screen.queryByRole("menuitem", { name: "Terminal" })).toBeNull();
+  expect(screen.getAllByRole("menuitem")).toHaveLength(9);
+  expect(opened).not.toHaveBeenCalled();
+  expect(call.mock.calls.some(([method]) => method.startsWith("session.workspace."))).toBe(false);
+  fireEvent.click(screen.getByRole("menuitem", { name: "Browser" }));
+  expect(screen.getByRole("tab", { name: "Browser" })).toHaveAttribute("aria-selected", "true");
+  expect(opened).toHaveBeenCalledOnce();
+  const panel = screen.getByLabelText("Session workspace");
+  fireEvent.click(trigger);
+  expect(screen.getByLabelText("Session workspace")).toBe(panel);
+  fireEvent.click(screen.getByRole("menuitem", { name: "Task progress" }));
+  expect(screen.getByRole("tab", { name: "Task progress" })).toHaveAttribute("aria-selected", "true");
+  fireEvent.click(screen.getByRole("tab", { name: "Browser" }));
+  fireEvent.click(trigger); fireEvent.click(screen.getByRole("menuitem", { name: "Task progress" }));
+  expect(screen.getByRole("tab", { name: "Task progress" })).toHaveAttribute("aria-selected", "true");
+  expect(screen.getByRole("textbox", { name: "Send to session" })).toBe(input);
+  expect(input).toHaveValue("Keep this draft");
+  expect(call.mock.calls.some(([method]) => method.startsWith("session.workspace.") || method === "session.send")).toBe(false);
+});

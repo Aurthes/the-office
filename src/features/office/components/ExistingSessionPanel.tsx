@@ -1,7 +1,7 @@
 "use client";
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
-import { ArrowRightLeft, ArrowLeft, ChevronRight, CopyPlus, ExternalLink, Focus, LogOut, MoreHorizontal, PanelRight, SlidersHorizontal, PencilLine, UserRound } from "lucide-react";
+import { ArrowRightLeft, ArrowLeft, ChevronRight, CopyPlus, ExternalLink, Focus, LogOut, MoreHorizontal, SlidersHorizontal, PencilLine, UserRound } from "lucide-react";
 import type { OrganizationView } from "@/lib/office/organization";
 import type { CharacterMode } from "@/features/ring-ship/DuckCharacterPanel";
 import type { AgentAvatarProfile } from "@/lib/avatars/profile";
@@ -13,7 +13,8 @@ import { LibraryContext } from "./SaveToLibrary";
 import { SessionLibrary, sessionDepartment } from "./SessionLibrary";
 import { SessionRefresh, type RefreshIntent } from "./SessionRefresh";
 import { SessionToolbox } from "./SessionToolbox";
-import { SessionWorkspace } from "./SessionWorkspace";
+import { WorkspaceMenu } from "./WorkspaceMenu";
+import { SessionWorkspace, type WorkspaceViewRequest } from "./SessionWorkspace";
 import { SessionListDivider } from "./SessionListDivider";
 import type { SessionAsset } from "./SessionControls";
 import { SessionVoiceHistory } from "./SessionVoice";
@@ -95,6 +96,7 @@ export function ExistingSessionPanel({ client, threadId, active = true, focusMod
   const [nextTopic, setNextTopic] = useState<{ ownerId: string; intent: RefreshIntent } | null>(null);
   const nextIntent = nextTopic?.ownerId === threadId ? nextTopic.intent : undefined;
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
+  const [workspaceView, setWorkspaceView] = useState<WorkspaceViewRequest | null>(null);
   const [libraryInFlight] = useState(() => new Map<string, Promise<string | null>>());
   const [librarySaved] = useState(() => new Set<string>());
   const [libraryRequest, setLibraryRequest] = useState(0);
@@ -378,8 +380,10 @@ export function ExistingSessionPanel({ client, threadId, active = true, focusMod
           className="session-action-back session-focus-toggle"><Focus size={15} /><span className="hidden sm:inline">{t("Focus")}</span></button> : null}
         <AgentInterfaceActions preset={interfacePreset} onOpenBoard={onOpenTeaserBoard} placement="inline" />
         {characterOpen ? <button type="button" onClick={() => setCharacterMode("chat")} className="session-action-back"><ArrowLeft size={14} />{t("Back to chat")}</button> : null}
-        {!characterOpen ? <button type="button" aria-label={t(workspaceOpen ? "Close workspace" : "Open workspace")} aria-expanded={workspaceOpen} title={t("Workspace")}
-          disabled={!data?.controlsAvailable} className="session-action-back session-workspace-toggle" onClick={() => { if (workspaceOpen) refreshReturn.current = null; setWorkspaceOpen(value => !value); if (!workspaceOpen) onOpenWorkspace?.(); }}><PanelRight size={15} /><span>{t("Workspace")}</span></button> : null}
+        {!characterOpen ? <WorkspaceMenu key={threadId} disabled={!data?.controlsAvailable} terminalAvailable={data?.terminalAvailable} hasTaskProgress={!!taskProgress} onSelect={tab => {
+          setWorkspaceView(previous => ({ tab, sequence: (previous?.sequence || 0) + 1 }));
+          setWorkspaceOpen(true); onOpenWorkspace?.();
+        }} /> : null}
         <details className="session-actions relative" aria-label={t("Session information")}>
           <summary aria-label={t("Session information")} className="session-actions-trigger"><MoreHorizontal size={18} aria-hidden="true" /></summary>
           <div className="session-actions-popover">
@@ -455,9 +459,9 @@ export function ExistingSessionPanel({ client, threadId, active = true, focusMod
     {data?.id === threadId && data.controlsAvailable ? <SessionControls key={threadId} active={active && !shownMessageTarget} client={client} threadId={threadId} onItems={onLiveItems} onHistorySync={onHistorySync} onHistoryReset={onHistoryReset} onActiveTurnChange={setActiveTurnId} onRecoveryChange={setRecoveryStatus} onWorkActivityChange={setWorkActivity} onSendState={onSendState} refreshIntent={nextIntent} onRefreshIntentConsumed={() => setNextTopic(null)} voice={voice} onOpenThread={onOpenThread} onFork={onFork} onRenamed={name => { setData(previous => previous ? { ...previous, name } : previous); onSessionRenamed?.(name); }} /> : null}
     </div>
     {workspaceOpen ? <SessionListDivider pane="workspace" /> : null}
-    {workspaceOpen ? <SessionWorkspace stateRequest={stateRequest} onAgentStateSaved={() => { if (owner.current === threadId && refreshReturn.current === threadId) { refreshReturn.current = null; setRefreshOpen(true); } }} libraryRequest={libraryRequest} key={`${gateway}:${threadId}`} noteAgents={noteAgents} gateway={gateway} connected={connected} library={<SessionLibrary threadId={threadId} organization={organization} gateway={gateway} />} toolbox={<SessionToolbox gateway={gateway} threadId={threadId} organization={organization} />} taskProgress={taskProgress} progressRequest={progressRequest} active={active && !shownMessageTarget} client={client} threadId={threadId} asset={previewAsset} terminalAvailable={data?.terminalAvailable}
+    {workspaceOpen ? <SessionWorkspace viewRequest={workspaceView} stateRequest={stateRequest} onAgentStateSaved={() => { if (owner.current === threadId && refreshReturn.current === threadId) { refreshReturn.current = null; setRefreshOpen(true); } }} libraryRequest={libraryRequest} key={`${gateway}:${threadId}`} noteAgents={noteAgents} gateway={gateway} connected={connected} library={<SessionLibrary threadId={threadId} organization={organization} gateway={gateway} />} toolbox={<SessionToolbox gateway={gateway} threadId={threadId} organization={organization} />} taskProgress={taskProgress} progressRequest={progressRequest} active={active && !shownMessageTarget} client={client} threadId={threadId} asset={previewAsset} terminalAvailable={data?.terminalAvailable}
       assets={[...new Map(messages.flatMap(message => message.assets || []).map(asset => [asset.url, asset])).values()].slice(-40)}
-      onSelectAsset={setPreviewAsset} onRefreshSession={() => setRefreshOpen(true)} onClose={() => { refreshReturn.current = null; setWorkspaceOpen(false); }} /> : null}
+      onSelectAsset={setPreviewAsset} onRefreshSession={() => setRefreshOpen(true)} onClose={() => { refreshReturn.current = null; setWorkspaceOpen(false); setWorkspaceView(null); }} /> : null}
     </div>
     </div>
     {refreshOpen ? <SessionRefresh onOpenAgentState={openRefreshState} key={threadId} client={client} threadId={threadId} intent={nextIntent} onIntent={intent => setNextTopic(intent ? { ownerId: threadId, intent } : null)} onClose={() => setRefreshOpen(false)} /> : null}

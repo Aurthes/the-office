@@ -1,0 +1,47 @@
+"use client";
+import { useEffect, useRef, useState } from "react";
+import { ChevronDown, PanelRight } from "lucide-react";
+import { useUiText } from "@/lib/i18n/ui-language";
+import { workspaceViews, type WorkspaceTab } from "./SessionWorkspace";
+
+export function WorkspaceMenu({ disabled, terminalAvailable, hasTaskProgress, onSelect }: {
+  disabled?: boolean; terminalAvailable?: boolean; hasTaskProgress: boolean;
+  onSelect: (tab: WorkspaceTab) => void;
+}) {
+  const t = useUiText();
+  const [open, setOpen] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const views = workspaceViews(terminalAvailable, hasTaskProgress);
+  const close = () => { setOpen(false); trigger.current?.focus({ preventScroll: true }); };
+  useEffect(() => {
+    if (!open) return;
+    root.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus();
+    const outside = (event: PointerEvent) => { if (!root.current?.contains(event.target as Node)) setOpen(false); };
+    document.addEventListener("pointerdown", outside);
+    return () => document.removeEventListener("pointerdown", outside);
+  }, [open]);
+  if (disabled && open) setOpen(false);
+  return <div className="session-actions relative" ref={root} onBlur={event => {
+    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOpen(false);
+  }} onKeyDown={event => {
+    if (event.key === "Escape" && open) { event.preventDefault(); event.stopPropagation(); close(); }
+    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+    event.preventDefault(); event.stopPropagation();
+    if (!open) { if (!disabled) setOpen(true); return; }
+    const items = Array.from(root.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') || []);
+    const index = items.indexOf(document.activeElement as HTMLButtonElement);
+    const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : (index + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+    items[next]?.focus();
+  }}>
+    <button ref={trigger} type="button" aria-label={t("Workspace")} title={t("Workspace")} aria-haspopup="menu" aria-expanded={open}
+      disabled={disabled} className="session-action-back session-workspace-toggle" onClick={() => setOpen(value => !value)}>
+      <PanelRight size={15} aria-hidden="true" /><span>{t("Workspace")}</span><ChevronDown size={12} aria-hidden="true" />
+    </button>
+    {open ? <div role="menu" aria-label={t("Workspace views")} className="session-actions-popover session-actions-list">
+      {views.map(([key, Icon, label]) => <button key={key} type="button" role="menuitem" className="session-action" onClick={() => { close(); onSelect(key); }}>
+        <Icon size={15} aria-hidden="true" /><span className="session-action-label">{t(label)}</span>
+      </button>)}
+    </div> : null}
+  </div>;
+}
