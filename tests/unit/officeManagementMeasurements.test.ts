@@ -65,7 +65,7 @@ it("bounds queue/disk, records gaps, and does not fail business on a persistence
  const unavailable=new ManagementMeasurements({directory,run:"bad"});unavailable.directory=path.join(directory,"not-a-dir");writeFileSync(unavailable.directory,"fixture");unavailable.record({kind:"mcp"});
  await expect(unavailable.close()).resolves.toBeUndefined();expect(unavailable.gaps.persistenceUnavailable).toBeGreaterThan(0);
 });
-it("reports turn walls, first output and overlapping public tool spans in one clock domain",()=>{
+it("reports turn walls, first output and overlapping public tool spans in one clock domain",async()=>{
  const events:any[]=[],meter=new ManagementMeasurements({directory:root(),run:"clock"});let mono=0;
  meter.mono=()=>mono;meter.record=(v:unknown)=>events.push(v);
  const send=(method:string,item?:unknown)=>meter.native({method,params:{threadId:"native",turnId:"turn",turn:{id:"turn",status:"completed"},delta:"visible",item}},"generation",{officeAgentId:"agent"});
@@ -73,6 +73,7 @@ it("reports turn walls, first output and overlapping public tool spans in one cl
  expect(events.find(e=>e.kind==="firstOutput").firstOutputMs).toBe(20);expect(events.find(e=>e.kind==="turn"&&e.operation==="completed").durationMs).toBe(50);
  expect(union(events.filter(e=>e.kind==="toolSpan").map(e=>[e.intervalStartMs,e.intervalEndMs]))).toBe(30);
  expect(events.filter(e=>e.kind==="toolSpan").reduce((n,e)=>n+e.durationMs,0)).toBe(45);
+ await meter.close();
 });
 it("MCP shadow meters the final visible result without changing receipts or raw storage",async()=>{
  const original=task(),events:any[]=[],meter={enabled:true,record:(e:unknown)=>events.push(e),fingerprint:()=>"f".repeat(64)};
