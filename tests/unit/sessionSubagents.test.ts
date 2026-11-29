@@ -10,16 +10,27 @@ afterEach(cleanup);
 const message = (child = "child", status = "running", tool = "spawnAgent"): LiveSessionItem => ({ id: `t:${child}:${tool}`, turnId: "t", role: "tool", content: "", status: "completed", collaboration: { parentThreadId: "parent", itemId: `${child}:${tool}`, tool, callStatus: "completed", prompt: "Review " + child, agents: [{ threadId: child, status }] } });
 const expand = () => { const node = screen.getByLabelText("Subagent collaboration") as HTMLDetailsElement; node.open = true; fireEvent(node, new Event("toggle")); };
 it("shows children independently of collapsed tool logs and retains the parent's final answer", () => {
-  const host = document.createElement("div");
-  host.innerHTML = renderToStaticMarkup(React.createElement(SessionTranscript, { messages: [message(), message("other", "errored"), message("child", "completed", "wait"), { id: "final", turnId: "t", role: "assistant", phase: "final_answer", content: "Parent summary" }] }));
-  expect(host.querySelector('[aria-label="Work process"]')).not.toHaveAttribute("open");
-  expect(host.querySelector('[aria-label="Subagent collaboration"]')).toHaveTextContent("Subagents · 2");
-  expect(host.querySelector('[aria-label="Subagent collaboration"]')).toHaveTextContent("0 running · 1 completed · 1 failed");
-  expect(host.textContent).toContain("Parent summary");
+  const html = renderToStaticMarkup(React.createElement(SessionTranscript, { messages: [message(), message("other", "errored"), message("child", "completed", "wait"), { id: "final", turnId: "t", role: "assistant", phase: "final_answer", content: "Parent summary" }] }));
+  const work = html.match(/<details[^>]*aria-label="Work process"[^>]*>/)?.[0];
+  expect(work).toBeDefined(); expect(work).not.toContain(" open");
+  expect(html).toContain("Subagents · 2"); expect(html).toContain("0 running · 1 completed · 1 failed"); expect(html).toContain("Parent summary");
 });
 it("does not infer a child from an unrelated send/wait call", () => {
-  render(React.createElement(SessionTranscript, { messages: [message("peer", "running", "sendMessage")] }));
-  expect(screen.queryByLabelText("Subagent collaboration")).toBeNull();
+  expect(renderToStaticMarkup(React.createElement(SubagentCard, { items: [message("peer", "running", "sendMessage")] }))).toBe("");
+});
+it("does not let a sibling event suppress the selected child's read status or discard it on reconnect", async () => {
+  let event: ((e: { event: string; payload?: unknown }) => void) | undefined, connection: ((s: "connected" | "connecting" | "disconnected") => void) | undefined;
+  let resolve!: (v: unknown) => void;
+  const client: SessionClient = { call: () => new Promise(r => { resolve = r; }), onEvent: fn => { event = fn; return () => {}; }, onStatus: fn => { connection = fn; return () => {}; } };
+  render(React.createElement(SessionSubagents, { client, threadId: "employee" }, React.createElement(SubagentCard, { items: [message("one"), message("two")] })));
+  expand(); await act(async () => { fireEvent.click(screen.getByText("Review two")); });
+  await act(async () => {
+    event?.({ event: "session.subagent.status", payload: { threadId: "employee", parentThreadId: "parent", childThreadId: "one", status: "completed", observedAt: 1 } });
+    resolve({ threadId: "employee", parentThreadId: "parent", childThreadId: "two", readOnly: true, status: "completed", observedAt: 2, messages: [], nextCursor: null });
+  });
+  expect(screen.getByLabelText("Subagent collaboration")).toHaveTextContent("0 running · 2 completed");
+  act(() => { connection?.("disconnected"); connection?.("connected"); });
+  expect(screen.getByLabelText("Subagent collaboration")).toHaveTextContent("0 running · 2 completed");
 });
 it("loads details only after selection, shows read-only results and ignores another parent's events", async () => {
   let event: ((e: { event: string; payload?: unknown }) => void) | undefined;

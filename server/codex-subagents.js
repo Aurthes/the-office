@@ -38,8 +38,10 @@ class CodexSubagents {
     const parent = this.edges.get(p.threadId), row = parent && this.owner(parent);
     if (!row) return;
     const previous = this.turns.get(p.threadId), complete = frame.method === "turn/completed";
-    if (previous && (previous.turnId === p.turn.id && previous.complete && !complete || previous.turnId !== p.turn.id && complete)) return;
-    this.turns.set(p.threadId, { turnId: p.turn.id, complete });
+    const completedTurns = previous?.completedTurns || new Set();
+    if (!complete && completedTurns.has(p.turn.id) || previous && previous.turnId !== p.turn.id && complete) return;
+    if (complete) { completedTurns.add(p.turn.id); if (completedTurns.size > 64) completedTurns.delete(completedTurns.values().next().value); }
+    this.turns.set(p.threadId, { turnId: p.turn.id, complete, completedTurns });
     const status = complete ? ({ completed: "completed", failed: "errored", interrupted: "interrupted" })[p.turn.status] || "unknown" : "running";
     this.publish("session.subagent.status", { threadId: row.id, parentThreadId: parent, childThreadId: p.threadId, status, observedAt: Date.now() });
   }

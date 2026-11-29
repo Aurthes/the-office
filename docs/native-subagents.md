@@ -23,8 +23,8 @@ never authorize reads. Cursors are bound to the complete parent/item/child sourc
 
 Live child-turn notifications update known spawn relationships. Late starts for
 the same completed turn and late completion of an earlier turn are ignored.
-Reconnects clear transient observations; stored native collaboration states
-remain explicitly last known. The display does not poll the thread database or
+Reconnects invalidate in-flight freshness while retaining last-known observations.
+Stored native collaboration states remain explicitly last known. The display does not poll the thread database or
 infer completion from an idle thread, a successful spawn or a missing event.
 Missing/deleted child history reports an error and permits retry.
 

@@ -63,8 +63,11 @@ it("uses true spawn edges for child events, rejects stale completion/start and p
   const completed = f.publish.mock.calls.length; f.service.observe(event("turn/started", "one")); expect(f.publish).toHaveBeenCalledTimes(completed);
   f.service.observe(event("turn/started", "two")); const current = f.publish.mock.calls.length;
   f.service.observe(event("turn/completed", "one")); expect(f.publish).toHaveBeenCalledTimes(current);
+  f.service.observe(event("turn/started", "one")); expect(f.publish).toHaveBeenCalledTimes(current);
   expect(f.publish.mock.calls.at(-1)?.[1]).toMatchObject({ threadId: "employee", parentThreadId: "parent", status: "running" });
-  f.service.observe({ method: "connection/closed" }); f.service.observe(event("turn/completed", "two")); expect(f.publish).toHaveBeenCalledTimes(current);
+  f.service.observe(event("turn/completed", "two")); expect(f.publish.mock.calls.at(-1)?.[1]).toMatchObject({ status: "completed" });
+  const settled = f.publish.mock.calls.length;
+  f.service.observe({ method: "connection/closed" }); f.service.observe(event("turn/completed", "two")); expect(f.publish).toHaveBeenCalledTimes(settled);
 });
 it("recovers event relationships from native thread metadata without polling or changing the roster", () => {
   const f = fixture(); f.service.observe({ method: "thread/started", params: { thread: { id: "child", source: { subAgent: { thread_spawn: { parent_thread_id: "parent" } } } } } });

@@ -16,30 +16,34 @@ const labels: Record<string, string> = { pendingInit: "Starting", running: "Runn
 export function SessionSubagents({ client, threadId, children }: { client: SessionClient; threadId: string; children?: ReactNode }) {
   const t = useUiText();
   const sequence = useRef(0);
-  const observationRevision = useRef(0), closeButton = useRef<HTMLButtonElement>(null);
+  const observationRevisions = useRef(new Map<string, number>()), connectionRevision = useRef(0), closeButton = useRef<HTMLButtonElement>(null);
   const [target, setTarget] = useState<Target | null>(null), [observations, setObservations] = useState(new Map<string, Observation>());
   const [page, setPage] = useState<Page | null>(null), [error, setError] = useState(""), [busy, setBusy] = useState(false), [revision, setRevision] = useState(0);
   useEffect(() => {
-    const clear = () => { observationRevision.current++; setObservations(new Map()); };
+    // A gap invalidates in-flight freshness, not the last useful observation.
+    const stale = () => { connectionRevision.current++; };
     const off = client.onEvent?.(event => {
       if (event.event !== "session.subagent.status") return;
       const p = event.payload as Observation & { threadId: string };
       if (p?.threadId !== threadId || !p.parentThreadId || !p.childThreadId || !labels[p.status]) return;
-      observationRevision.current++;
+      const id = key(p.parentThreadId, p.childThreadId), revisions = observationRevisions.current;
+      revisions.set(id, (revisions.get(id) || 0) + 1);
+      if (revisions.size > 1024) revisions.delete(revisions.keys().next().value!);
       setObservations(previous => { const next = new Map(previous); next.set(key(p.parentThreadId, p.childThreadId), p); if (next.size > 1024) next.delete(next.keys().next().value!); return next; });
     });
-    const status = client.onStatus?.(clear), gap = client.onGap?.(clear);
+    const status = client.onStatus?.(stale), gap = client.onGap?.(stale);
     return () => { off?.(); status?.(); gap?.(); };
   }, [client, threadId]);
   useEffect(() => {
     if (!target) return;
     sequence.current++;
-    const observedBeforeRead = observationRevision.current;
+    const selectedKey = key(target.parentThreadId, target.childThreadId);
+    const observedBeforeRead = observationRevisions.current.get(selectedKey) || 0, connectedBeforeRead = connectionRevision.current;
     let cancelled = false;
     void client.call("session.subagent.history", { threadId, ...target }).then(value => {
       const result = value as Page;
       if (result.threadId !== threadId || result.parentThreadId !== target.parentThreadId || result.childThreadId !== target.childThreadId || !result.readOnly) throw new Error("Subagent source changed");
-      if (!cancelled) { setPage(result); if (observationRevision.current === observedBeforeRead) setObservations(previous => new Map(previous).set(key(result.parentThreadId, result.childThreadId), result)); }
+      if (!cancelled) { setPage(result); if ((observationRevisions.current.get(selectedKey) || 0) === observedBeforeRead && connectionRevision.current === connectedBeforeRead) setObservations(previous => new Map(previous).set(selectedKey, result)); }
     }).catch(cause => { if (!cancelled) setError(cause instanceof Error ? cause.message : "Could not load subagent history"); }).finally(() => { if (!cancelled) setBusy(false); });
     return () => { cancelled = true; };
   }, [client, threadId, target, revision]);
