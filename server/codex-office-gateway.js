@@ -16,6 +16,7 @@ const { refreshFacts } = require("./codex-session-refresh-facts");
 const { refreshIntent } = require("./codex-refresh-intent");
 const { version: conversationVersion } = require("./codex-conversations");
 const { OFFICE_CHAT_TOOLS } = require("./codex-session-composer");
+const { createUserSessionSend } = require("./codex-user-session-send");
 const { AgentStates } = require("./agent-state");
 const { CodexSessionControls } = require("./codex-session-controls");
 const { CodexSessionStream } = require("./codex-session-stream");
@@ -293,6 +294,8 @@ delivery.beforeRefreshDispatch = (id, source) => automaticRefresh(id, source.ref
 delivery.claimRefreshTrigger = (id, originalId, dispatchId) => refresh.claimTrigger(id, originalId, dispatchId);
 delivery.settleRefreshTrigger = (id, requestId) => refresh.settleTrigger(id, requestId);
 
+const userSessionSend = createUserSessionSend({ store, controls, refresh, account, automaticRefresh, userUsage });
+
 const methods = {
   "session.refresh.status": p => refresh.status(p.threadId || p.actorId, p.requestId),
   "session.refresh.checkpoint": p => refresh.checkpoint({ ...p, threadId: p.threadId || p.actorId }),
@@ -433,10 +436,8 @@ const methods = {
       return delivery.enqueue({ ...p, recipient: p.threadId, message,
         originalMessage: p.message, sender: { source: "agent", id: sender.id, name: sender.name }, context });
     }
-    const message = directMessage(store, p), admission = refresh.inputBoundary(p.threadId); if (!(await account()).loggedIn) throw new Error("Sign in to Codex for Office before sending");
-    refresh.assertInputBoundary(p.threadId, admission);
-    const refreshResult = p.refreshIntent ? await automaticRefresh(p.threadId, p.refreshIntent, p.requestId, crypto.createHash("sha256").update(JSON.stringify({ message: p.message, attachments: p.attachments || [], references: p.references || [], sourcePurpose: p.sourcePurpose ?? null })).digest("hex")) : null;
-    const usage = { ...userUsage(p.sourcePurpose), ...(p.actorId ? { senderId: p.actorId, trigger: "agentMessage" } : {}) }; store.get(p.threadId); const pending = store.pendingQuestions(p.threadId).map(q => q.requestId); const result = await controls.send(p.threadId, message, p.requestId, p.attachments, { references: p.references || [], usage, userSend: { sourcePurpose: p.sourcePurpose ?? null, acknowledgeUnconfirmed: p.acknowledgeUnconfirmed === true } }); store.clearQuestions(p.threadId, pending); return { ...result, ...(refreshResult ? { refresh: refreshResult } : {}) }; },
+    return userSessionSend(p, directMessage(store, p));
+  },
   "session.edit.prepare": p => { store.get(p.threadId); return controls.prepareEdit(p.threadId); },
   "session.edit.commit": async p => {
     store.get(p.threadId);

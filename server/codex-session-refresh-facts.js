@@ -2,10 +2,11 @@
 const { isPhaseTask, taskOwnerId } = require("./office-todos");
 // Pure factual gates. Author declarations and explicit new-topic intent are
 // separate; no prose, timer, task-name or question-name classification.
-function refreshFacts({ store, userSends, delivery, delegation, schedules, voice, workspace, todos, reservation, stopping }, id, trigger, mode = "automatic") {
+function refreshFacts({ store, controls, userSends, delivery, delegation, schedules, voice, workspace, todos, reservation, stopping }, id, trigger, mode = "automatic") {
   const reasons = [], add = value => reasons.push(value);
   if (stopping() || reservation.held) add("Office is stopping or the backend is reserved");
   if (userSends.unavailable || userSends.blocked(id)) add("Earlier user input is pending or unconfirmed; review saved messages");
+  if ([...(controls?.userSending?.entries() || [])].some(([requestId, claim]) => claim.threadId === id && requestId !== trigger?.requestId)) add("A user input is being prepared");
   const all = [...Object.values(delivery.data.messages), ...delivery.sources()];
   const pending = all.filter(m => m.recipient === id && ["pending", "sending", "uncertain"].includes(m.state));
   const source = trigger && pending.find(m => m.id === trigger.requestId && m.hash === trigger.sourceHash && m.state === "pending");
