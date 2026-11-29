@@ -42,13 +42,14 @@ function summarize(events, responses, { start, end, run, status = null }) {
   }
   const bindings = new Map();
   for (const v of all) if(v.kind==="dispatch"&&v.dispatchAttemptId&&v.turnId&&v.nativeThreadId) bindings.set(v.dispatchAttemptId, { nativeThreadId:v.nativeThreadId,turnId:v.turnId,role:v.role,configuredModel:v.configuredModel,configuredEffort:v.configuredEffort });
-  const supplied = { todo:0,question:0,shared:0,project:0,wrapper:0,total:0 }, decisions={}; let injectionFailures=0, contextUnjoined=0;
+  const supplied = { todo:0,question:0,shared:0,project:0,wrapper:0,unassigned:0,total:0 }, decisions={}; let componentPartitionUnknownEvents=0,injectionFailures=0, contextUnjoined=0;
   for (const v of selected.filter(v=>v.kind==="context")) {
     if(v.status==="decision") { const key=v.component+":"+(v.changed?"changed":"suppressed"); decisions[key]=(decisions[key]||0)+1; }
     if(v.status==="failed"&&v.changed) injectionFailures++;
     if(v.status!=="acknowledged"||!v.changed) continue;
     if(!bindings.has(v.dispatchAttemptId)) contextUnjoined++;
     if(v.component==="question") supplied.question+=v.bytes;
+    else if(v.missingReason==="packetComponentParseUnavailable") { componentPartitionUnknownEvents++;supplied.shared+=v.sharedBytes||0;supplied.unassigned+=v.bytes-(v.sharedBytes||0); }
     else { supplied.todo+=v.todoBytes; supplied.shared+=v.sharedBytes; supplied.project+=v.projectBytes; supplied.wrapper+=v.wrapperBytes; }
     supplied.total+=v.bytes;
   }
@@ -100,7 +101,7 @@ function summarize(events, responses, { start, end, run, status = null }) {
   return { schemaVersion:1,measurementRun:run,window:{start:new Date(start).toISOString(),end:new Date(end).toISOString(),endExcluded:true},
     semantics:"Exact UTF-8 bytes and recorded usage, not component token/cache accounting or causal net cost. Wire and content bytes are separate, never summed. API reference prices do not represent subscription quota.",
     coverage:{events:selected.length,duplicateEvents,usageResponses:rows.size,validUsageResponses:validUsage.size,duplicates,conflicts,invalidUsage,unmappedRoleResponses,contextAcksWithoutTurnBinding:contextUnjoined,mcpWithoutNativeResponseIdentity:mcp.filter(v=>v.joinLevel!=="exactResponse").length,status,gaps:selected.filter(v=>v.kind==="gap").map(v=>({reason:v.reason,dropped:v.dropped})),releases:[...new Set(selected.map(v=>v.release))]},
-    supplyAccount:{inventories:[...inventories.values()],latestDynamicInventory:[...dynamicInventory.values()],decisions,injectionFailures,acknowledgedNewBytes:supplied,bytesReconcile:supplied.total===supplied.todo+supplied.question+supplied.shared+supplied.project+supplied.wrapper,actualProviderRetention:"unknown",componentCache:"unknown"},
+    supplyAccount:{inventories:[...inventories.values()],latestDynamicInventory:[...dynamicInventory.values()],decisions,injectionFailures,componentPartitionUnknownEvents,acknowledgedNewBytes:supplied,bytesReconcile:supplied.total===supplied.todo+supplied.question+supplied.shared+supplied.project+supplied.wrapper+supplied.unassigned,actualProviderRetention:"unknown",componentCache:"unknown"},
     toolAccount:{completeUtcDay,eligibilityRequiresGapReview:true,tools,repeatedArgumentCalls,repeatedResultCalls,fingerprintComparisonScope:"same MCP process, same tool; identical does not imply unnecessary",shadow},
     workAccount:{usage,observedResponseIntensity:intensity,observedResponsesPerTurn:percentile([...turnCounts.values()]),configuredModelsAndEfforts:models,roles:roleUsage,turnsEnded:turns.length,statuses,turnWallMs:percentile(walls),firstOutputMs:percentile(selected.filter(v=>v.kind==="firstOutput").map(v=>v.firstOutputMs)),nativeToolSpanMs:percentile(toolSpans.map(v=>v.durationMs)),toolIntervalUnionPerEndedTurnMs:percentile(unions),usageIndexArrivalEvents:selected.filter(v=>v.kind==="usage").length,usageIndexArrivalDelayMs:percentile(selected.filter(v=>v.kind==="usage"&&v.sourceObservedAt).map(v=>Date.parse(v.observedAt)-Date.parse(v.sourceObservedAt))),usageIndexArrivalMeaning:"local index receipt minus saved source timestamp; not model sampling duration",
       nextPublicEventAfterToolMs:percentile(selected.filter(v=>v.kind==="boundary"&&v.operation==="nextPublicEventAfterTool").map(v=>v.durationMs)),missingTurnStarts,unfinishedOrCrossWindowStartedTurns:[...seenStart].filter(k=>!seenEnd.has(k)).length,responseSamplingBoundaries:{available:0,missing:rows.size,reason:"No reliable per-response sampling start/end in this app metadata"},remainingTurnWall:"model/network/other wait mixed; not management thinking time"} };
@@ -115,7 +116,7 @@ async function main(argv) {
   if(!args.data||!args.run||!Number.isFinite(start)||!Number.isFinite(end)||end<=start||end-start>3*86400000)throw new Error("Use --data OFFICE_RUNTIME --run RUN --start UTC_ISO --end UTC_ISO (at most 3 days)");
   const root=path.join(path.resolve(args.data),"token-usage"),dir=path.join(root,"management"),events=[],responses=[];const missingFiles=[];let malformed=0,readBytes=0;
   let names=[];try{names=await fs.readdir(dir);}catch(e){if(e.code!=="ENOENT")throw e;}
-  for(const name of names.filter(v=>/^\d{4}-\d{2}-\d{2}\.jsonl$/.test(v)).sort().slice(-7)){const r=await readLines(path.join(dir,name),8*1024*1024);events.push(...r.rows);malformed+=r.malformed;readBytes+=r.bytes;}
+  for(const name of names.filter(v=>/^\d{4}-\d{2}-\d{2}\.jsonl$/.test(v)).sort().slice(-7)){const r=await readLines(path.join(dir,name),32*1024*1024);events.push(...r.rows);malformed+=r.malformed;readBytes+=r.bytes;}
   for(let day=Math.floor(start/86400000)*86400000;day<end;day+=86400000){const r=await readLines(path.join(root,new Date(day).toISOString().slice(0,10)+".jsonl"));if(r.missing)missingFiles.push(new Date(day).toISOString().slice(0,10)+".jsonl");responses.push(...(r.rows||[]));malformed+=r.malformed||0;readBytes+=r.bytes||0;}
   let status=null;try{status=JSON.parse(await fs.readFile(path.join(dir,"status.json"),"utf8"));}catch{/* explicit missing status below */}
   const report=summarize(events,responses,{start,end,run:args.run,status});report.readReceipt={at:new Date().toISOString(),bytes:readBytes,malformedLines:malformed,missingUsageShards:missingFiles,usageScope:missingFiles.length?"incompleteObservedSubset":"retainedOfficeObservedSubset",frozenPerFileSize:true};console.log(JSON.stringify(report,null,2));

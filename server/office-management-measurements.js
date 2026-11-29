@@ -64,10 +64,10 @@ function packetParts(packet) {
   const sharedBytes = sharedStart < 0 ? 0 : bytes(text.slice(sharedStart));
   const projectBytes = context ? bytes(json(Object.fromEntries(Object.entries(context).filter(([k]) => k !== "tasks")))) : 0;
   const total = bytes(text);
-  return { todoBytes, sharedBytes, projectBytes, wrapperBytes: total - todoBytes - sharedBytes - projectBytes, bytes: total };
+  return { todoBytes, sharedBytes, projectBytes, wrapperBytes: total - todoBytes - sharedBytes - projectBytes, bytes: total, ...(context ? {} : { missingReason: "packetComponentParseUnavailable" }) };
 }
 class ManagementMeasurements {
-  constructor({ directory, run = process.env.OFFICE_MANAGEMENT_MEASUREMENT_RUN, release = path.basename(path.resolve(__dirname, "..")), now = Date.now, mono = () => performance.now(), maxDayBytes = 8 * 1024 * 1024, retentionDays = 7, maxQueueBytes = 512 * 1024 } = {}) {
+  constructor({ directory, run = process.env.OFFICE_MANAGEMENT_MEASUREMENT_RUN, release = path.basename(path.resolve(__dirname, "..")), now = Date.now, mono = () => performance.now(), maxDayBytes = 32 * 1024 * 1024, retentionDays = 7, maxQueueBytes = 512 * 1024 } = {}) {
     this.enabled = !!identity(run); this.run = identity(run); this.release = identity(release); this.directory = path.join(directory, "token-usage", "management");
     this.now = now; this.mono = mono; this.maxDayBytes = maxDayBytes; this.retentionDays = retentionDays; this.maxQueueBytes = maxQueueBytes;
     this.secret = crypto.randomBytes(32); this.session = crypto.randomUUID(); this.queue = []; this.queueBytes = 0; this.gaps = {}; this.turns = new Map(); this.tools = new Map(); this.toolReturned = new Map(); this.closed = false; this.projectionEnabled = false;

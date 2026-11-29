@@ -133,14 +133,16 @@ class OfficeTokenUsage {
   }
   observeNative(frame, generation = null) {
     if (this.closed || this.unavailable) return;
-    if (this.management.enabled) {
-      const row = this.known().get(frame.params?.threadId);
-      if (row) { try { this.management.native(frame, generation, { officeAgentId: row.id }); } catch { this.management.gap("nativeObservationFailure"); } }
+    // One immutable ownership lookup per native frame. Measurement must not
+    // double the existing source-map walk on every streamed text delta.
+    const nativeOwner = id(frame.params?.threadId) ? this.known().get(frame.params.threadId) : null;
+    if (this.management.enabled && nativeOwner) {
+      try { this.management.native(frame, generation, { officeAgentId: nativeOwner.id }); } catch { this.management.gap("nativeObservationFailure"); }
     }
-    if (["item/started", "item/completed"].includes(frame.method) && frame.params?.item?.type === "commandExecution" && id(frame.params?.threadId) && this.known().has(frame.params.threadId)) {
+    if (["item/started", "item/completed"].includes(frame.method) && frame.params?.item?.type === "commandExecution" && id(frame.params?.threadId) && nativeOwner) {
       try { this.actions.item(frame.params.threadId, { ...frame.params.item, type: "CommandExecution", process_id: frame.params.item.processId, parsed_cmd: frame.params.item.commandActions }, generation); } catch { this.gap("actionItemAnalysisFailure"); }
     }
-    if (id(frame.params?.threadId) && this.known().has(frame.params.threadId)) this.actions.nativeSignal(frame.params.threadId, frame, generation);
+    if (id(frame.params?.threadId) && nativeOwner) this.actions.nativeSignal(frame.params.threadId, frame, generation);
     const put = value => { if (!id(value?.nativeThreadId)) return; if (this.sourceQueue.length >= 1024) { this.gap("sourceBackpressure"); return; } this.sourceQueue.push({ nativeThreadId: id(value.nativeThreadId), parentNativeThreadId: id(value.parentNativeThreadId), helperKind: ["review", "compact", "memory_consolidation", "other", "thread_spawn"].includes(value.helperKind) ? value.helperKind : null }); };
     if (frame.method === "item/completed" && ["commandExecution", "mcpToolCall", "fileChange", "userMessage"].includes(frame.params?.item?.type) && id(frame.params?.threadId) && id(frame.params?.turnId) && id(frame.params?.item?.id)) {
       if (this.activityQueue.length < 1024) this.activityQueue.push({ nativeThreadId: frame.params.threadId, turnId: frame.params.turnId, itemId: frame.params.item.id, clientId: id(frame.params.item.clientId), type: frame.params.item.type });

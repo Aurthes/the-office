@@ -184,3 +184,10 @@ it("propagates projection and stops collection through the same run without rest
  writeFileSync(file,JSON.stringify({measurementRun:"control",projectionEnabled:true,collectionEnabled:false}));meter.record({kind:"gap",reason:"fixture"});await meter.flush();reporter.record({kind:"mcp"});await reporter.flush();expect(reporter.enabled).toBe(false);expect(reporter.projectionEnabled).toBe(true);
  await meter.close();
 });
+
+it("marks an unrecognized context partition unknown rather than claiming zero mechanism content",()=>{
+ const parts=packetParts({contextText:"unrecognized future packet"});expect(parts.missingReason).toBe("packetComponentParseUnavailable");
+ const event={...parts,kind:"context",component:"projectPacket",status:"acknowledged",changed:true,measurementRun:"r",observedAt:"2026-11-28T12:00:00Z"};
+ const r=summarize([event],[],{run:"r",start:Date.parse("2026-11-28Z"),end:Date.parse("2026-11-29Z")});
+ expect(r.supplyAccount.componentPartitionUnknownEvents).toBe(1);expect(r.supplyAccount.acknowledgedNewBytes.unassigned).toBe(bytes("unrecognized future packet"));expect(r.supplyAccount.bytesReconcile).toBe(true);
+});
