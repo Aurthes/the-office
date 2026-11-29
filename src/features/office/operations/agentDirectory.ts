@@ -19,6 +19,18 @@ export const needsFollowUp = (task: DirectoryTaskSummary) => !task.archived && t
 // Sidebar and refresh admission use one current-responsibility projection.
 export { currentTasksByAgent } from "@/lib/office/current-task-responsibility";
 
+// The Active Task menu is narrower than retained responsibility (refresh/State).
+// Phase-mode parents have no projected status; legacy phase rows are "assigned"
+// under a running parent. Never let a retained handoff override a paused status.
+export function activeDirectoryTasks(tasks: CurrentAgentTask[]): CurrentAgentTask[] {
+  return tasks.flatMap(task => {
+    if (task.status !== undefined && task.status !== "running") return [];
+    if (!task.phases?.length) return task.status === "running" ? [task] : [];
+    const phases = task.phases.filter(phase => phase.status === "running" || task.status === "running" && phase.status === "assigned");
+    return phases.length ? [{ ...task, phases }] : [];
+  });
+}
+
 export type ReportingNode = { person: OrganizationPerson; reference: boolean; children: ReportingNode[] };
 
 export function reportingForest(people: OrganizationPerson[], agents: DirectoryAgent[]): ReportingNode[] {

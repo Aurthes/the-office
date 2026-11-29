@@ -10,7 +10,7 @@ import { useUiText } from "@/lib/i18n/ui-language";
 import { AgentActivityIndicator } from "./AgentActivityIndicator";
 import { ScheduledTaskIndicator } from "./ScheduledTaskIndicator";
 import { organizeChatRoster } from "../operations/chatRoster";
-import { reportingForest, type AgentDirectoryView, type CurrentAgentTask, type DirectoryAgent, type ReportingNode } from "../operations/agentDirectory";
+import { activeDirectoryTasks, reportingForest, type AgentDirectoryView, type CurrentAgentTask, type DirectoryAgent, type ReportingNode } from "../operations/agentDirectory";
 import { MessageSearchResults, type MessageSearchTarget } from "./MessageSearchResults";
 import type { SessionClient } from "./SessionControls";
 import "./agent-directory.css";
@@ -86,7 +86,7 @@ export function AgentDirectory({ agents, organization, view, onViewChange, searc
     return () => cancelAnimationFrame(frame);
   }, [collapsed, focusRequest, view]);
   const card = (agent: DirectoryAgent, subtitle: string, departmentLink = false) => {
-    const tasks = agent.tasks || [];
+    const tasks = activeDirectoryTasks(agent.tasks || []);
     const title = organization.people.find(person => person.id === agent.id)?.title || "Worker";
     return <div className="directory-agent" data-selected={agent.id === selectedId} data-person-id={agent.id} style={{ borderLeftColor: agent.color }}>
     <button type="button" className="directory-agent-open" aria-label={t("Open session: {0}", { "0": agent.name })} onClick={() => { setInspected(agent.id); onOpenChat(agent.id); }}>
