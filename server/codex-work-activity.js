@@ -85,4 +85,17 @@ function currentWorkActivity(state, requests = [], questions = []) {
   const active = [...state.items.values()].filter(item => item.turnId === turnId && item.status === "inProgress" && item.workAction).sort((a, b) => (b.workStartedVersion || 0) - (a.workStartedVersion || 0));
   return { turnId, ...(active[0]?.workAction || { key: "Working on the response" }), parallel: active.length };
 }
-module.exports = { workAction, currentWorkActivity };
+// Public progress is optional and tool-authored. Recognize only bounded known
+// action phrases; do not put arbitrary messages, commands or output on the line.
+function progressAction(message) {
+  if (typeof message !== "string" || message.length > 160 || /[\r\n`$;{}<>]/.test(message)) return null;
+  const text = message.trim().toLowerCase().replace(/[.…]+$/, "");
+  const key = new Map([
+    ["searching the web", "Searching the web"], ["searching files", "Searching files"],
+    ["reading files", "Reading files"], ["listing files", "Listing files"],
+    ["editing files", "Editing files"], ["running tests", "Running checks"],
+    ["running checks", "Running checks"], ["updating task", "Updating task"],
+  ]).get(text);
+  return key ? { key } : null;
+}
+module.exports = { workAction, currentWorkActivity, progressAction };

@@ -1,6 +1,6 @@
 "use strict";
 const crypto = require("node:crypto");
-const { workAction, currentWorkActivity } = require("./codex-work-activity");
+const { workAction, currentWorkActivity, progressAction } = require("./codex-work-activity");
 const { modelErrorDetails } = require("./codex-native-retry");
 const { sessionItem, realtimeSessionItem, clipText } = require("./codex-session-items");
 const { interruptedInput } = require("./codex-session-edit");
@@ -304,6 +304,14 @@ class CodexSessionControls {
       for (const [key, request] of this.requests) if (request.params.threadId === id && request.params.turnId === p.turn.id) this.requests.delete(key);
       state.version++;
     }
+    if (frame.method === "item/mcpToolCall/progress") {
+      const key = `${p.turnId}:${p.itemId}`, previous = state.items.get(key);
+      if (p.turnId !== state.activeTurnId || previous?.status !== "inProgress" || previous.nativeItemType !== "mcpToolCall") return;
+      const action = progressAction(p.message) || previous.workSummary;
+      if (!action || action.key === previous.workAction?.key && action.target === previous.workAction?.target) return;
+      state.items.set(key, { ...previous, workAction: action, version: ++state.version });
+      return;
+    }
     const item = p.item;
     // A matching newly received assistant output is evidence of model progress;
     // tool updates, token accounting and arbitrary thread events are not.
@@ -335,11 +343,11 @@ class CodexSessionControls {
       const action = workAction(item, this.options.taskCode);
       if (!normalized && !action) return;
       const key = `${p.turnId}:${item.id}`;
-      const projected = normalized || { id: key, turnId: p.turnId, role: "tool", content: "" };
+      const projected = { ...(normalized || { id: key, turnId: p.turnId, role: "tool", content: "" }), ...(action ? { workSummary: action } : previous?.workSummary ? { workSummary: previous.workSummary } : {}) };
       this.options.replyContext?.record(id, projected, item.clientId);
       try { this.options.userJournal?.observe(id, [projected], state.historyEpoch, this.options.nativeThread?.(id)); } catch { this.options.userJournal.unavailable = true; this.options.changed?.(id); }
       const details = item.type === "fileChange" ? JSON.stringify(item.changes || []) : null;
-      state.items.set(key, { ...projected, workAction: action, workStartedVersion: previous?.workStartedVersion ?? state.version + 1, ...clipText(projected.content, projected.role === "tool" ? 2000 : 64 * 1024), status: item.status || (frame.method === "item/started" ? "inProgress" : "completed"), details: details?.slice(0, 4000), incompleteDetails: details ? Buffer.byteLength(details) > 16000 || details.length > 4000 : false, version: ++state.version });
+      state.items.set(key, { ...projected, nativeItemType: item.type, workAction: action, workStartedVersion: previous?.workStartedVersion ?? state.version + 1, ...clipText(projected.content, projected.role === "tool" ? 2000 : 64 * 1024), status: item.status || (frame.method === "item/started" ? "inProgress" : "completed"), details: details?.slice(0, 4000), incompleteDetails: details ? Buffer.byteLength(details) > 16000 || details.length > 4000 : false, version: ++state.version });
     }
     while (state.items.size > 128) state.items.delete(state.items.keys().next().value);
   }
@@ -375,7 +383,7 @@ class CodexSessionControls {
     const changed = [...state.items.values()].filter(item => item.version > (since > state.version ? 0 : since)).sort((a, b) => a.version - b.version);
     const items = []; let bytes = 0;
     for (const item of changed) {
-      const visible = { ...(this.options.replyContext?.decorate(id, [item])[0] || item) }; delete visible.details; delete visible.incompleteDetails; delete visible.workAction; delete visible.workStartedVersion;
+      const visible = { ...(this.options.replyContext?.decorate(id, [item])[0] || item) }; delete visible.details; delete visible.incompleteDetails; delete visible.workAction; delete visible.workStartedVersion; delete visible.nativeItemType;
       const size = Buffer.byteLength(JSON.stringify(visible));
       if (items.length && bytes + size > 192 * 1024) break;
       items.push(visible); bytes += size;

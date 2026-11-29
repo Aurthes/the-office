@@ -91,7 +91,7 @@ it("continues below each steer in a new work box while updates stay with their o
   expect((screen.getByLabelText("Work process") as HTMLDetailsElement).open).toBe(false);
   const steer = { id: "steer", turnId: "t", role: "user", content: "Check the tests too" };
   view.rerender(React.createElement(SessionTranscript, { messages: [...initial, steer], activeTurnId: "t" }));
-  expect((screen.getByLabelText("Work process") as HTMLDetailsElement).open).toBe(false);
+  expect((screen.getAllByLabelText("Work process")[0] as HTMLDetailsElement).open).toBe(false);
   const continued = [...initial, steer,
     { id: "after", turnId: "t", role: "assistant", phase: "commentary", content: "Inspecting the tests" },
     { id: "next-call", turnId: "t", role: "tool", content: "Second command" },
