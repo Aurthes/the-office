@@ -18,6 +18,13 @@ it("shows children independently of collapsed tool logs and retains the parent's
 it("does not infer a child from an unrelated send/wait call", () => {
   expect(renderToStaticMarkup(React.createElement(SubagentCard, { items: [message("peer", "running", "sendMessage")] }))).toBe("");
 });
+it("keeps collaboration with its originating turn instead of moving it before a later user request", () => {
+  const a = message("one"), b = { ...message("two"), turnId: "next" };
+  const html = renderToStaticMarkup(React.createElement(SessionTranscript, { messages: [{ id: "first", role: "user", content: "First request" }, a, { id: "second", role: "user", content: "Second request" }, b] }));
+  expect(html.indexOf("First request")).toBeLessThan(html.indexOf("Review one"));
+  expect(html.indexOf("Review one")).toBeLessThan(html.indexOf("Second request"));
+  expect(html.indexOf("Second request")).toBeLessThan(html.indexOf("Review two"));
+});
 it("does not let a sibling event suppress the selected child's read status or discard it on reconnect", async () => {
   let event: ((e: { event: string; payload?: unknown }) => void) | undefined, connection: ((s: "connected" | "connecting" | "disconnected") => void) | undefined;
   let resolve!: (v: unknown) => void;

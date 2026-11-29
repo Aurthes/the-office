@@ -121,9 +121,14 @@ export const SessionTranscript = memo(function SessionTranscript({ messages, act
   for (const message of visible) {
     if (message.turnId && message.turnId !== activeTurnId && message.role === "assistant" && message.source !== "voice" && message.phase !== "commentary" && message.phase !== "partial_answer") forkPoints.set(message.turnId, message.id);
   }
-  const blocks: ({ message: LiveSessionItem } | { group: { id: string; turnId?: string; items: LiveSessionItem[] } })[] = [];
+  const blocks: ({ message: LiveSessionItem } | { group: { id: string; turnId?: string; items: LiveSessionItem[] } } | { collaboration: LiveSessionItem[] })[] = [];
   for (const message of visible) {
-    if (message.collaboration?.tool === "spawnAgent") continue; // Its independent card remains visible above.
+    if (message.collaboration?.tool === "spawnAgent") {
+      const previous = blocks.at(-1);
+      if (previous && "collaboration" in previous && previous.collaboration[0].turnId === message.turnId) previous.collaboration.push(message);
+      else blocks.push({ collaboration: [message] });
+      continue;
+    }
     if (message.role === "user" && !visibleUserText(message.content).trim() && !message.assets?.some(asset => asset.inline || asset.attached) && !message.attachmentNames?.length) continue;
     if (message.role === "tool" || message.phase === "commentary") {
       // Steers share a turn ID. Only adjacent work belongs in the same box,
@@ -137,7 +142,8 @@ export const SessionTranscript = memo(function SessionTranscript({ messages, act
   // completed group, including an earlier work run before a steer.
   const tail = blocks.at(-1);
   if (activeTurnId && !answeredTurns.has(activeTurnId) && !(tail && "group" in tail && tail.group.turnId === activeTurnId)) blocks.push({ group: { id: `active:${activeTurnId}`, turnId: activeTurnId, items: [] } });
-  return <><SubagentCard items={visible} />{blocks.map(block => {
+  return <>{blocks.map(block => {
+    if ("collaboration" in block) return <SubagentCard key={`subagents:${block.collaboration[0].id}`} items={[...block.collaboration, ...visible.filter(item => item.collaboration && item.collaboration.tool !== "spawnAgent")]} />;
     if ("group" in block) {
       const working = block === blocks.at(-1) && block.group.turnId === activeTurnId && !answeredTurns.has(block.group.turnId);
       // Reset the default only when work starts or the official answer begins.

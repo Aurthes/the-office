@@ -6,7 +6,9 @@ distinct spawned children on that page, including their last known running,
 completed and failed states. Collaboration-tool completion is separate from
 child execution completion. Follow-up/wait calls update known children; arbitrary
 message recipients are not inferred to be children. Parent summaries stay in
-the parent transcript.
+the parent transcript. Cards stay with the originating spawn call; adjacent
+same-turn spawns share a card. Later user messages never move ahead of their
+corresponding collaboration work.
 
 Selecting a child opens a read-only side panel. History is loaded on demand,
 50 timeline entries per page; the refresh button reads the current public
