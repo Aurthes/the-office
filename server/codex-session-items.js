@@ -1,5 +1,6 @@
 "use strict";
 const { workAction } = require("./codex-work-activity");
+const { collaboration } = require("./codex-subagent-item");
 const { describeSessionAssets } = require("./codex-session-assets");
 const { visibleUserText, realtimeDelegation } = require("../src/lib/text/codex-visible-text");
 
@@ -13,6 +14,8 @@ function sessionItem(item, turnId) {
   }
   if (item.type === "agentMessage") return { ...base, role: "assistant", phase: item.phase, content: item.text || "", assets: describeSessionAssets(item.text || "") };
   if (item.type === "plan") return { ...base, role: "assistant", phase: "partial_answer", content: item.text || "" };
+  const collab = collaboration(item);
+  if (collab) return { ...base, role: "tool", content: collab.tool.slice(0, 80), status: item.status, collaboration: collab, workSummary: { key: "Working with another agent" } };
   const text = item.type === "reasoning" ? (item.summary || []).join("\n")
     : item.command || item.tool || item.query || ({ fileChange: "修改文件", webSearch: "搜索网页", mcpToolCall: "调用工具", dynamicToolCall: "调用工具", collabToolCall: "协作任务", contextCompaction: "整理上下文" })[item.type];
   const action = workAction(item);

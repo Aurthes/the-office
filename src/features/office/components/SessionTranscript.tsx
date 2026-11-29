@@ -1,5 +1,6 @@
 "use client";
 import { memo, useState } from "react";
+import { SubagentCard } from "./SessionSubagents";
 import { GitFork } from "lucide-react";
 import type { LiveSessionItem, ReplySource, ReplyContext, WorkActivity } from "./SessionControls";
 import { SessionMarkdown } from "./SessionMarkdown";
@@ -92,6 +93,7 @@ function WorkProcess({ items, defaultOpen, highlightedMessageId, onOpenQuestion,
   let previousOrigin: string | null = null, hasMessage = false;
   for (const message of items) {
     const previous = blocks.at(-1);
+    if (message.collaboration?.tool === "spawnAgent") continue;
     if (message.role !== "tool") {
       const origin = replyOrigin(message.replyContext), showOrigin = origin === null || origin !== previousOrigin;
       blocks.push({ message, showOrigin, separator: hasMessage && showOrigin });
@@ -134,7 +136,7 @@ export const SessionTranscript = memo(function SessionTranscript({ messages, act
   // completed group, including an earlier work run before a steer.
   const tail = blocks.at(-1);
   if (activeTurnId && !answeredTurns.has(activeTurnId) && !(tail && "group" in tail && tail.group.turnId === activeTurnId)) blocks.push({ group: { id: `active:${activeTurnId}`, turnId: activeTurnId, items: [] } });
-  return blocks.map(block => {
+  return <><SubagentCard items={visible} />{blocks.map(block => {
     if ("group" in block) {
       const working = block === blocks.at(-1) && block.group.turnId === activeTurnId && !answeredTurns.has(block.group.turnId);
       // Reset the default only when work starts or the official answer begins.
@@ -150,5 +152,5 @@ export const SessionTranscript = memo(function SessionTranscript({ messages, act
       <MessageTime timestamp={block.message.timestamp} />
     </div>
   </article>;
-  });
+  })}</>;
 });

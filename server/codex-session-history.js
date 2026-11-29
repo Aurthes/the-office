@@ -34,6 +34,13 @@ async function loadSessionHistoryPage(call, row, cursor, replyContext, conversat
 }
 
 function boundHistoryMessages(visible) {
+  let metadataBytes = 0;
+  visible = visible.map(item => {
+    if (!item.collaboration) return item;
+    const bytes = Buffer.byteLength(JSON.stringify(item.collaboration));
+    metadataBytes += bytes;
+    return metadataBytes <= 48 * 1024 ? item : { ...item, collaboration: { ...item.collaboration, prompt: "", agents: [], truncated: true } };
+  });
   // Conversation text has priority over the collapsed work log.
   const primary = item => item.role !== "tool" && item.phase !== "commentary";
   const mainCaps = fitCaps(visible.map(item => primary(item) ? Buffer.byteLength(item.content) : 0), PAGE_TEXT_BYTES);
