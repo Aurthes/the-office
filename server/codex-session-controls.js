@@ -396,7 +396,8 @@ class CodexSessionControls {
     } else if (["item/started", "item/completed"].includes(frame.method) && item) {
       const previous = state.items.get(`${p.turnId}:${item.id}`);
       if (frame.method === "item/started" && previous?.status && previous.status !== "inProgress") return;
-      const normalized = sessionItem({ ...item, startedAtMs: item.startedAtMs ?? p.startedAtMs ?? previous?.timestamp,
+      const visibleItem = item.type === "reasoning" ? { type: item.type, id: item.id, summary: item.summary } : item;
+      const normalized = sessionItem({ ...visibleItem, startedAtMs: item.startedAtMs ?? p.startedAtMs ?? previous?.timestamp,
         completedAtMs: item.completedAtMs ?? p.completedAtMs }, p.turnId, this.options.nativeThread?.(id), this.options.workContext || this.options.taskCode);
       const action = workAction(item, this.options.workContext || this.options.taskCode);
       if (!normalized && !action) return;
