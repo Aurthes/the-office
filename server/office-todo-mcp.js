@@ -3,6 +3,9 @@
 // never through arguments, model context, or the native Codex App profile.
 const { ETA_FOLLOWUP_RULE } = require("./office-head-guideline");
 const readline = require("node:readline");
+const { performance } = require("node:perf_hooks");
+const crypto = require("node:crypto");
+const { candidateMutation, createMcpReporter, bytes, digest, component } = require("./office-management-measurements");
 const { WebSocket } = require("ws");
 const properties = {
   id: { type: "string", description: "To-do UUID or stable task code, for example T37" }, revision: { type: "integer", description: "Current revision from list/get or the preceding successful change; required for changes" },
@@ -158,6 +161,10 @@ function createGatewayClient({ address = process.env.OFFICE_TASK_GATEWAY_URL, to
 }
 let bridge;
 function gateway(method, params) { return (bridge ||= createGatewayClient()).call(method, params); }
+// Same authenticated Gateway, separate bounded observation connection: a meter
+// timeout must never retire a business request. Tool results do not await it.
+let measurementBridge;
+const measurements = createMcpReporter(batch => (measurementBridge ||= createGatewayClient({ timeoutMs: 2000 })).call("office.usage.management.observe", { events: batch }));
 
 // Only model-facing responses are compact. Gateway/UI data and stored evidence
 // stay complete; task reads retain every phase and handoff report.
@@ -192,15 +199,42 @@ function modelResult(name, args, result) {
     ...(todo.delegations ? { delegations: todo.delegations.map(({ id, phaseId, managerId, workerId, state, delivery }) => ({ id, phaseId, managerId, workerId, state, delivery })) } : {}),
   } };
 }
-async function handle(frame) {
+async function handle(frame, { call = gateway, meter = measurements, projectionEnabled = meter.projectionEnabled === true } = {}) {
   if (frame.method === "initialize") return { protocolVersion: frame.params?.protocolVersion || "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "office_tasks", version: "1" } };
   if (frame.method === "ping") return {};
-  if (frame.method === "tools/list") return { tools };
+  if (frame.method === "tools/list") {
+    if (meter.enabled) { try {
+      const catalog = JSON.stringify({ tools }), parts = { todo: 0, question: 0, other: 0 };
+      for (const tool of tools) parts[component(tool.name)] += bytes(JSON.stringify(tool));
+      meter.record({ kind: "catalog", component: "catalogPacket", operation: "discoveredToNative", bytes: bytes(catalog),
+        todoBytes: parts.todo, questionBytes: parts.question, sharedBytes: parts.other,
+        wrapperBytes: bytes(catalog) - parts.todo - parts.question - parts.other,
+        toolCount: tools.length, sourceHash: digest(catalog) });
+    } catch { /* numeric observation is optional */ } }
+    return { tools };
+  }
   if (frame.method === "tools/call") {
     const tool = tools.find(tool => tool.name === frame.params?.name);
-    if (!tool) throw new Error("Unknown Office task tool");
+    if (!tool) {
+      try { meter.record({ kind: "gap", reason: "unknownOfficeTool" }); } catch { /* best effort */ }
+      throw new Error("Unknown Office task tool");
+    }
+    const started = performance.now(), callId = crypto.randomUUID(), args = frame.params.arguments || {};
+    let gatewayDurationMs, shadow, resultIdentity = {};
+    function finish(response) {
+      if (meter.enabled) { try {
+        const argumentText = JSON.stringify(args), resultText = response.content.map(item => item.text || "").join("\n");
+        meter.record({ kind: "mcp", component: component(tool.name), tool: tool.name, callId,
+          officeAgentId: args.actorId, operation: tool.annotations?.readOnlyHint ? "read" : "mutation", status: response.isError ? "error" : "success",
+          argumentBytes: bytes(argumentText), resultBytes: bytes(resultText), wireBytes: bytes(JSON.stringify({ jsonrpc: "2.0", id: frame.id, result: response })),
+          durationMs: performance.now() - started, gatewayDurationMs, clock: "mcpMonotonic", intervalStartMs: started, intervalEndMs: performance.now(),
+          argumentFingerprint: meter.fingerprint(argumentText), fingerprint: meter.fingerprint(resultText),
+          ...resultIdentity, ...(shadow || {}), projectionEnabled });
+      } catch { /* telemetry cannot fail or change a business response */ } }
+      return response;
+    }
     try {
-      const args = frame.params.arguments || {}, params = { ...args };
+      const params = { ...args };
       delete params.includeHistory;
       if (tool.name === "todo_create") params.executionMode ||= "phases";
       if ((tool.name === "session_send" || tool.name.startsWith("schedule_")) && (typeof params.actorId !== "string" || !params.actorId.trim())) throw new Error("Your Office actorId is required");
@@ -208,11 +242,19 @@ async function handle(frame) {
         if (params.threadId === undefined) params.threadId = params.actorId;
         if (typeof params.threadId !== "string" || !params.threadId.trim()) throw new Error("Choose an Office target threadId");
       }
-      const result = await gateway(tool.name === "important_notify" ? "office.notify" : tool.name.startsWith("schedule_") ? `schedule.${tool.name.slice(9)}` : tool.name === "delivery_status" ? "session.delivery" : tool.name === "session_send" ? "session.send" : tool.name === "question_context" ? "question.context" : tool.name.startsWith("session_refresh") ? ({ session_refresh: "session.refresh", session_refresh_status: "session.refresh.status", session_refresh_checkpoint: "session.refresh.checkpoint" })[tool.name] : tool.name === "agent_state_get" ? "agent.state.get" : tool.name === "agent_state_save" ? "agent.state.save" : `todo.${tool.name.slice(5)}`, params);
-      const visible = tool.name === "schedule_list" ? { tasks: result.tasks.filter(task => task.threadId === params.threadId) } : modelResult(tool.name, args, result);
-      return { content: [{ type: "text", text: JSON.stringify(visible) }] };
+      const gatewayStarted = performance.now();
+      const result = await call(tool.name === "important_notify" ? "office.notify" : tool.name.startsWith("schedule_") ? `schedule.${tool.name.slice(9)}` : tool.name === "delivery_status" ? "session.delivery" : tool.name === "session_send" ? "session.send" : tool.name === "question_context" ? "question.context" : tool.name.startsWith("session_refresh") ? ({ session_refresh: "session.refresh", session_refresh_status: "session.refresh.status", session_refresh_checkpoint: "session.refresh.checkpoint" })[tool.name] : tool.name === "agent_state_get" ? "agent.state.get" : tool.name === "agent_state_save" ? "agent.state.save" : `todo.${tool.name.slice(5)}`, params);
+      gatewayDurationMs = performance.now() - gatewayStarted;
+      let visible = tool.name === "schedule_list" ? { tasks: result.tasks.filter(task => task.threadId === params.threadId) } : modelResult(tool.name, args, result);
+      if (meter.enabled) resultIdentity = { taskId: visible?.todo?.id, phaseCount: visible?.todo?.phases?.length, taskCount: visible?.todos?.length };
+      if ((meter.enabled || projectionEnabled) && tool.name.startsWith("todo_") && !tool.annotations?.readOnlyHint && visible?.todo) {
+        const candidate = candidateMutation(visible, args);
+        if (meter.enabled) shadow = { oldBytes: bytes(JSON.stringify(visible)), candidateBytes: bytes(JSON.stringify(candidate.visible)), omittedRows: candidate.omittedRows, handoffRows: visible.todo.delegations?.length || 0 };
+        if (projectionEnabled) visible = candidate.visible;
+      }
+      return finish({ content: [{ type: "text", text: JSON.stringify(visible) }] });
     }
-    catch (error) { return { isError: true, content: [{ type: "text", text: error.message }] }; }
+    catch (error) { return finish({ isError: true, content: [{ type: "text", text: error.message }] }); }
   }
   throw new Error("Method not found");
 }
@@ -221,6 +263,6 @@ if (require.main === module) {
     let frame; try { frame = JSON.parse(line); } catch { return; }
     if (frame.id === undefined) return;
     void handle(frame).then(result => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: frame.id, result }) + "\n"), error => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: frame.id, error: { code: -32601, message: error.message } }) + "\n"));
-  }).on("close", () => bridge?.close());
+  }).on("close", () => { void measurements.flush().finally(() => { bridge?.close(); measurementBridge?.close(); }); });
 }
 module.exports = { tools, handle, createGatewayClient };

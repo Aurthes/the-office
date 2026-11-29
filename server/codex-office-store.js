@@ -269,6 +269,10 @@ class CodexOfficeStore {
     const usage = usageMetadata ? { ...usageMetadata } : null;
     if (starting && this.starting.has(row.id)) throw new Error("A turn is being started; wait before sending again");
     if (starting) this.starting.add(row.id);
+    const meter = this.managementMeasurements;
+    const measurement = meter?.enabled && starting ? { officeAgentId: row.id, dispatchAttemptId: crypto.randomUUID(), mode: voiceStarting ? "voiceStart" : "start" } : null;
+    const measure = action => { if (measurement) { try { action(); } catch { /* optional measurement cannot alter dispatch */ } } };
+    let dispatchObserved = false;
     try {
       // Capture context and policy together before any await. Project edits during
       // dispatch or execution apply to the next turn, never this one.
@@ -293,6 +297,8 @@ class CodexOfficeStore {
       const existingThread = Boolean(row.codexThreadId);
       if (starting) await this.ensureThread(row, voiceSettings || {});
       if (!row.codexThreadId) throw new Error("This Office session has no Codex turn yet");
+      if (measurement) Object.assign(measurement, { nativeThreadId: row.codexThreadId, generation: this.client.scopeGeneration,
+        role: dispatchCompany?.title || "unknown", configuredModel: row.settings?.model || this.defaultModel || "unknown", configuredEffort: row.settings?.effort || "unknown" });
       const mapped = { ...params, ...(!voiceStarting && overrides || {}), threadId: row.codexThreadId };
       delete mapped.officeNotificationBrief; delete mapped.conversationVersion;
       if (starting) {
@@ -305,11 +311,19 @@ class CodexOfficeStore {
         // belongs to the Office employee. Rebinding must not reuse an old receipt.
         const rebound = this.agentStateContext && row.contextThreadId !== row.codexThreadId;
         const changed = [rebound || row.projectContext !== contextHash ? contextText : null, rebound || row.questionContextHash !== questionHash ? questionText : null].filter(Boolean);
+        measure(() => meter.context(packet, measurement, changed, !!rebound, "decision"));
         if (changed.length) {
-          await this.client.call("thread/inject_items", { threadId: row.codexThreadId, items: changed.map(text => ({ type: "message", role: "developer", content: [{ type: "input_text", text }] })) });
+          try {
+            await this.client.call("thread/inject_items", { threadId: row.codexThreadId, items: changed.map(text => ({ type: "message", role: "developer", content: [{ type: "input_text", text }] })) });
+          } catch (error) {
+            measure(() => meter.context(packet, measurement, changed, !!rebound, "failed"));
+            throw error;
+          }
+          measure(() => meter.context(packet, measurement, changed, !!rebound, "acknowledged"));
           row.projectContext = contextHash; row.questionContextHash = questionHash; row.contextThreadId = row.codexThreadId; this.save();
         }
         if (voiceStarting) {
+          measure(() => meter.record({ ...measurement, kind: "gap", reason: "voiceInitialItemsNotAttributed" }));
           // Codex's default voice startup also scans the user's home/workspaces.
           // Supply bounded context from this Office chat instead.
           const history = row.hasTurns ? (await loadSessionHistoryPage(this.call.bind(this), row)).messages : [];
@@ -333,6 +347,8 @@ class CodexOfficeStore {
       if (restoreQuestions) mapped.itemsView = "full";
       try {
         const result = await this.client.call(method, mapped);
+        dispatchObserved = true;
+        measure(() => meter.record({ ...measurement, kind: "dispatch", status: "accepted", turnId: result.turn?.id || result.turnId }));
         if (conversationVersion(row) !== readVersion || readNative && row.codexThreadId !== readNative) throw versionChanged("Conversation changed while this operation was in flight. Read its saved result before retrying.");
         if (["turn/start", "turn/steer"].includes(method) && (result.turn?.id || result.turnId)) {
           // Optional numeric telemetry must never block or fail chat dispatch.
@@ -364,7 +380,10 @@ class CodexOfficeStore {
         if (starting && error.code !== undefined && !row.hasTurns) { row.attemptedTurn = false; this.save(); }
         throw error;
       }
-    } finally { if (starting) this.starting.delete(row.id); }
+    } finally {
+      if (!dispatchObserved) measure(() => meter.record({ ...measurement, kind: "dispatch", status: "failedOrUnknown" }));
+      if (starting) this.starting.delete(row.id);
+    }
   }
 
   reverted(id) {

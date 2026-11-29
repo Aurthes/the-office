@@ -27,6 +27,7 @@ const { createOfficeDictation } = require("./office-model-services");
 const { createOfficeVoicePreviews } = require("./office-voice-previews");
 const { CodexSessionPredictions } = require("./codex-session-predictions");
 const { readAiCenter } = require("./ai-center");
+const { fixedInventory } = require("./office-management-measurements");
 const { OfficeTokenUsage, userUsage } = require("./office-token-usage");
 const { consumeOpenAiResetCredit } = require("./ai-center-openai");
 const { questionReplyMessage } = require("./codex-session-questions");
@@ -68,7 +69,7 @@ const native = new CodexOfficeClient({
   configOverrides: [
     `mcp_servers.office_tasks.command=${JSON.stringify(process.execPath)}`,
     `mcp_servers.office_tasks.args=${JSON.stringify([path.join(__dirname, "office-todo-mcp.js")])}`,
-    'mcp_servers.office_tasks.env_vars=["OFFICE_TASK_GATEWAY_URL","OFFICE_TASK_GATEWAY_TOKEN"]',
+    'mcp_servers.office_tasks.env_vars=["OFFICE_TASK_GATEWAY_URL","OFFICE_TASK_GATEWAY_TOKEN","OFFICE_MANAGEMENT_MEASUREMENT_RUN"]',
     'mcp_servers.office_tasks.enabled=true',
     'mcp_servers.office_tasks.default_tools_approval_mode="auto"',
   ], home: process.env.CLAW3D_OFFICE_CODEX_HOME || path.join(directory, "codex"), onFrame(frame) {
@@ -102,6 +103,10 @@ tokenUsage = new OfficeTokenUsage({ directory, home: native.home, sessions: () =
   nativeVersion: null, runtimePending: true,
   resolveSource: async threadId => (await native.call("thread/read", { threadId, includeTurns: false })).thread?.path,
 });
+if (tokenUsage.management.enabled) {
+  for (const item of fixedInventory(WORKFLOW, TASK_WORKFLOW)) tokenUsage.management.record({ kind: "inventory", operation: "suppliedToNative", ...item });
+  store.managementMeasurements = tokenUsage.management;
+}
 store.onTurnDispatch = value => {
   tokenUsage.bindTurn(value);
   const state = controls?.state(value.agentId);
@@ -360,6 +365,7 @@ const methods = {
   "office.notifications.detail": async (p, ws) => notifications.detail(await browserIdentity(ws), p.notificationId),
   "office.usage": () => readAiCenter(native),
   "office.usage.detail": p => tokenUsage.detail(p),
+  "office.usage.management.observe": p => tokenUsage.management.fromMcp(p.events),
   "office.resetCredit.consume": p => consumeOpenAiResetCredit(native, p),
   "schedule.list": p => { scheduleInput(p); return { ...schedules.list(), sessions: store.list().map(({ id, name, project }) => ({ id, name, project })) }; },
   "schedule.create": p => store.once(p, () => ({ id: schedules.create(scheduleInput(p)).task.id })),
