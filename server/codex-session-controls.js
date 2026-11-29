@@ -263,19 +263,22 @@ class CodexSessionControls {
     const state = this.state(id); if (state.historyEpoch !== epoch || readSequence != null && readSequence <= (state.progressReadApplied || 0)) return;
     if (readSequence != null) state.progressReadApplied = readSequence;
     let changed = false;
-    const current = messages.slice(-100).filter(item => item.turnId === state.activeTurnId);
+    // The existing latest-history read may finish before attach's status read.
+    // Stage its bounded last turn, but only native status can make it current.
+    const historyTurnId = state.activeTurnId || (!state.turnStateKnown ? [...messages].reverse().find(item => item.turnId)?.turnId : null);
+    const current = messages.slice(-100).filter(item => item.turnId === historyTurnId);
     const boundary = current.findLastIndex(item => item.role === "user");
     // A newly discovered steer supersedes earlier historical intent. Use the
     // native page order, not the time this page happened to arrive.
     if (boundary >= 0) for (const [key, existing] of state.items) {
       const index = current.findIndex(item => item.id === key);
-      if (existing.turnId === state.activeTurnId && !existing.workSuppressed
+      if (existing.turnId === historyTurnId && !existing.workSuppressed
         && (index >= 0 && index < boundary || !state.items.has(current[boundary].id) && existing.workObserved === false)) {
         state.items.set(key, { ...existing, workSuppressed: true, version: ++state.version }); changed = true;
       }
     }
     for (const [index, item] of current.entries()) {
-      if (item.turnId !== state.activeTurnId || state.items.has(item.id)) continue;
+      if (item.turnId !== historyTurnId || state.items.has(item.id)) continue;
       const version = ++state.version;
       state.items.set(item.id, { ...item, workSuppressed: index < boundary, workObserved: false, workProgressVersion: version, workStartedVersion: version, version }); changed = true;
     }
