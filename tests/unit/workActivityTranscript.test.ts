@@ -42,3 +42,21 @@ it("renders a specific safe target and public progress while connection recovery
   view.rerender(React.createElement(SessionTranscript, { messages: [], activeTurnId: "t", recoveryStatus: "Office retry · 15 seconds", workActivity: { turnId: "t", key: "Reported tool progress", text: "Reading the deployment checklist" } }));
   expect(screen.getByRole("status")).toHaveTextContent("Office retry"); expect(screen.getByRole("status")).not.toHaveTextContent("Reading");
 });
+
+it("labels public intent separately from observed action in one collapsed status", () => {
+  const view=render(React.createElement(SessionTranscript,{messages:[],activeTurnId:"t",workActivity:{turnId:"t",key:"Reading files",target:"codex-session-controls.js",report:{source:"commentary",text:"I will verify the progress integration."}}}));
+  expect(screen.getByRole("status")).toHaveTextContent("Last update: I will verify the progress integration. · Reading files · codex-session-controls.js");
+  expect(screen.getAllByRole("status")).toHaveLength(1);expect(screen.getByLabelText("Work process")).not.toHaveAttribute("open");
+  view.rerender(React.createElement(SessionTranscript,{messages:[],activeTurnId:"t",recoveryStatus:"Native reconnecting",workActivity:{turnId:"t",key:"Reading files",report:{source:"summary",text:"Checking lifecycle identity"}}}));
+  expect(screen.getByRole("status")).toHaveTextContent("Native reconnecting");expect(screen.getByRole("status")).not.toHaveTextContent("Checking");
+});
+it("shows a public plan without pretending it is a command and preserves finished targets and public context", () => {
+  const view=render(React.createElement(SessionTranscript,{messages:[],activeTurnId:"t",workActivity:{turnId:"t",key:"Working on the response",parallel:0,report:{source:"plan",text:"Validate reconnect identity"}}}));
+  expect(screen.getByRole("status")).toHaveTextContent("Plan update: Validate reconnect identity");expect(screen.getByRole("status")).not.toHaveTextContent("Working on the response");
+  view.rerender(React.createElement(SessionTranscript,{messages:[{id:"note",turnId:"past",role:"assistant",phase:"commentary",content:"Previously stated",status:"completed",publicProgress:{source:"commentary",text:"Validate reconnect identity"}},{id:"read",turnId:"past",role:"tool",content:"RAW_COMMAND",status:"completed",workSummary:{key:"Reading task",target:"T260 · Public progress"}}]}));
+  expect(screen.getByRole("status")).toHaveTextContent("Last update: Validate reconnect identity · Read task · T260 · Public progress");expect(view.container.textContent).not.toContain("RAW_COMMAND");
+});
+it("keeps a completed action past tense during the remaining turn", () => {
+  render(React.createElement(SessionTranscript,{messages:[],activeTurnId:"t",workActivity:{turnId:"t",key:"Working on the response",lastAction:{key:"Reading files",target:"recovery.ts"},report:{source:"summary",text:"Checking recovery consistency"}}}));
+  expect(screen.getByRole("status")).toHaveTextContent("Public summary: Checking recovery consistency · Read files · recovery.ts");expect(screen.getByRole("status")).not.toHaveTextContent("Reading files");
+});

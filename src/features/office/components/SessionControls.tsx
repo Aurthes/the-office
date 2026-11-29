@@ -24,9 +24,11 @@ export type SessionAsset = { source: string; name: string; kind: "image" | "mark
 export type ReplySource = { threadId: string; turnId: string; itemId: string; excerpt: string };
 export type ReplyQuestion = { id: string; summary: string; sources: ReplySource[]; parentQuestionId?: string; parents?: { id: string; summary: string }[] };
 export type ReplyContext = { deliveries?: Array<{ deliveryId: string; sender?: { source: string; id?: string; name?: string }; handoffId?: string; taskId?: string; taskTitle?: string; phaseId?: string; phaseTitle?: string; questions?: ReplyQuestion[]; sources?: ReplySource[] }>; questions?: ReplyQuestion[]; taskId?: string; taskTitle?: string; phaseId?: string; phaseTitle?: string; sources?: ReplySource[] };
-export type LiveSessionItem = { collaboration?: import("./SessionSubagents").Collaboration; workSummary?: { key: string; target?: string }; historyEpoch?: string; id: string; clientId?: string; turnId?: string; source?: "voice" | "voice-delegation"; voiceBoundary?: "started" | "closed"; voiceCallId?: string; voiceItemId?: string; role: string; phase?: string; content: string; assets?: SessionAsset[]; truncated?: boolean; status?: string; version?: number; timestamp?: number; replyContext?: ReplyContext;
+export type PublicProgress = import("@/lib/office/work-progress").PublicProgress;
+export type WorkSummary = { key: string; target?: string; text?: string };
+export type LiveSessionItem = { publicProgress?: PublicProgress | null; collaboration?: import("./SessionSubagents").Collaboration; workSummary?: WorkSummary; historyEpoch?: string; id: string; clientId?: string; turnId?: string; source?: "voice" | "voice-delegation"; voiceBoundary?: "started" | "closed"; voiceCallId?: string; voiceItemId?: string; role: string; phase?: string; content: string; assets?: SessionAsset[]; truncated?: boolean; status?: string; version?: number; timestamp?: number; replyContext?: ReplyContext;
   delivery?: "sending" | "accepted" | "failed" | "unknown"; attachmentNames?: string[]; deliveryError?: string };
-export type WorkActivity = { turnId: string; key: string; target?: string; text?: string; parallel?: number };
+export type WorkActivity = { report?: PublicProgress; lastAction?: WorkSummary; turnId: string; key: string; target?: string; text?: string; parallel?: number };
 export type SessionClient = {
   call: (method: string, params: unknown) => Promise<unknown>;
   onEvent?: (handler: (event: { event: string; payload?: unknown }) => void) => () => void;

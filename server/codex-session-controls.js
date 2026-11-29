@@ -1,4 +1,5 @@
 "use strict";
+const { publicProgress, shortProgress } = require("../src/lib/office/work-progress");
 const crypto = require("node:crypto");
 const { workAction, currentWorkActivity, progressAction } = require("./codex-work-activity");
 const { modelErrorDetails } = require("./codex-native-retry");
@@ -231,7 +232,7 @@ class CodexSessionControls {
   async refreshTurn(id) {
     const state = this.state(id);
     if (state.startDispatch) return;
-    const version = state.turnVersion, conversation = this.options.conversationVersion?.(id);
+    const version = state.turnVersion, conversation = this.options.conversationVersion?.(id), progressRead = this.beginProgressRead(id);
     const result = await this.client.call("thread/turns/list", { threadId: id, limit: 1, itemsView: "notLoaded", sortDirection: "desc" });
     // Token usage, questions and item updates do not supersede a turn read.
     // Only newer lifecycle, model fault or model output can make its status obsolete.
@@ -251,8 +252,35 @@ class CodexSessionControls {
     if (turn?.error && turn.status === "failed") this.modelIssue(id, turn.id, turn.error, false);
     if (turn?.status === "completed") this.saveRecovery(id, { attempts: 0 });
     if (state.activeTurnId) this.flushNativeRetry(state);
+    if (Array.isArray(turn?.items)) this.observeHistory(id, turn.items.map(item => sessionItem(item, turn.id, this.options.nativeThread?.(id), this.options.workContext)).filter(Boolean), state.historyEpoch, progressRead);
     state.version++;
     return turn;
+  }
+  // Reuse already requested public history. A historical in-progress item is
+  // last-known evidence, never proof that its process is still executing.
+  beginProgressRead(id) { const state = this.state(id); return state.progressReadSequence = (state.progressReadSequence || 0) + 1; }
+  observeHistory(id, messages, epoch, readSequence) {
+    const state = this.state(id); if (state.historyEpoch !== epoch || readSequence != null && readSequence <= (state.progressReadApplied || 0)) return;
+    if (readSequence != null) state.progressReadApplied = readSequence;
+    let changed = false;
+    const current = messages.slice(-100).filter(item => item.turnId === state.activeTurnId);
+    const boundary = current.findLastIndex(item => item.role === "user");
+    // A newly discovered steer supersedes earlier historical intent. Use the
+    // native page order, not the time this page happened to arrive.
+    if (boundary >= 0) for (const [key, existing] of state.items) {
+      const index = current.findIndex(item => item.id === key);
+      if (existing.turnId === state.activeTurnId && !existing.workSuppressed
+        && (index >= 0 && index < boundary || !state.items.has(current[boundary].id) && existing.workObserved === false)) {
+        state.items.set(key, { ...existing, workSuppressed: true, version: ++state.version }); changed = true;
+      }
+    }
+    for (const [index, item] of current.entries()) {
+      if (item.turnId !== state.activeTurnId || state.items.has(item.id)) continue;
+      const version = ++state.version;
+      state.items.set(item.id, { ...item, workSuppressed: index < boundary, workObserved: false, workProgressVersion: version, workStartedVersion: version, version }); changed = true;
+    }
+    while (state.items.size > 128) state.items.delete(state.items.keys().next().value);
+    if (changed) this.options.changed?.(id);
   }
   handle(frame) {
     const p = frame.params || {}, id = p.threadId;
@@ -312,6 +340,31 @@ class CodexSessionControls {
       state.items.set(key, { ...previous, workAction: action, version: ++state.version });
       return;
     }
+    if (frame.method === "turn/plan/updated") {
+      if (p.turnId !== state.activeTurnId || state.turnStatus !== "inProgress" || state.recovery.stopped) return;
+      const key = `${p.turnId}:office-plan`, steps = Array.isArray(p.plan) ? p.plan.slice(0, 64).filter(step => ["inProgress", "in_progress"].includes(step?.status)) : [];
+      const text = steps.length === 1 ? shortProgress(steps[0].step) : undefined;
+      const version = ++state.version;
+      state.items.set(key, { id: key, turnId: p.turnId, role: "assistant", phase: "commentary", content: text || "", status: "inProgress", publicProgress: text ? { source: "plan", text } : null, workProgressVersion: version, workObserved: true, workSuppressed: false, version });
+      while (state.items.size > 128) state.items.delete(state.items.keys().next().value);
+      return;
+    }
+    if (["item/plan/delta", "item/reasoning/summaryTextDelta"].includes(frame.method)) {
+      if (p.turnId !== state.activeTurnId || state.turnStatus !== "inProgress" || state.recovery.stopped || typeof p.delta !== "string") return;
+      const key = `${p.turnId}:${p.itemId}`, previous = state.items.get(key);
+      if (previous?.status === "completed") return;
+      const isPlan = frame.method === "item/plan/delta";
+      if (!isPlan && (!Number.isSafeInteger(p.summaryIndex) || p.summaryIndex < 0 || p.summaryIndex >= 16)) return;
+      const parts = { ...previous?.publicSummaryParts };
+      const content = isPlan ? clipText((previous?.content || "") + p.delta, 8192).content : undefined;
+      if (!isPlan) parts[p.summaryIndex] = clipText((parts[p.summaryIndex] || "") + p.delta, 8192).content;
+      const summary = isPlan ? undefined : Object.keys(parts).sort((a, b) => Number(a) - Number(b)).map(index => parts[index]);
+      const progress = publicProgress(isPlan ? { type: "plan", text: content } : { type: "reasoning", summary });
+      const version = ++state.version;
+      state.items.set(key, { ...previous, id: key, turnId: p.turnId, role: isPlan ? "assistant" : "tool", ...(isPlan ? { phase: "commentary" } : {}), content: content ?? clipText(summary.join("\n"), 2000).content, publicSummaryParts: isPlan ? undefined : parts, publicProgress: progress, workProgressVersion: version, workObserved: true, status: "inProgress", version });
+      while (state.items.size > 128) state.items.delete(state.items.keys().next().value);
+      return;
+    }
     const item = p.item;
     // A matching newly received assistant output is evidence of model progress;
     // tool updates, token accounting and arbitrary thread events are not.
@@ -328,8 +381,10 @@ class CodexSessionControls {
     }
     if (frame.method === "item/agentMessage/delta") {
       const key = `${p.turnId}:${p.itemId}`, previous = state.items.get(key);
+      if (previous?.status === "completed" || typeof p.delta !== "string") return;
       const text = (previous?.content || "") + p.delta;
-      state.items.set(key, { ...previous, id: key, turnId: p.turnId, role: "assistant", ...clipText(text, 64 * 1024), truncated: Buffer.byteLength(text) > 64 * 1024 || previous?.truncated, version: ++state.version });
+      const note = publicProgress({ type: "agentMessage", phase: previous?.phase, text });
+      state.items.set(key, { ...previous, id: key, turnId: p.turnId, role: "assistant", publicProgress: note, workObserved: true, workProgressVersion: note?.text === previous?.publicProgress?.text ? previous?.workProgressVersion : state.version + 1, ...clipText(text, 64 * 1024), truncated: Buffer.byteLength(text) > 64 * 1024 || previous?.truncated, version: ++state.version });
       this.options.replyContext?.record(id, state.items.get(key));
     } else if (frame.method === "thread/realtime/item/completed") {
       const normalized = realtimeSessionItem(item);
@@ -339,15 +394,18 @@ class CodexSessionControls {
       const previous = state.items.get(`${p.turnId}:${item.id}`);
       if (frame.method === "item/started" && previous?.status && previous.status !== "inProgress") return;
       const normalized = sessionItem({ ...item, startedAtMs: item.startedAtMs ?? p.startedAtMs ?? previous?.timestamp,
-        completedAtMs: item.completedAtMs ?? p.completedAtMs }, p.turnId, this.options.nativeThread?.(id));
+        completedAtMs: item.completedAtMs ?? p.completedAtMs }, p.turnId, this.options.nativeThread?.(id), this.options.workContext || this.options.taskCode);
       const action = workAction(item, this.options.workContext || this.options.taskCode);
       if (!normalized && !action) return;
       const key = `${p.turnId}:${item.id}`;
       const projected = { ...(normalized || { id: key, turnId: p.turnId, role: "tool", content: "" }), ...(action ? { workSummary: action } : previous?.workSummary ? { workSummary: previous.workSummary } : {}) };
+      if (item.type === "userMessage" && !previous) for (const [priorKey, prior] of state.items) {
+        if (prior.turnId === p.turnId && !prior.workSuppressed) state.items.set(priorKey, { ...prior, workSuppressed: true });
+      }
       this.options.replyContext?.record(id, projected, item.clientId);
       try { this.options.userJournal?.observe(id, [projected], state.historyEpoch, this.options.nativeThread?.(id)); } catch { this.options.userJournal.unavailable = true; this.options.changed?.(id); }
       const details = item.type === "fileChange" ? JSON.stringify(item.changes || []) : null;
-      state.items.set(key, { ...projected, nativeItemType: item.type, workAction: action, workStartedVersion: previous?.workStartedVersion ?? state.version + 1, ...clipText(projected.content, projected.role === "tool" ? 2000 : 64 * 1024), status: item.status || (frame.method === "item/started" ? "inProgress" : "completed"), details: details?.slice(0, 4000), incompleteDetails: details ? Buffer.byteLength(details) > 16000 || details.length > 4000 : false, version: ++state.version });
+      state.items.set(key, { ...projected, nativeItemType: item.type, workSuppressed: previous?.workSuppressed === true, ...(item.type === "reasoning" ? { publicSummaryParts: Object.fromEntries((item.summary || []).slice(0, 16).map((text, index) => [index, typeof text === "string" ? clipText(text, 8192).content : ""])) } : {}), workAction: action, workObserved: true, workProgressVersion: projected.publicProgress?.text === previous?.publicProgress?.text ? previous?.workProgressVersion : state.version + 1, workStartedVersion: previous?.workStartedVersion ?? state.version + 1, ...clipText(projected.content, projected.role === "tool" ? 2000 : 64 * 1024), status: item.status || (frame.method === "item/started" ? "inProgress" : "completed"), details: details?.slice(0, 4000), incompleteDetails: details ? Buffer.byteLength(details) > 16000 || details.length > 4000 : false, version: ++state.version });
     }
     while (state.items.size > 128) state.items.delete(state.items.keys().next().value);
   }
@@ -383,7 +441,7 @@ class CodexSessionControls {
     const changed = [...state.items.values()].filter(item => item.version > (since > state.version ? 0 : since)).sort((a, b) => a.version - b.version);
     const items = []; let bytes = 0;
     for (const item of changed) {
-      const visible = { ...(this.options.replyContext?.decorate(id, [item])[0] || item) }; delete visible.details; delete visible.incompleteDetails; delete visible.workAction; delete visible.workStartedVersion; delete visible.nativeItemType;
+      const visible = { ...(this.options.replyContext?.decorate(id, [item])[0] || item) }; delete visible.details; delete visible.incompleteDetails; delete visible.workAction; delete visible.workStartedVersion; delete visible.nativeItemType; delete visible.workProgressVersion; delete visible.workObserved; delete visible.publicSummaryParts; delete visible.workSuppressed;
       const size = Buffer.byteLength(JSON.stringify(visible));
       if (items.length && bytes + size > 192 * 1024) break;
       items.push(visible); bytes += size;

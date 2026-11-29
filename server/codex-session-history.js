@@ -16,7 +16,7 @@ function fitCaps(sizes, budget) {
 
 // The native timeline contains ordinary chat and committed voice dialogue in
 // one order. Its opaque cursor walks backwards; each page is already ascending.
-async function loadSessionHistoryPage(call, row, cursor, replyContext, conversationVersion, nativeThreadId) {
+async function loadSessionHistoryPage(call, row, cursor, replyContext, conversationVersion, nativeThreadId, workContext) {
   if (cursor !== undefined && (typeof cursor !== "string" || !cursor || cursor.length > 4096))
     throw new Error("Invalid history cursor");
   const result = await call("thread/timeline/list", {
@@ -24,7 +24,7 @@ async function loadSessionHistoryPage(call, row, cursor, replyContext, conversat
     ...(cursor === undefined ? {} : { cursor }),
   });
   const visible = result.data.flatMap(entry => {
-    const item = entry.type === "item" ? sessionItem(entry.item, entry.turnId, nativeThreadId)
+    const item = entry.type === "item" ? sessionItem(entry.item, entry.turnId, nativeThreadId, workContext)
       : entry.type === "realtime" ? realtimeSessionItem(entry.item) : null;
     // Older entries may have no recorded time. A session update is not a
     // message timestamp, and must not make every historical message look new.
@@ -60,8 +60,10 @@ async function loadConversationHistoryPage({ store, controls, replyContext, user
     } catch { throw new Error("History cursor belongs to another conversation version. Reload this view."); }
   }
   if (cursor && epoch !== undefined && epoch !== current) throw new Error("History changed. Reload the latest messages.");
-  const result = await loadSessionHistoryPage(store.call.bind(store), row, nativeCursor, replyContext, selected.version, selected.nativeThreadId);
+  const progressRead = selected.current && nativeCursor === undefined ? controls.beginProgressRead?.(id) : null;
+  const result = await loadSessionHistoryPage(store.call.bind(store), row, nativeCursor, replyContext, selected.version, selected.nativeThreadId, controls.options?.workContext);
   if (selected.current && (controls.state(id).historyEpoch !== current || store.get(id).codexThreadId !== selected.nativeThreadId)) throw new Error("History changed during the read. Reload the latest messages.");
+  if (selected.current && nativeCursor === undefined) controls.observeHistory?.(id, result.messages, current, progressRead);
   if (selected.current) try { userSends.observe(id, result.messages, current, selected.nativeThreadId); } catch { userSends.unavailable = true; journalUnavailable?.(); }
   const nextCursor = result.nextCursor && (row.previousConversations || []).length ? Buffer.from(JSON.stringify({ type: "office-history-v1", version: selected.version, epoch: current, cursor: result.nextCursor })).toString("base64url") : result.nextCursor;
   return { ...result, nextCursor, historyEpoch: current, conversationVersion: selected.version, readOnly: !selected.current };

@@ -91,8 +91,15 @@ function currentWorkActivity(state, requests = [], questions = []) {
   if (!turnId) return null;
   if (requests.some(r => r.params.turnId === turnId && !r.submitted)) return { turnId, key: "Waiting for approval" };
   if (questions.some(q => !q.submitted)) return { turnId, key: "Waiting for your answer" };
-  const active = [...state.items.values()].filter(item => item.turnId === turnId && item.status === "inProgress" && item.workAction).sort((a, b) => (b.workStartedVersion || 0) - (a.workStartedVersion || 0));
-  return { turnId, ...(active[0]?.workAction || { key: "Working on the response" }), parallel: active.length };
+  if (state.recovery?.stopped) return { turnId, key: "Stopping" };
+  const items = [...state.items.values()].filter(item => item.turnId === turnId);
+  const notes = items.filter(i => i.publicProgress && !i.workSuppressed)
+    .sort((a, b) => Number(b.workObserved !== false) - Number(a.workObserved !== false) || (b.workProgressVersion || 0) - (a.workProgressVersion || 0));
+  const report = notes[0]?.publicProgress;
+  const active = items.filter(item => item.workObserved !== false && item.status === "inProgress" && item.workAction).sort((a, b) => (b.workStartedVersion || 0) - (a.workStartedVersion || 0));
+  const last = !active.length ? items.filter(i => i.status === "completed" && i.workSummary && !i.workSuppressed).sort((a, b) => b.version - a.version)[0] : null;
+  return { turnId, ...(active[0]?.workAction || { key: "Working on the response" }), parallel: active.length,
+    ...(report ? { report } : {}), ...(last ? { lastAction: last.workSummary } : {}) };
 }
 function progressAction(message) {
   const text = safeText(message, 120); if (!text || /\s--?[A-Za-z]/.test(text)) return null;

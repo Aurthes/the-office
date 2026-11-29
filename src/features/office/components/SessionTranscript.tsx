@@ -5,6 +5,7 @@ import { GitFork } from "lucide-react";
 import type { LiveSessionItem, ReplySource, ReplyContext, WorkActivity } from "./SessionControls";
 import { SessionMarkdown } from "./SessionMarkdown";
 import { useUiText } from "@/lib/i18n/ui-language";
+import { latestProgress } from "@/lib/office/work-progress";
 import { visibleUserText } from "@/lib/text/codex-visible-text";
 
 const MessageTime = memo(function MessageTime({ timestamp }: { timestamp?: number }) {
@@ -92,8 +93,18 @@ const completedAction: Record<string, string> = {
 function WorkProcess({ items, defaultOpen, highlightedMessageId, onOpenQuestion, recoveryStatus, activity, isCurrent }: { isCurrent: boolean; activity?: WorkActivity | null; items: LiveSessionItem[]; defaultOpen: boolean; recoveryStatus?: string | null; highlightedMessageId?: string; onOpenQuestion?: (source: ReplySource) => void }) {
   const t = useUiText();
   const [open, setOpen] = useState(defaultOpen);
-  const finished = [...new Set(items.filter(item => item.status === "completed" && item.workSummary).map(item => completedAction[item.workSummary!.key]).filter(Boolean))];
-  const completed = !isCurrent && !activity && !recoveryStatus && finished.length ? finished.slice(0, 3).map(key => t(key)).join(" · ") + (finished.length > 3 ? ` · +${finished.length - 3}` : "") : null;
+  const finished = [...new Set(items.filter(item => item.status === "completed" && item.workSummary).map(item => {
+    const label = completedAction[item.workSummary!.key];
+    return label ? t(label) + (item.workSummary?.target ? ` · ${item.workSummary.target}` : "") : null;
+  }).filter(Boolean))];
+  const completed = !isCurrent && !activity && !recoveryStatus && finished.length ? finished.slice(-3).join(" · ") + (finished.length > 3 ? ` · +${finished.length - 3}` : "") : null;
+  const report = activity?.report || (!isCurrent ? latestProgress(items) : null);
+  const sourceLabel = report ? ({ commentary: "Last update", plan: "Plan update", summary: "Public summary" })[report.source] : null;
+  const lastAction = activity?.lastAction;
+  const actionLabel = lastAction ? completedAction[lastAction.key] || "Finished action" : activity?.key;
+  const actionTarget = lastAction?.target || activity?.target;
+  const action = activity && (activity.key !== "Working on the response" || !report || lastAction) ? activity.text || `${t(actionLabel!)}${actionTarget ? ` · ${actionTarget}` : ""}` : null;
+  const line = [report ? `${t(sourceLabel!)}: ${report.text}` : null, completed || action, (activity?.parallel || 0) > 1 ? t("{count} actions in progress", { count: activity!.parallel! }) : null].filter(Boolean).join(" · ");
   const blocks: ({ message: LiveSessionItem; showOrigin: boolean; separator: boolean } | { tools: LiveSessionItem[] })[] = [];
   let previousOrigin: string | null = null, hasMessage = false;
   for (const message of items) {
@@ -108,7 +119,7 @@ function WorkProcess({ items, defaultOpen, highlightedMessageId, onOpenQuestion,
     else blocks.push({ tools: [message] });
   }
   return <details open={open} onToggle={event => setOpen(event.currentTarget.open)} className="rounded-lg border border-white/10 bg-white/[0.025] px-3 py-2" aria-label={t("Work process")}>
-    <summary className="cursor-pointer text-xs text-white/50"><span>{t("Work process · {count} items", { count: items.length })}</span>{recoveryStatus || activity || completed ? <span role="status" className={`mt-1 block break-words [overflow-wrap:anywhere] ${recoveryStatus ? "text-amber-200" : "text-white/75"}`}>{recoveryStatus || completed || <>{activity?.text || <>{t(activity!.key)}{activity?.target ? ` · ${t(activity.target)}` : ""}</>}{(activity?.parallel || 0) > 1 ? ` · ${t("{count} actions in progress", { count: activity!.parallel! })}` : ""}</>}</span> : null}</summary>
+    <summary className="cursor-pointer text-xs text-white/50"><span>{t("Work process · {count} items", { count: items.length })}</span>{recoveryStatus || line ? <span role="status" className={`mt-1 block break-words [overflow-wrap:anywhere] ${recoveryStatus ? "text-amber-200" : "text-white/75"}`}>{recoveryStatus || line}</span> : null}</summary>
     {/* Hidden work logs can contain hundreds of Markdown blocks and images. */}
     {open ? <div className="mt-2 space-y-2 border-l border-white/15 pl-3">{blocks.map(block => "tools" in block ? <ToolCalls key={block.tools[0].id} items={block.tools} /> : <div key={block.message.id} data-message-id={block.message.id} data-search-match={block.message.id === highlightedMessageId || undefined} tabIndex={block.message.id === highlightedMessageId ? -1 : undefined}>
       {block.showOrigin ? <>{block.separator ? <hr className="my-3 border-white/15" /> : null}<ReplyHeading context={block.message.replyContext} onOpenSource={onOpenQuestion} /></> : null}

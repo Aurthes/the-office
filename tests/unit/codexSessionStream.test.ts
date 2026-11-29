@@ -76,3 +76,13 @@ it("pushes safe current activity on the existing stream including approval-only 
   emit("turn/completed", { threadId: "a", turn: { id: "t", status: "completed" } }); await vi.runAllTimersAsync(); expect(frames().at(-1).workActivity).toBeNull();
   expect(client.call).not.toHaveBeenCalled(); stream.disconnected(ws); controls.close();
 });
+it("pushes public commentary and plan changes on the existing stream without extra reads", async () => {
+  vi.useFakeTimers();const {client,controls,stream,ws,frames,emit}=setup();await stream.subscribe(ws,"a","public");await vi.runAllTimersAsync();client.call.mockClear();
+  emit("turn/started",{threadId:"a",turn:{id:"t"}});
+  emit("item/started",{threadId:"a",turnId:"t",item:{id:"note",type:"agentMessage",phase:"commentary",text:""}});
+  emit("item/agentMessage/delta",{threadId:"a",turnId:"t",itemId:"note",delta:"Checking the public event reducer."});
+  await vi.runAllTimersAsync();expect(frames().at(-1).workActivity.report).toEqual({source:"commentary",text:"Checking the public event reducer."});
+  emit("turn/plan/updated",{threadId:"a",turnId:"t",plan:[{step:"Verify restored context",status:"inProgress"}]});
+  await vi.runAllTimersAsync();expect(frames().at(-1).workActivity.report).toEqual({source:"plan",text:"Verify restored context"});
+  expect(client.call).not.toHaveBeenCalled();expect(JSON.stringify(frames().at(-1))).not.toContain("workObserved");stream.disconnected(ws);controls.close();
+});
