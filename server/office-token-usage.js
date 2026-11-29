@@ -1,5 +1,6 @@
 "use strict";
 const { cleanScopeRecord } = require("./codex-scope-metadata");
+const { ManagementMeasurements } = require("./office-management-measurements");
 const { ActionIndex, actionSummary, PURPOSES: ACTION_PURPOSES } = require("./office-action-purpose");
 // Read-only compatibility projection for Codex 0.166.0 Office rollouts.
 // This is observed response telemetry, not a billing API or a complete HTTP log.
@@ -105,6 +106,7 @@ class OfficeTokenUsage {
     this.queue = new Set(); this.snapshots = new Map(); this.secret = crypto.randomBytes(32);
     this.bytes = 0; this.gaps = {}; this.floor = ""; this.closed = false; this.running = null;
     this.actions = new ActionIndex(this.directory, now, reason => this.gap(reason));
+    this.management = new ManagementMeasurements({ directory, now });
     this.scopeQueue = [];
     this.nativeVersion = nativeVersion;
     this.unavailable = runtimePending;
@@ -131,6 +133,10 @@ class OfficeTokenUsage {
   }
   observeNative(frame, generation = null) {
     if (this.closed || this.unavailable) return;
+    if (this.management.enabled) {
+      const row = this.known().get(frame.params?.threadId);
+      if (row) { try { this.management.native(frame, generation, { officeAgentId: row.id }); } catch { this.management.gap("nativeObservationFailure"); } }
+    }
     if (["item/started", "item/completed"].includes(frame.method) && frame.params?.item?.type === "commandExecution" && id(frame.params?.threadId) && this.known().has(frame.params.threadId)) {
       try { this.actions.item(frame.params.threadId, { ...frame.params.item, type: "CommandExecution", process_id: frame.params.item.processId, parsed_cmd: frame.params.item.commandActions }, generation); } catch { this.gap("actionItemAnalysisFailure"); }
     }
@@ -304,6 +310,7 @@ class OfficeTokenUsage {
     if (appended === null) return true;
     if (!appended) return false;
     this.rows.set(key, row);
+    try { this.management.record({ kind: "usage", operation: "indexed", officeAgentId: row.officeAgentId, nativeThreadId: row.nativeThreadId, turnId: row.turnId, responseId: row.responseId, sourceObservedAt: row.observedAt }); } catch { this.management.gap("usageObservationFailure"); }
     for (const alias of responseKeys(row)) this.responses.set(alias, key);
     if (!this.shards.has(day)) this.shards.set(day, new Set());
     this.shards.get(day).add(key);
@@ -769,6 +776,7 @@ class OfficeTokenUsage {
       filters: { agents: [...new Map((query.window ? snapshot.filterRows.map(row => staff.get(row.officeAgentId) || { id: "unattributed", name: "Unattributed native helper" }) : [...this.known().values()]).map(s => [s.id || "unattributed", { id: s.id || "unattributed", name: s.name || s.id }])).values()], configuredModels: [...new Set((query.window ? snapshot.filterRows : [...this.rows.values()]).map(r => r.configuredModel).filter(Boolean))].sort(), taskIds: [...taskLabels.keys()].sort(), tasks: [...taskLabels.values()].sort((a, b) => a.id.localeCompare(b.id)) } };
   }
   async close() {
+    await this.management.close();
     this.closed = true; if (this.running) await this.running;
     // The sampler has no replayable rollout. Preserve already-returned numeric
     // results on a graceful stop without making its UI await persistence.
