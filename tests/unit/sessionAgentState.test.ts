@@ -57,3 +57,14 @@ it.each([false,true])("restores a dirty/failed-save draft after the real Workspa
  fireEvent.click(screen.getByRole("button",{name:"Close workspace"}));fireEvent.click(screen.getByText("Open workspace"));fireEvent.click(screen.getByRole("tab",{name:"Agent State"}));await waitFor(()=>expect(screen.getByLabelText("Current focus")).toHaveValue("Must survive Workspace close"));
  expect(client.call.mock.calls.filter(([m])=>m==="agent.state.save")).toHaveLength(failed?1:0);
 });
+
+it("shows saved task continuation beside authored notes and keeps it through an authored edit", async () => {
+ const continuation = {version:1,tasks:[{taskId:"goal",code:"T1",title:"Paused work",revision:2,source:"task://goal",next:"Read task",phases:[{id:"p",title:"Resume phase",status:"paused",notes:"Recorded constraint"}],waitingFor:[{employeeId:"worker",employeeName:"Worker",phaseId:"p",kind:"Await worker report"}]}]};
+ const client={call:vi.fn(async (method:string,p:unknown)=>method==="agent.state.get"?{...row(),continuation}:{...row("alice",2),sections:(p as {sections:unknown}).sections,continuation})};
+ render(React.createElement(SessionAgentState,{client,agentId:"alice"}));
+ await screen.findByText(sections.focus);fireEvent.click(screen.getByText("Saved task continuation"));
+ expect(screen.getByText("T1 · Paused work")).toBeVisible();expect(screen.getByText("Await worker report · Worker")).toBeVisible();
+ fireEvent.click(screen.getByText("Edit Agent State"));fireEvent.change(screen.getByLabelText("Current focus"),{target:{value:"Changed focus"}});fireEvent.click(screen.getByText("Save Agent State"));
+ await screen.findByText("Changed focus");expect(screen.getByText("T1 · Paused work")).toBeVisible();
+ expect((client.call.mock.calls.at(-1)![1] as Record<string,unknown>).continuation).toBeUndefined();
+});

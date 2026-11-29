@@ -12,6 +12,8 @@ const { OfficeDelegation } = require("../../server/office-delegation");
 const { OfficeDelivery } = require("../../server/office-delivery");
 const { CodexSessionRefresh } = require("../../server/codex-session-refresh");
 const { createTaskHandoffRefresh, alreadyHandled } = require("../../server/codex-task-handoff-refresh");
+const { AgentStates } = require("../../server/agent-state");
+const { preserveTaskState } = require("../../server/agent-task-continuation");
 const { refreshFacts } = require("../../server/codex-session-refresh-facts");
 const { ceo: CEO } = require("../../src/lib/office/identities.json");
 const roots: string[] = [], closers: Array<() => void> = [];
@@ -46,7 +48,7 @@ async function fixture() {
   Object.assign(store, { companyContext: () => ({ role: "worker", employeeId: worker }), todoContext: () => todos.context(worker) });
   const saved = { id: worker, revision: 0, sections: { focus: "", decisions: "", followUp: "", links: "" } };
   const deps = { store, controls, todos, delivery, delegation, userSends: { blocked: () => false }, voice: {} as {active?: {threadId: string}}, workspace: { starts: new Set(), snapshot: () => null }, schedules: { data: { tasks: [] } }, reservation: { held: false }, stopping: () => false };
-  const refresh = new CodexSessionRefresh({ store, controls, native, states: { read: () => saved, context: () => saved }, facts: (id: string, trigger: unknown, mode: string) => refreshFacts(deps, id, trigger, mode), context: { tools: [], taskIds: () => [...todos.rows.keys()], packet: () => ({ items: [{ type: "developerMessage", content: [{type: "text", text: JSON.stringify({ identity: worker, state: saved.sections })}] }] }) }, committed: () => Object.assign(state, { lastTurnId: null, turnStatus: null, turnVersion: 2 }) });
+  const refresh = new CodexSessionRefresh({ store, controls, native, states: { read: () => saved, context: () => saved }, facts: (id: string, trigger: unknown, mode: string) => refreshFacts(deps, id, trigger, mode), context: { tools: [], preserveState: (id: string, state: unknown, incoming: string) => { const states = new AgentStates(path.join(root, "agent-states"), (id: string) => store.get(id)); if (!states.read(id).revision && saved.revision) states.save(id, {revision: 0, sections: saved.sections}); const result = preserveTaskState({todos, states, store, controls}, id, states.read(id), incoming); Object.assign(saved, states.read(id)); return result; }, taskIds: () => [...todos.rows.keys()], packet: () => ({ items: [{ type: "developerMessage", content: [{type: "text", text: JSON.stringify({ identity: worker, agentState: saved })}] }] }) }, committed: () => Object.assign(state, { lastTurnId: null, turnStatus: null, turnVersion: 2 }) });
   const hook = createTaskHandoffRefresh({ store, todos, refresh }); delegation.beforeTaskDispatch = hook.run;
   delivery.beforeRefreshDispatch = (id: string, source: unknown, message: string) => hook.delivery(id, source, message, () => delivery.current(source));
   delivery.dispatchAllowed = (id: string, originalId?: string) => !refresh.held(id) && (originalId === undefined || !store.get(id).refreshNextRequest || store.get(id).refreshNextRequest.id === originalId && !store.get(id).refreshNextRequest.dispatchRequestId);
@@ -73,7 +75,8 @@ it.each(["queued", "paused", "owner", "acceptance"])("old %s responsibility keep
   if (kind === "owner") { f.todos.change(f.input(old, { ownerId: f.worker }), "edit"); f.todos.change(f.input(old), "start"); f.todos.change(f.input(old), "pause"); }
   if (kind === "acceptance") { f.todos.change(f.input(old, { phasePatch: { id: old.phases[0].id, acceptanceManagerId: f.worker } }), "edit"); f.todos.change(f.input(old), "start"); f.todos.change(f.input(old, { report: "Isolated fixture report", requestId: crypto.randomUUID() }), "submit"); }
   const task = f.create(); await f.delegate(task); await f.delivery.flush();
-  expect(f.count()).toBe(kind === "queued" ? 1 : 0); expect(f.row.codexThreadId).toBe(kind === "queued" ? "new-1" : "old"); expect(f.send).toHaveBeenCalled();
+  expect(f.count()).toBe(kind === "acceptance" ? 0 : 1); expect(f.row.codexThreadId).toBe(kind === "acceptance" ? "old" : "new-1");
+  if (["paused", "owner"].includes(kind)) expect(new AgentStates(path.join(f.root, "agent-states"), () => {}).read(f.worker).continuation.tasks.some((t: {taskId: string}) => t.taskId === old.id)).toBe(true); expect(f.send).toHaveBeenCalled();
 });
 it("direct Run refreshes before starting its phase and duplicate operation never sends twice", async () => {
   const f = await fixture(), task = f.create(f.worker), p = f.input(task);
@@ -152,7 +155,7 @@ it("simultaneous distinct task handoffs each pass admission without a merged byp
   const admission = vi.spyOn(f.delivery, "beforeRefreshDispatch");
   await f.delivery.flush(); await f.delivery.flush();
   expect(admission).toHaveBeenCalledTimes(2); expect(f.send).toHaveBeenCalledTimes(2);
-  expect(f.count()).toBe(0); // Each already has another unfinished assigned task.
+  expect(f.count()).toBe(1); // First queued input keeps old context; second carries its responsibility.
   expect(f.send.mock.calls[0][1]).not.toContain(b.id);
 });
 it.each(["Stop", "restart"])("%s during async eligibility preflight cannot refresh or send", async kind => {
@@ -193,4 +196,27 @@ it("two pending phase handoffs of the same new task get exactly one task boundar
   await f.delivery.flush(); await f.delivery.flush();
   expect(f.count()).toBe(1); expect(f.send).toHaveBeenCalledTimes(2);
   expect(f.row.lastTaskAdmission.taskId).toBe(task.id);
+});
+
+it("new task carries paused task State into the actual refresh injection and preserves its task record", async () => {
+  const f = await fixture(), old = f.create(f.worker);
+  f.todos.change(f.input(old, {actorId:f.worker}), "start"); f.todos.change(f.input(old, {actorId:f.worker}), "pause");
+  const before = JSON.stringify(f.todos.raw(old.id)), task = f.create();
+  await f.delegate(task); await f.delivery.flush();
+  expect(f.count()).toBe(1); expect(JSON.stringify(f.todos.raw(old.id))).toBe(before);
+  const saved = new AgentStates(path.join(f.root, "agent-states"), () => {}).read(f.worker);
+  expect(saved.continuation.tasks[0].taskId).toBe(old.id);
+  const inject = f.native.call.mock.calls.find(([m]) => m === "thread/inject_items")![1];
+  expect(JSON.stringify(inject)).toContain("continuation"); expect(JSON.stringify(inject)).toContain(old.id);
+});
+it("a State continuation save failure blocks candidate creation and preserves queued work", async () => {
+  const f = await fixture(), old = f.create(f.worker);
+  f.todos.change(f.input(old, {actorId:f.worker}), "start"); f.todos.change(f.input(old, {actorId:f.worker}), "pause");
+  f.todos.change(f.input(old, {phasePatch:{id:old.phases[0].id, notes:"x".repeat(3000)}}), "edit");
+  f.todos.change(f.input(old, {phasePatch:{id:old.phases[1].id, notes:"y".repeat(3000)}}), "edit");
+  // Both begun phases together exceed the existing bounded State contract.
+  const raw = f.todos.raw(old.id); raw.phases[1].status="paused";raw.phases[1].lastStartedAt=1;
+  const task=f.create(); await f.delegate(task); await f.delivery.flush();
+  expect(f.count()).toBe(0);expect(f.row.codexThreadId).toBe("old");expect(f.send).not.toHaveBeenCalled();
+  expect(activeDelegation(f.todos.raw(task.id),task.phases[0].id).delivery.state).toBe("pending");
 });

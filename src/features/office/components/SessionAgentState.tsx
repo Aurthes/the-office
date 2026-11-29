@@ -2,9 +2,10 @@
 import { useEffect, useRef, useState } from "react";
 import { useUiText } from "@/lib/i18n/ui-language";
 import type { SessionClient } from "./SessionControls";
+import { AgentTaskContinuation, type TaskContinuation } from "./AgentTaskContinuation";
 const fields = [["focus", "Current focus"], ["decisions", "Key conclusions and reasons"], ["followUp", "Responsibilities and next decisions"], ["links", "Tasks and original sources"]] as const;
 type Sections = Record<typeof fields[number][0], string>;
-type Saved = { id: string; revision: number; updatedAt: string | null; sections: Sections };
+type Saved = { id: string; revision: number; updatedAt: string | null; sections: Sections; continuation?: TaskContinuation };
 const empty = (): Sections => ({ focus: "", decisions: "", followUp: "", links: "" });
 const equal = (a: Sections, b: Sections) => fields.every(([key]) => a[key] === b[key]);
 function saved(value: unknown, id: string): Saved {
@@ -32,7 +33,8 @@ function StateEditor({ client, agentId, gateway = "", connected = true, onSaved 
   const lifetime = useRef({ active: false }), busy = useRef(false);
   const dirty = record !== null && !equal(draft, record.sections);
   const text = Object.values(draft).join("");
-  const invalid = text.length > 6000 || new TextEncoder().encode(text).length > 18000;
+  const total = text + (record?.continuation ? JSON.stringify(record.continuation) : "");
+  const invalid = total.length > 6000 || new TextEncoder().encode(total).length > 18000;
   useEffect(() => {
     const token = { active: true }; lifetime.current = token;
     void client.call("agent.state.get", { actorId: agentId }).then(value => {
@@ -108,7 +110,8 @@ function StateEditor({ client, agentId, gateway = "", connected = true, onSaved 
         {editing ? <textarea id={`agent-state-${agentId}-${key}`} value={draft[key]} maxLength={2400} disabled={saving} rows={key === "links" ? 2 : 4} className="w-full min-w-0 resize-y rounded border p-2 text-base leading-6" style={{ background: "var(--input)", color: "var(--foreground)", borderColor: "var(--sidebar-input-border)", fontSize: 16 }} onChange={event => { const next = { ...draft, [key]: event.target.value }; setDraft(next); backup(next); }} />
           : <p id={`agent-state-${agentId}-${key}`} className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] leading-6">{record.sections[key] || "—"}</p>}
       </div>)}
-      {editing ? <p role={invalid ? "alert" : undefined} className="text-xs">{t("Keep only current essentials. Up to 2,400 characters per section; 6,000 characters and 18,000 UTF-8 bytes in total.")} {text.length}/6,000</p> : null}
+      <AgentTaskContinuation value={record.continuation} />
+      {editing ? <p role={invalid ? "alert" : undefined} className="text-xs">{t("Keep only current essentials. Up to 2,400 characters per section; 6,000 characters and 18,000 UTF-8 bytes in total.")} {total.length}/6,000</p> : null}
     </> : null}
   </section>;
 }

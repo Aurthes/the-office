@@ -102,7 +102,7 @@ class CodexSessionRefresh {
   async status(id, requestId) {
     const row = this.store.get(id);
     const blockers = await this.blockers(id, null, !this.held(id), "manual");
-    const automaticBlockers = await this.blockers(id, null, false, "automatic");
+    const automaticBlockers = await this.blockers(id, null, false, "task");
     return { threadId: id, conversationVersion: version(row), nativeThreadId: row.codexThreadId || null,
       stateRevision: this.states.context(id).revision ?? null, lastTurnId: this.controls.state(id).lastTurnId || row.lastTurnId || null,
       checkpoint: row.refreshCheckpoint || null, operation: requestId ? row.refreshOperations?.[requestId] || null : Object.values(row.refreshOperations || {}).at(-1) || null,
@@ -151,7 +151,7 @@ class CodexSessionRefresh {
       if (!row.codexThreadId) return this.put(row, { ...op, status: "completed", noChange: true, finishedAt: this.now(), conversationVersion: version(row) });
       const trigger = ["automatic", "task"].includes(p.mode) ? { requestId: p.triggerRequestId, sourceHash: p.triggerHash, nextScope: p.nextScope, ...(p.mode === "task" ? { taskAdmission: admission } : {}) } : null;
       const reasons = await this.blockers(row.id, trigger, true, p.mode);
-      const snap = this.snapshot(row.id);
+      let snap = this.snapshot(row.id);
       if (snap.version !== p.expectedVersion || snap.stateRevision !== p.stateRevision) reasons.push("Reviewed State or conversation version changed");
       const cp = row.refreshCheckpoint;
       if (p.mode === "automatic") {
@@ -162,10 +162,13 @@ class CodexSessionRefresh {
       }
       if (fence.cancelled) throw error("Refresh was cancelled before preparation; the original conversation remains current.", "SESSION_REFRESH_CANCELLED");
       if (reasons.length) return this.put(row, { ...op, status: "blocked", reasons: [...new Set(reasons)], finishedAt: this.now(), oldConversationUsable: true });
+      const preserved = this.context.preserveState?.(row.id, snap.saved, p.mode === "task" ? p.taskId : undefined);
+      if (preserved) snap = this.snapshot(row.id);
       const packet = this.context.packet(row, snap.saved, snap.company, snap.taskContext);
       op.phase = "indexing"; this.put(row, op);
       const guard = () => {
         const now = this.snapshot(row.id);
+        if (preserved && !preserved.valid()) throw error("Task continuation changed; the original conversation remains current.", "SESSION_REFRESH_CANCELLED");
         if (p.mode === "task" && !admission.valid()) throw error("Task admission changed; original conversation remains current.", "SESSION_REFRESH_CANCELLED");
         if (fence.cancelled || this.fences.get(row.id) !== fence || now.nativeThreadId !== snap.nativeThreadId || now.version !== snap.version
           || now.lastTurnId !== snap.lastTurnId || now.turnVersion !== snap.turnVersion || now.stateRevision !== snap.stateRevision || now.stateFingerprint !== snap.stateFingerprint || now.stopVersion !== snap.stopVersion || now.generation !== snap.generation || now.configuration !== snap.configuration) throw error("Refresh boundary changed; the original conversation remains current.", "SESSION_REFRESH_CANCELLED");

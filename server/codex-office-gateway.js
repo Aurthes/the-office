@@ -18,6 +18,7 @@ const { version: conversationVersion } = require("./codex-conversations");
 const { OFFICE_CHAT_TOOLS } = require("./codex-session-composer");
 const { createUserSessionSend } = require("./codex-user-session-send");
 const { AgentStates } = require("./agent-state");
+const { preserveTaskState } = require("./agent-task-continuation");
 const { CodexSessionControls } = require("./codex-session-controls");
 const { CodexSessionStream } = require("./codex-session-stream");
 const { CodexSessionWorkspace } = require("./codex-session-workspace");
@@ -270,6 +271,7 @@ delegation.deliveryCoordinator = delivery;
 refresh = new CodexSessionRefresh({ store, native, controls, states: agentStates,
   facts: (id, trigger, mode) => refreshFacts({ store, controls, userSends, delivery, delegation, schedules, voice, workspace, todos, reservation, stopping: () => stopping }, id, trigger, mode),
   context: { tools: OFFICE_CHAT_TOOLS,
+    preserveState: (id, saved, incomingTaskId) => preserveTaskState({ todos, states: agentStates, store, controls }, id, saved, incomingTaskId),
     taskRelated: (row, id) => Boolean(row && (row.ownerId === id || row.assigneeId === id || row.phases.some(p => p.assigneeId === id || p.acceptanceManagerId === id) || (row.delegations || []).some(h => h.managerId === id || h.workerId === id))),
     taskIds: id => [...todos.rows.values()].filter(row => row.ownerId === id || row.assigneeId === id || row.phases.some(p => p.assigneeId === id || p.acceptanceManagerId === id) || (row.delegations || []).some(h => h.managerId === id || h.workerId === id)).map(row => row.id),
     packet: (row, saved, company, tasks) => store.contextPacket(row, {

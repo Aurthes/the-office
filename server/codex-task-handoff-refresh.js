@@ -1,7 +1,6 @@
 "use strict";
 const crypto = require("node:crypto");
 const { activeDelegation, handlingAgentId, isPhaseTask, taskOwnerId } = require("./office-todos");
-const { taskWorkReasons } = require("./codex-session-refresh-facts");
 const { version } = require("./codex-conversations");
 const { messageInput } = require("./codex-session-uploads");
 
@@ -28,8 +27,6 @@ function createTaskHandoffRefresh({ store, todos, refresh }) {
     const previous = row.refreshOperations?.[operationId];
     if (previous) return previous; // Failed/unknown operations are never retried.
     if (alreadyHandled(task, id, admission.handoffId)) return { status: "skipped", reason: "Same task continues in its current context" };
-    const oldWork = taskWorkReasons(todos, id, null, null, task.id);
-    if (oldWork.length) return { status: "skipped", reasons: oldWork };
     if (!admission.valid()) throw new Error("Task admission changed before refresh");
     const boundary = refresh.inputBoundary(id);
     const trigger = { requestId: admission.requestId, sourceHash: admission.sourceHash, taskAdmission: admission };
@@ -58,6 +55,10 @@ function createTaskHandoffRefresh({ store, todos, refresh }) {
     async delivery(id, source, message, current) {
       if (!source.taskId || source.context?.role !== "worker" || source.context.returnedForChanges) return true;
       const task = todos.raw(source.taskId), entry = activeDelegation(task, source.phaseId);
+      // Other definitely queued task input must be consumed before resetting.
+      // Keep normal queue progress in the existing context; never strand two
+      // pending admissions waiting for each other's inbox to become empty.
+      if ([...todos.rows.values()].some(t => t.id !== task.id && (t.delegations || []).some(h => h.state === "working" && h.workerId === id && h.delivery?.state === "pending"))) return true;
       if (!entry || entry.state !== "working" || entry.workerId !== id) return true;
       const admission = { taskId: task.id, phaseId: source.phaseId, handoffId: entry.id, requestId: source.id, sourceHash: source.hash, direct: false,
         valid: () => { const latest = current(); return latest?.hash === source.hash && latest.state === "pending" && activeDelegation(todos.raw(task.id), source.phaseId)?.id === entry.id; } };

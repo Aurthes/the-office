@@ -17,7 +17,7 @@ function refreshFacts({ store, controls, userSends, delivery, delegation, schedu
   const sameIncomingTask = m => admission && m.taskId === admission.taskId && m.state === "pending" && m.context?.role === "worker" && !m.context.returnedForChanges;
   if (pending.some(m => m !== source && !sameIncomingTask(m))) add("An inbox message or task report is pending or unconfirmed");
   if (Object.values(delivery.data.batches).some(b => b.recipient === id && ["sending", "uncertain"].includes(b.state))) add("A native delivery receipt is unconfirmed");
-  if (mode !== "manual") reasons.push(...taskWorkReasons(todos, id, source, trigger, admission?.taskId));
+  if (mode === "automatic") reasons.push(...taskWorkReasons(todos, id, source, trigger, admission?.taskId));
   const checkpoint = store.get(id).refreshCheckpoint;
   if (mode === "automatic" && trigger && checkpoint?.closedScope?.kind === "task") {
     const scope = checkpoint.closedScope, task = todos.rows.get(scope.taskId), phase = task?.phases?.find(p => p.id === scope.phaseId);

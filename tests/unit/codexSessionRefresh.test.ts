@@ -54,7 +54,7 @@ describe("identity-preserving session refresh", () => {
   it("separates manual runtime blockers from automatic work eligibility and needs no concluded-work declarations", async () => {
     const f = fixture(); f.facts.mockImplementation((_id, _trigger, mode) => mode === "automatic" ? ["Unfinished assigned phase in T251", "A worker report or independent acceptance is outstanding in T251"] : []);
     const status = await f.refresh.status(f.row.id);
-    expect(status.blockers).toEqual([]); expect(status.automaticBlockers).toHaveLength(2);
+    expect(status.blockers).toEqual([]); expect(status.automaticBlockers).toEqual([]);
     const cp = f.refresh.checkpoint({ ...f.input, requestId: "checkpoint", turnId: "turn", closedScope: { kind: "conversation" } });
     expect(await f.refresh.refresh({ ...f.input, requestId: "automatic", mode: "automatic", checkpointId: cp.id, independentNewTopic: true, triggerRequestId: "message" })).toMatchObject({ status: "blocked" });
     f.native.call.mockClear();

@@ -1,6 +1,7 @@
 "use client";
 import { useCallback, useContext, useEffect, useId, useRef, useState } from "react";
 import { LockKeyhole, X } from "lucide-react";
+import { AgentTaskContinuation, type TaskContinuation } from "./AgentTaskContinuation";
 import { SessionTaskContext } from "./SessionTaskContext";
 import { SessionTranscript } from "./SessionTranscript";
 import type { LiveSessionItem, SessionClient } from "./SessionControls";
@@ -10,7 +11,7 @@ export type RefreshIntent = { checkpointId: string; independentNewTopic: true };
 type Operation = { id: string; status: string; reason?: string; reasons?: string[]; conversationVersion?: number };
 type Status = { threadId: string; conversationVersion: number; stateRevision: number | null; lastTurnId: string | null; preparing: boolean; blockers: string[]; automaticBlockers?: string[]; checkpoint: { id: string; version: number; invalidated?: boolean; consumedBy?: string } | null; operation: Operation | null; nextRequest?: { id: string } | null; conversations: { version: number; current: boolean; retiredAt?: number; turnCount?: number }[] };
 const stateLabels: Record<string, string> = { focus: "Current focus", decisions: "Key conclusions and reasons", followUp: "Responsibilities and next decisions", links: "Tasks and original sources" };
-type State = { id: string; revision: number; sections: Record<string, string> };
+type State = { id: string; revision: number; sections: Record<string, string>; continuation?: TaskContinuation };
 // An overlay keeps the composer, file preview and Workspace mounted. A lost
 // acknowledgement is inspected by the original operation ID, never retried.
 export function SessionRefresh({ client, threadId, onClose, intent, onIntent, onOpenAgentState }: { client: SessionClient; threadId: string; onClose: () => void; intent?: RefreshIntent; onIntent: (intent?: RefreshIntent) => void; onOpenAgentState?: () => void }) {
@@ -81,6 +82,7 @@ export function SessionRefresh({ client, threadId, onClose, intent, onIntent, on
         <p>{t("Conversation")} v{status.conversationVersion} · {t("Agent State")} r{saved?.revision ?? "?"}</p>
         {!hasSavedState ? <p role="status">{t("No saved notes will be carried in. A fresh conversation starts with this employee’s identity and rules. Agent State is optional.")}</p> : null}
         <details><summary>{t("Review saved Agent State")}</summary>{saved ? Object.entries(saved.sections).map(([key, value]) => <div key={key} className="mt-2"><strong>{t(stateLabels[key] || key)}</strong><p className="whitespace-pre-wrap break-words">{value || t("Empty")}</p></div>) : t("Unavailable")}</details>
+        <AgentTaskContinuation value={saved?.continuation} />
         <div id={requirementsId} role="status" aria-live="polite" className="rounded-lg border border-current/25 p-3">
           <strong>{t(blocked ? status.operation ? "Refresh unavailable" : "Not refreshed — requirements are not met" : pending ? "Checking refresh status…" : "Ready to refresh manually")}</strong>
           {blocked ? <>
@@ -97,7 +99,7 @@ export function SessionRefresh({ client, threadId, onClose, intent, onIntent, on
         <div className="flex flex-wrap gap-2"><button type="button" aria-describedby={requirementsId} title={blocked ? t("Resolve the requirements above before refreshing") : undefined} style={actionStyle} className="session-action-back" disabled={pending || blocked} onClick={() => void act()}>{blocked ? <LockKeyhole size={14} aria-hidden="true" /> : null}{t("Refresh now")}</button><button type="button" className="session-action-back" disabled={busy} onClick={() => { setBusy(true); void reload().finally(() => { if (alive.current) setBusy(false); }); }}>{t("Check status")}</button></div>
         <details>
           <summary>{t("Automatic refresh · new task handoffs")}</summary>
-          <p className="mt-2">{t("A genuinely new task starts a fresh conversation when this employee has no unfinished earlier task or responsibility and runtime safety checks pass. The incoming task does not block itself. Saved State is carried in; empty State is allowed. Same-task follow-ups and ordinary messages keep the current conversation. No checkpoint or new-topic declaration is needed.")}</p>
+          <p className="mt-2">{t("A genuinely new task can start a fresh conversation when runtime safety checks pass. Paused work and waiting for reports or acceptance remain assigned; their task continuation is saved with existing Agent State before switching. With no earlier work, empty State is allowed. Same-task follow-ups and ordinary messages keep the current conversation. No checkpoint or new-topic declaration is needed.")}</p>
           {automaticBlockers.length ? <ul className="mt-2 list-disc pl-5">{automaticBlockers.map(reason => <li key={reason}>{t(reason)}</li>)}</ul> : null}
 
         </details>
