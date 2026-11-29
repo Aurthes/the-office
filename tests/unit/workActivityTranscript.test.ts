@@ -20,3 +20,16 @@ it("does not call an old completed group current and supports the interval befor
   view.rerender(React.createElement(SessionTranscript, { messages: [{ id: "old", turnId: "old", role: "tool", content: "old action" }], }));
   expect(screen.queryByRole("status")).toBeNull(); expect(view.container.textContent).not.toContain("old action");
 });
+it("keeps a compact past-tense action summary after completion without claiming an old action is still running", () => {
+  const messages = [{ id: "a", turnId: "past", role: "tool", content: "SECRET", status: "completed", workSummary: { key: "Editing files" } }, { id: "b", turnId: "past", role: "tool", content: "SECRET", status: "completed", workSummary: { key: "Running checks" } }];
+  const view = render(React.createElement(SessionTranscript, { messages }));
+  expect(screen.getByRole("status")).toHaveTextContent("Edited files · Ran checks"); expect(screen.getByLabelText("Work process")).not.toHaveAttribute("open"); expect(view.container.textContent).not.toContain("SECRET");
+  view.rerender(React.createElement(SessionTranscript, { messages, activeTurnId: "past", workActivity: { turnId: "past", key: "Working on the response" } }));
+  expect(screen.getByRole("status")).toHaveTextContent("Working on the response"); expect(screen.getByRole("status")).not.toHaveTextContent("Edited files");
+});
+it("keeps the current action below a same-turn steer without relabeling the older work run", () => {
+  const view = render(React.createElement(SessionTranscript, { activeTurnId: "t", workActivity: { turnId: "t", key: "Running checks" }, messages: [{ id: "tool", turnId: "t", role: "tool", content: "RAW", status: "inProgress" }, { id: "steer", turnId: "t", role: "user", content: "Check mobile too" }] }));
+  const status = screen.getByRole("status"); expect(status).toHaveTextContent("Running checks");
+  expect(view.container.querySelector('[data-message-id="steer"]')?.nextElementSibling?.contains(status)).toBe(true);
+  expect(screen.getAllByLabelText("Work process")).toHaveLength(2); expect(view.container.textContent).not.toContain("RAW");
+});

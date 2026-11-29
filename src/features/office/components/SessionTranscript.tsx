@@ -75,9 +75,19 @@ function replyOrigin(context?: ReplyContext) {
   ])).sort()]);
 }
 
-function WorkProcess({ items, defaultOpen, highlightedMessageId, onOpenQuestion, recoveryStatus, activity }: { activity?: WorkActivity | null; items: LiveSessionItem[]; defaultOpen: boolean; recoveryStatus?: string | null; highlightedMessageId?: string; onOpenQuestion?: (source: ReplySource) => void }) {
+const completedAction: Record<string, string> = {
+  "Reading files": "Read files", "Searching files": "Searched files", "Listing files": "Listed files", "Editing files": "Edited files",
+  "Running checks": "Ran checks", "Building the app": "Built the app", "Running a command": "Ran commands", "Running a script": "Ran scripts",
+  "Searching the web": "Searched the web", "Viewing an image": "Viewed an image", "Compacting context": "Compacted context",
+  "Updating task": "Updated task", "Reading task": "Read task", "Creating task": "Created task", "Submitting task result": "Submitted task result",
+  "Updating question context": "Updated question context", "Using a tool": "Used tools", "Using an Office tool": "Used Office tools", "Running Office tool": "Ran Office tools",
+};
+
+function WorkProcess({ items, defaultOpen, highlightedMessageId, onOpenQuestion, recoveryStatus, activity, isCurrent }: { isCurrent: boolean; activity?: WorkActivity | null; items: LiveSessionItem[]; defaultOpen: boolean; recoveryStatus?: string | null; highlightedMessageId?: string; onOpenQuestion?: (source: ReplySource) => void }) {
   const t = useUiText();
   const [open, setOpen] = useState(defaultOpen);
+  const finished = [...new Set(items.filter(item => item.status === "completed" && item.workSummary).map(item => completedAction[item.workSummary!.key]).filter(Boolean))];
+  const completed = !isCurrent && !activity && !recoveryStatus && finished.length ? finished.slice(0, 3).map(key => t(key)).join(" · ") + (finished.length > 3 ? ` · +${finished.length - 3}` : "") : null;
   const blocks: ({ message: LiveSessionItem; showOrigin: boolean; separator: boolean } | { tools: LiveSessionItem[] })[] = [];
   let previousOrigin: string | null = null, hasMessage = false;
   for (const message of items) {
@@ -91,7 +101,7 @@ function WorkProcess({ items, defaultOpen, highlightedMessageId, onOpenQuestion,
     else blocks.push({ tools: [message] });
   }
   return <details open={open} onToggle={event => setOpen(event.currentTarget.open)} className="rounded-lg border border-white/10 bg-white/[0.025] px-3 py-2" aria-label={t("Work process")}>
-    <summary className="cursor-pointer text-xs text-white/50"><span>{t("Work process · {count} items", { count: items.length })}</span>{recoveryStatus || activity ? <span role="status" className={`mt-1 block break-words [overflow-wrap:anywhere] ${recoveryStatus ? "text-amber-200" : "text-white/75"}`}>{recoveryStatus || <>{t(activity!.key)}{activity?.target ? ` · ${t(activity.target)}` : ""}{(activity?.parallel || 0) > 1 ? ` · ${t("{count} actions in progress", { count: activity!.parallel! })}` : ""}</>}</span> : null}</summary>
+    <summary className="cursor-pointer text-xs text-white/50"><span>{t("Work process · {count} items", { count: items.length })}</span>{recoveryStatus || activity || completed ? <span role="status" className={`mt-1 block break-words [overflow-wrap:anywhere] ${recoveryStatus ? "text-amber-200" : "text-white/75"}`}>{recoveryStatus || completed || <>{t(activity!.key)}{activity?.target ? ` · ${t(activity.target)}` : ""}{(activity?.parallel || 0) > 1 ? ` · ${t("{count} actions in progress", { count: activity!.parallel! })}` : ""}</>}</span> : null}</summary>
     {/* Hidden work logs can contain hundreds of Markdown blocks and images. */}
     {open ? <div className="mt-2 space-y-2 border-l border-white/15 pl-3">{blocks.map(block => "tools" in block ? <ToolCalls key={block.tools[0].id} items={block.tools} /> : <div key={block.message.id} data-message-id={block.message.id} data-search-match={block.message.id === highlightedMessageId || undefined} tabIndex={block.message.id === highlightedMessageId ? -1 : undefined}>
       {block.showOrigin ? <>{block.separator ? <hr className="my-3 border-white/15" /> : null}<ReplyHeading context={block.message.replyContext} onOpenSource={onOpenQuestion} /></> : null}
@@ -122,13 +132,14 @@ export const SessionTranscript = memo(function SessionTranscript({ messages, act
   }
   // A turn may begin before its first public item. Do not reuse an earlier
   // completed group, including an earlier work run before a steer.
-  if (activeTurnId && !answeredTurns.has(activeTurnId) && !blocks.some(block => "group" in block && block.group.turnId === activeTurnId)) blocks.push({ group: { id: `active:${activeTurnId}`, turnId: activeTurnId, items: [] } });
+  const tail = blocks.at(-1);
+  if (activeTurnId && !answeredTurns.has(activeTurnId) && !(tail && "group" in tail && tail.group.turnId === activeTurnId)) blocks.push({ group: { id: `active:${activeTurnId}`, turnId: activeTurnId, items: [] } });
   return blocks.map(block => {
     if ("group" in block) {
       const working = block === blocks.at(-1) && block.group.turnId === activeTurnId && !answeredTurns.has(block.group.turnId);
       // Reset the default only when work starts or the official answer begins.
       const highlight = block.group.items.some(item => item.id === highlightedMessageId) ? highlightedMessageId : undefined;
-      return <WorkProcess key={`process:${block.group.id}:${working}:${highlight || ""}`} items={block.group.items} recoveryStatus={block === blocks.at(-1) ? recoveryStatus : null} activity={working && workActivity?.turnId === activeTurnId ? workActivity : null} defaultOpen={Boolean(highlight)} highlightedMessageId={highlight} onOpenQuestion={onOpenQuestion} />;
+      return <WorkProcess key={`process:${block.group.id}:${working}:${highlight || ""}`} items={block.group.items} isCurrent={working} recoveryStatus={block === blocks.at(-1) ? recoveryStatus : null} activity={working && workActivity?.turnId === activeTurnId ? workActivity : null} defaultOpen={Boolean(highlight)} highlightedMessageId={highlight} onOpenQuestion={onOpenQuestion} />;
     }
     return <article key={block.message.id} data-message-id={block.message.id} data-search-match={block.message.id === highlightedMessageId || undefined} tabIndex={block.message.id === highlightedMessageId ? -1 : undefined} aria-label={block.message.role === "user" ? t("You") : "Codex"} className={block.message.role === "user" ? "session-user-message" : "mr-2 rounded-lg border border-slate-500/40 bg-[#242932] px-3 py-2.5 text-slate-100"}>
     {block.message.role !== "user" || block.message.source === "voice" ? <div className="mb-1 text-[10px] font-semibold text-slate-300">{block.message.role === "user" ? t("You") : "Codex"}{block.message.source === "voice" ? ` · ${t("Voice")}` : ""}</div> : null}

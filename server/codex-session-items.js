@@ -1,4 +1,5 @@
 "use strict";
+const { workAction } = require("./codex-work-activity");
 const { describeSessionAssets } = require("./codex-session-assets");
 const { visibleUserText, realtimeDelegation } = require("../src/lib/text/codex-visible-text");
 
@@ -14,7 +15,8 @@ function sessionItem(item, turnId) {
   if (item.type === "plan") return { ...base, role: "assistant", phase: "partial_answer", content: item.text || "" };
   const text = item.type === "reasoning" ? (item.summary || []).join("\n")
     : item.command || item.tool || item.query || ({ fileChange: "修改文件", webSearch: "搜索网页", mcpToolCall: "调用工具", dynamicToolCall: "调用工具", collabToolCall: "协作任务", contextCompaction: "整理上下文" })[item.type];
-  return text ? { ...base, role: "tool", content: text, status: item.status } : null;
+  const action = workAction(item);
+  return text || action ? { ...base, role: "tool", content: text || "", status: item.status, ...(action ? { workSummary: action } : {}) } : null;
 }
 
 function clipText(text, limit) {

@@ -49,3 +49,20 @@ it("does not revive a finished item from an out-of-order start, and exposes no i
   const s = c.snapshot("a"); expect(s.workActivity.key).toBe("Working on the response");
   expect(s.items[0].status).toBe("completed"); expect(s.items[0]).not.toHaveProperty("workAction"); expect(s.items[0]).not.toHaveProperty("workStartedVersion"); c.close();
 });
+it("uses actual MCP progress only on its live exact item; raw, unknown, completed and late messages never become an action", () => {
+  const c = new CodexSessionControls({ ready: true, call: vi.fn() });
+  c.handle({ method: "turn/started", params: { threadId: "a", turn: { id: "t" } } });
+  const item = { ...office("unfamiliar"), server: "documents" };
+  c.handle({ method: "item/started", params: { threadId: "a", turnId: "t", item } });
+  const progress = (turnId: string, message: string) => c.handle({ method: "item/mcpToolCall/progress", params: { threadId: "a", turnId, itemId: item.id, message } });
+  progress("old", "Searching the web"); expect(c.snapshot("a").workActivity.key).toBe("Using a tool");
+  progress("t", "Searching the web"); expect(c.snapshot("a").workActivity.key).toBe("Searching the web");
+  progress("t", "Running rm -rf /private"); expect(c.snapshot("a").workActivity.key).toBe("Using a tool");
+  c.handle({ method: "item/completed", params: { threadId: "a", turnId: "t", item: { ...item, status: "completed" } } });
+  progress("t", "Reading files"); expect(c.snapshot("a").workActivity.key).toBe("Working on the response"); c.close();
+});
+it("normalizes completed historical native actions without inspecting command/output or changing original content", () => {
+  const { sessionItem } = createRequire(import.meta.url)("../../server/codex-session-items");
+  const item = { id: "i", type: "commandExecution", command: "raw preserved", aggregatedOutput: "SECRET", commandActions: [{ type: "read", path: "/code/a.ts" }], status: "completed" };
+  expect(sessionItem(item, "t")).toMatchObject({ content: "raw preserved", workSummary: { key: "Reading files", target: "a.ts" }, status: "completed" });
+});
