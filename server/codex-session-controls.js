@@ -1,5 +1,6 @@
 "use strict";
 const crypto = require("node:crypto");
+const { workAction, currentWorkActivity } = require("./codex-work-activity");
 const { modelErrorDetails } = require("./codex-native-retry");
 const { sessionItem, realtimeSessionItem, clipText } = require("./codex-session-items");
 const { interruptedInput } = require("./codex-session-edit");
@@ -328,14 +329,17 @@ class CodexSessionControls {
       state.items.set(normalized.id, { ...normalized, ...clipText(normalized.content, 64 * 1024), version: ++state.version });
     } else if (["item/started", "item/completed"].includes(frame.method) && item) {
       const previous = state.items.get(`${p.turnId}:${item.id}`);
+      if (frame.method === "item/started" && previous?.status && previous.status !== "inProgress") return;
       const normalized = sessionItem({ ...item, startedAtMs: item.startedAtMs ?? p.startedAtMs ?? previous?.timestamp,
         completedAtMs: item.completedAtMs ?? p.completedAtMs }, p.turnId);
-      if (!normalized) return;
-      const key = normalized.id;
-      this.options.replyContext?.record(id, normalized, item.clientId);
-      try { this.options.userJournal?.observe(id, [normalized], state.historyEpoch, this.options.nativeThread?.(id)); } catch { this.options.userJournal.unavailable = true; this.options.changed?.(id); }
+      const action = workAction(item, this.options.taskCode);
+      if (!normalized && !action) return;
+      const key = `${p.turnId}:${item.id}`;
+      const projected = normalized || { id: key, turnId: p.turnId, role: "tool", content: "" };
+      this.options.replyContext?.record(id, projected, item.clientId);
+      try { this.options.userJournal?.observe(id, [projected], state.historyEpoch, this.options.nativeThread?.(id)); } catch { this.options.userJournal.unavailable = true; this.options.changed?.(id); }
       const details = item.type === "fileChange" ? JSON.stringify(item.changes || []) : null;
-      state.items.set(key, { ...normalized, ...clipText(normalized.content, normalized.role === "tool" ? 2000 : 64 * 1024), status: item.status || (frame.method === "item/started" ? "inProgress" : "completed"), details: details?.slice(0, 4000), incompleteDetails: details ? Buffer.byteLength(details) > 16000 || details.length > 4000 : false, version: ++state.version });
+      state.items.set(key, { ...projected, workAction: action, workStartedVersion: previous?.workStartedVersion ?? state.version + 1, ...clipText(projected.content, projected.role === "tool" ? 2000 : 64 * 1024), status: item.status || (frame.method === "item/started" ? "inProgress" : "completed"), details: details?.slice(0, 4000), incompleteDetails: details ? Buffer.byteLength(details) > 16000 || details.length > 4000 : false, version: ++state.version });
     }
     while (state.items.size > 128) state.items.delete(state.items.keys().next().value);
   }
@@ -371,7 +375,7 @@ class CodexSessionControls {
     const changed = [...state.items.values()].filter(item => item.version > (since > state.version ? 0 : since)).sort((a, b) => a.version - b.version);
     const items = []; let bytes = 0;
     for (const item of changed) {
-      const visible = { ...(this.options.replyContext?.decorate(id, [item])[0] || item) }; delete visible.details; delete visible.incompleteDetails;
+      const visible = { ...(this.options.replyContext?.decorate(id, [item])[0] || item) }; delete visible.details; delete visible.incompleteDetails; delete visible.workAction; delete visible.workStartedVersion;
       const size = Buffer.byteLength(JSON.stringify(visible));
       if (items.length && bytes + size > 192 * 1024) break;
       items.push(visible); bytes += size;
@@ -382,6 +386,7 @@ class CodexSessionControls {
       retryMaxAttempts: MAX_AUTO_RETRIES, retryStopped: state.recovery.stopped,
       modelRecovery: state.recovery.modelIssue || null,
       retryExhausted: !state.retry && !state.recovery.stopped && state.recovery.attempts >= MAX_AUTO_RETRIES && ["failed", "interrupted"].includes(state.turnStatus),
+      workActivity: currentWorkActivity(state, [...this.requests.values()].filter(r => r.params.threadId === id && r.method !== "item/tool/requestUserInput"), questions),
       settings: state.settings, tokenUsage: state.tokenUsage, ...(this.options.features ? { features: { ...this.options.features, ...(this.options.composer ? { chatReferences: this.options.composer.canReference(id) } : {}) } } : {}), items,
       questions,
       approvalCount: this.approvalCount(id),

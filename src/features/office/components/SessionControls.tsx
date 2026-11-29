@@ -26,6 +26,7 @@ export type ReplyQuestion = { id: string; summary: string; sources: ReplySource[
 export type ReplyContext = { deliveries?: Array<{ deliveryId: string; sender?: { source: string; id?: string; name?: string }; handoffId?: string; taskId?: string; taskTitle?: string; phaseId?: string; phaseTitle?: string; questions?: ReplyQuestion[]; sources?: ReplySource[] }>; questions?: ReplyQuestion[]; taskId?: string; taskTitle?: string; phaseId?: string; phaseTitle?: string; sources?: ReplySource[] };
 export type LiveSessionItem = { historyEpoch?: string; id: string; clientId?: string; turnId?: string; source?: "voice" | "voice-delegation"; voiceBoundary?: "started" | "closed"; voiceCallId?: string; voiceItemId?: string; role: string; phase?: string; content: string; assets?: SessionAsset[]; truncated?: boolean; status?: string; version?: number; timestamp?: number; replyContext?: ReplyContext;
   delivery?: "sending" | "accepted" | "failed" | "unknown"; attachmentNames?: string[]; deliveryError?: string };
+export type WorkActivity = { turnId: string; key: string; target?: string; parallel?: number };
 export type SessionClient = {
   call: (method: string, params: unknown) => Promise<unknown>;
   onEvent?: (handler: (event: { event: string; payload?: unknown }) => void) => () => void;
@@ -33,7 +34,7 @@ export type SessionClient = {
   onGap?: (handler: (gap: { expected: number; received: number }) => void) => () => void;
 };
 type Approval = { requestId: string; method: string; params: Record<string, unknown>; details?: string; decisions: string[]; supported: boolean; submitted?: boolean };
-type Snapshot = RecoveryState & { userSends?: UserSendSummary; historyEpoch?: string; connected: boolean; version: number; hasMore?: boolean; activeTurnId: string | null; activeTurnStartedAt?: number | null; turnStatus?: string; error?: string | null; retryAt?: number | null; retrying?: boolean; retryExhausted?: boolean; settings?: ChatSettings; features?: { dictation: boolean; dictationHTTP?: boolean; dictationReason?: string | null; dictationRetryAt?: number | null; voice: boolean; prediction: boolean; accountVersion?: number; composer?: boolean; chatReferences?: boolean }; tokenUsage?: { last: { inputTokens: number; outputTokens: number }; modelContextWindow?: number | null }; items: LiveSessionItem[]; approvals: Approval[]; approvalCount?: number; questions?: SessionQuestionRequest[] };
+type Snapshot = RecoveryState & { workActivity?: WorkActivity | null; userSends?: UserSendSummary; historyEpoch?: string; connected: boolean; version: number; hasMore?: boolean; activeTurnId: string | null; activeTurnStartedAt?: number | null; turnStatus?: string; error?: string | null; retryAt?: number | null; retrying?: boolean; retryExhausted?: boolean; settings?: ChatSettings; features?: { dictation: boolean; dictationHTTP?: boolean; dictationReason?: string | null; dictationRetryAt?: number | null; voice: boolean; prediction: boolean; accountVersion?: number; composer?: boolean; chatReferences?: boolean }; tokenUsage?: { last: { inputTokens: number; outputTokens: number }; modelContextWindow?: number | null }; items: LiveSessionItem[]; approvals: Approval[]; approvalCount?: number; questions?: SessionQuestionRequest[] };
 type StreamSnapshot = Omit<Snapshot, "items"> & { threadId: string; subscriptionId: string;
   items: (LiveSessionItem | (Omit<LiveSessionItem, "content"> & { append: string; baseVersion: number }))[] };
 type Upload = { id: string; name: string; size: number; ref?: string; error?: string };
@@ -43,7 +44,7 @@ const attachmentDrafts = new Map<string, Upload[]>();
 type TurnEdit = { token: string; turnId: string; inputCount: number; originalText: string; originalUploads: Upload[]; outcome?: string };
 const turnEditDrafts = new Map<string, TurnEdit>();
 
-export function SessionControls({ client, threadId, active = true, onItems, onHistorySync, onHistoryReset, onActiveTurnChange, onRecoveryChange, onSendState, voice: sharedVoice, onOpenThread, onRenamed, onFork, refreshIntent, onRefreshIntentConsumed }: {
+export function SessionControls({ client, threadId, active = true, onItems, onHistorySync, onHistoryReset, onActiveTurnChange, onRecoveryChange, onWorkActivityChange, onSendState, voice: sharedVoice, onOpenThread, onRenamed, onFork, refreshIntent, onRefreshIntentConsumed }: {
   client: SessionClient;
   active?: boolean;
   refreshIntent?: RefreshIntent;
@@ -53,6 +54,7 @@ export function SessionControls({ client, threadId, active = true, onItems, onHi
   onHistoryReset?: (epoch: string) => void;
   onActiveTurnChange?: (turnId: string | null) => void;
   onRecoveryChange?: (label: string | null) => void;
+  onWorkActivityChange?: (activity: WorkActivity | null) => void;
   onSendState?: (threadId: string, item: LiveSessionItem) => void;
   voice?: SessionVoiceController;
   onOpenThread?: (id: string) => void | Promise<void>;
@@ -64,6 +66,7 @@ export function SessionControls({ client, threadId, active = true, onItems, onHi
   // Hiding or losing a stream is not a completed turn. Keep the cached work
   // layout until the owner supplies its next authoritative snapshot.
   useEffect(() => { if (state?.connected) onActiveTurnChange?.(state.activeTurnId); }, [onActiveTurnChange, state?.connected, state?.activeTurnId]);
+  useEffect(() => { onWorkActivityChange?.(state?.connected && state.workActivity?.turnId === state.activeTurnId ? state.workActivity : null); }, [state, onWorkActivityChange]);
   const [retrySeconds, setRetrySeconds] = useState(0);
   useEffect(() => {
     if (!state?.retryAt) return;

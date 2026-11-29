@@ -29,6 +29,7 @@ it("shows one origin per continuous work run, including A to B to A, while retai
   const original = JSON.stringify(messages), onOpenQuestion = vi.fn();
   const view = render(React.createElement(SessionTranscript, { messages, activeTurnId: "t", onOpenQuestion }));
   const work = screen.getByLabelText("Work process");
+  (work as HTMLDetailsElement).open = true; fireEvent(work, new Event("toggle"));
   expect(within(work).getAllByLabelText("Answering")).toHaveLength(3);
   expect(within(work).getAllByRole("separator")).toHaveLength(2);
   expect([...work.querySelectorAll('[data-question-id]')].map(node => node.getAttribute('data-question-id'))).toEqual(["qa", "qb", "qa"]);
@@ -50,6 +51,7 @@ it("starts a new run for changed steps, sources or Q sets and never assumes unkn
   ];
   const messages = contexts.map((replyContext, i) => ({ id: "m" + i, turnId: "t", role: "assistant", phase: "commentary", content: "Progress " + i, replyContext }));
   const view = render(React.createElement(SessionTranscript, { messages, activeTurnId: "t" }));
+  const work = screen.getByLabelText("Work process") as HTMLDetailsElement; work.open = true; fireEvent(work, new Event("toggle"));
   expect(screen.getAllByLabelText("Answering")).toHaveLength(7);
   expect(screen.getAllByRole("separator")).toHaveLength(6);
   expect(view.container.querySelector('[data-message-id="m4"] [aria-label="Answering"]')).toBeNull();
@@ -86,7 +88,7 @@ it("continues below each steer in a new work box while updates stay with their o
     { id: "call", turnId: "t", role: "tool", content: "First command", status: "inProgress" },
   ];
   const view = render(React.createElement(SessionTranscript, { messages: initial, activeTurnId: "t" }));
-  expect((screen.getByLabelText("Work process") as HTMLDetailsElement).open).toBe(true);
+  expect((screen.getByLabelText("Work process") as HTMLDetailsElement).open).toBe(false);
   const steer = { id: "steer", turnId: "t", role: "user", content: "Check the tests too" };
   view.rerender(React.createElement(SessionTranscript, { messages: [...initial, steer], activeTurnId: "t" }));
   expect((screen.getByLabelText("Work process") as HTMLDetailsElement).open).toBe(false);
@@ -96,7 +98,8 @@ it("continues below each steer in a new work box while updates stay with their o
   ];
   view.rerender(React.createElement(SessionTranscript, { messages: continued, activeTurnId: "t" }));
   let groups = screen.getAllByLabelText("Work process") as HTMLDetailsElement[];
-  expect(groups.map(group => group.open)).toEqual([false, true]);
+  expect(groups.map(group => group.open)).toEqual([false, false]);
+  groups[1].open = true; fireEvent(groups[1], new Event("toggle"));
   expect([...view.container.children].map(node => node.getAttribute("data-message-id") || node.getAttribute("aria-label"))).toEqual(["question", "Work process", "steer", "Work process"]);
   expect(within(groups[1]).getByText("Inspecting the tests")).toBeVisible();
   fireEvent.click(groups[0].querySelector("summary")!);
@@ -119,6 +122,8 @@ it("continues below each steer in a new work box while updates stay with their o
   ], activeTurnId: "t" }));
   groups = screen.getAllByLabelText("Work process") as HTMLDetailsElement[];
   expect(groups).toHaveLength(3);
+  expect(groups[2].open).toBe(false);
+  groups[2].open = true; fireEvent(groups[2], new Event("toggle"));
   expect(within(groups[2]).getByText("Checking mobile")).toBeVisible();
   expect(screen.getByText("Now check mobile").closest("article")?.nextElementSibling).toBe(groups[2]);
 });
@@ -184,7 +189,7 @@ it("keeps large folded logs out of the DOM and renders the latest items when reo
   const messages = Array.from({ length: 500 }, (_, i) => ({ id: `tool-${i}`, turnId: "long-turn", role: "tool", content: `Command ${i}` }));
   const image = { id: "image", turnId: "long-turn", role: "assistant", phase: "commentary", content: "![work image](https://example.com/work.png)" };
   const view = render(React.createElement(SessionTranscript, { messages: [...messages, image] }));
-  expect(view.container.querySelectorAll("*")).toHaveLength(2);
+  expect(view.container.querySelectorAll("*").length).toBeLessThanOrEqual(4);
   expect(view.container.querySelector("img")).toBeNull();
   fireEvent.click(screen.getByText("Work process · 501 items"));
   await screen.findByText("Tool calls · 500 items");
@@ -240,7 +245,7 @@ it("defers long call payloads and keeps their headings short when expanded", asy
   expect(view.container.querySelector("pre")?.textContent).toBe(full);
 });
 
-it("opens current work, separates tool batches between commentary, and folds when the official answer starts", async () => {
+it("opens current work on request, separates tool batches, and folds when the official answer starts", async () => {
   const messages = [
     { id: "c1", turnId: "running", role: "assistant", phase: "commentary", content: "Checking the files" },
     { id: "t1", turnId: "running", role: "tool", content: "First command\nFIRST_RESULT" },
@@ -249,7 +254,7 @@ it("opens current work, separates tool batches between commentary, and folds whe
     { id: "t3", turnId: "running", role: "tool", content: "Third command" },
   ];
   const view = render(React.createElement(SessionTranscript, { messages, activeTurnId: "running" }));
-  expect((screen.getByLabelText("Work process") as HTMLDetailsElement).open).toBe(true);
+  const work = screen.getByLabelText("Work process") as HTMLDetailsElement; expect(work.open).toBe(false); work.open = true; fireEvent(work, new Event("toggle"));
   expect(screen.getByText("Checking the files")).toBeVisible();
   expect(screen.getByText("Now verifying the result")).toBeVisible();
   expect(screen.getAllByLabelText("Tool calls").map(node => (node as HTMLDetailsElement).open)).toEqual([false, false]);
@@ -273,8 +278,7 @@ it("opens current work, separates tool batches between commentary, and folds whe
 it("respects a manual fold during streaming and closes unfinished work when the task stops", async () => {
   const messages = [{ id: "c", turnId: "t", role: "assistant", phase: "commentary", content: "In progress" }];
   const view = render(React.createElement(SessionTranscript, { messages, activeTurnId: "t" }));
-  fireEvent.click(screen.getByText("Work process · 1 items"));
-  await waitFor(() => expect((screen.getByLabelText("Work process") as HTMLDetailsElement).open).toBe(false));
+  expect((screen.getByLabelText("Work process") as HTMLDetailsElement).open).toBe(false);
   view.rerender(React.createElement(SessionTranscript, { messages: [{ ...messages[0], content: "Still in progress" }], activeTurnId: "t" }));
   expect(screen.queryByText("Still in progress")).toBeNull();
   fireEvent.click(screen.getByText("Work process · 1 items"));
@@ -288,7 +292,8 @@ it("leaves historical turns folded when a different turn is running", () => {
     { id: "old", turnId: "old", role: "assistant", phase: "commentary", content: "Old work" },
     { id: "new", turnId: "new", role: "assistant", phase: "commentary", content: "Current work" },
   ] }));
-  expect(screen.getAllByLabelText("Work process").map(node => (node as HTMLDetailsElement).open)).toEqual([false, true]);
+  expect(screen.getAllByLabelText("Work process").map(node => (node as HTMLDetailsElement).open)).toEqual([false, false]);
+  const current = screen.getAllByLabelText("Work process")[1] as HTMLDetailsElement; current.open = true; fireEvent(current, new Event("toggle"));
   expect(screen.queryByText("Old work")).toBeNull();
   expect(screen.getByText("Current work")).toBeVisible();
 });
@@ -331,6 +336,7 @@ it("filters only explicit voice before grouping/fork/final calculations for live
 });
 it("does not treat a completed voice segment as a final task answer",()=>{
  render(React.createElement(SessionTranscript,{activeTurnId:'active',messages:[{id:'log',role:'assistant',phase:'commentary',turnId:'active',content:'Still doing normal work'},{id:'voice-done',source:'voice',role:'assistant',phase:'final_answer',turnId:'active',content:'Not a task final'}]}));
+ const work=screen.getByLabelText('Work process') as HTMLDetailsElement;expect(work.open).toBe(false);work.open=true;fireEvent(work, new Event("toggle"));
  expect(screen.getByText('Still doing normal work')).toBeVisible();expect(screen.queryByText('Not a task final')).toBeNull();
 });
 

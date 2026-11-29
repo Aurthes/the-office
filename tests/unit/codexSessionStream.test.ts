@@ -62,3 +62,17 @@ describe("push-based original-session stream", () => {
     expect(ws.close).toHaveBeenCalledWith(1013, expect.any(String));expect(stream.subscriptions.size).toBe(0);expect(ws.send).not.toHaveBeenCalled();
   });
 });
+it("pushes safe current activity on the existing stream including approval-only updates, without new native RPCs", async () => {
+  vi.useFakeTimers(); const { client, controls, stream, ws, frames, emit } = setup();
+  await stream.subscribe(ws, "a", "current"); await vi.runAllTimersAsync(); client.call.mockClear();
+  emit("turn/started", { threadId: "a", turn: { id: "t" } });
+  emit("item/started", { threadId: "a", turnId: "t", item: { id: "tool", type: "commandExecution", command: "PRIVATE_CMD", cwd: "/", commandActions: [{ type: "read", command: "PRIVATE_CMD", name: "file.ts", path: "/src/file.ts" }], status: "inProgress" } });
+  await vi.runAllTimersAsync(); expect(frames().at(-1).workActivity).toMatchObject({ turnId: "t", key: "Reading files", target: "file.ts" });
+  controls.handle({ id: 8, method: "item/commandExecution/requestApproval", params: { threadId: "a", turnId: "t" } }); stream.changed("a"); await vi.runAllTimersAsync();
+  expect(frames().at(-1).workActivity.key).toBe("Waiting for approval"); expect(frames().at(-1).items).toEqual([]);
+  emit("serverRequest/resolved", { threadId: "a", requestId: 8 }); await vi.runAllTimersAsync(); expect(frames().at(-1).workActivity.key).toBe("Reading files");
+  emit("item/completed", { threadId: "a", turnId: "t", item: { id: "tool", type: "commandExecution", command: "PRIVATE_CMD", status: "completed" } }); await vi.runAllTimersAsync();
+  expect(frames().at(-1).workActivity.key).toBe("Working on the response");
+  emit("turn/completed", { threadId: "a", turn: { id: "t", status: "completed" } }); await vi.runAllTimersAsync(); expect(frames().at(-1).workActivity).toBeNull();
+  expect(client.call).not.toHaveBeenCalled(); stream.disconnected(ws); controls.close();
+});
