@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AgentDirectory } from "@/features/office/components/AgentDirectory";
 import { getAgentActivity } from "@/features/retro-office/core/agentActivity";
-import { currentTasksByAgent, reportingForest, shortPhaseCode, type DirectoryAgent, type ReportingNode } from "@/features/office/operations/agentDirectory";
+import { activeDirectoryTasks, currentTasksByAgent, reportingForest, shortPhaseCode, type DirectoryAgent, type ReportingNode } from "@/features/office/operations/agentDirectory";
 import { CEO_ID, type OrganizationView } from "@/lib/office/organization";
 import { setUiLanguage } from "@/lib/i18n/ui-language";
 
@@ -11,7 +11,7 @@ vi.mock("@/features/ring-ship/characterPortrait", () => ({ characterPortrait: vi
 beforeEach(() => setUiLanguage("en"));
 afterEach(cleanup);
 const agents: DirectoryAgent[] = [
-  { id: "worker", name: "Worker 3", color: "#ffcc00", activity: getAgentActivity({ status: "working" }), hasPendingSchedule: true, updatedAt: 100, projectId: "office", projectName: "Office", tasks: [{ id: "avc", title: "Agent View Compression (AVC)", code: "AVC" }] },
+  { id: "worker", name: "Worker 3", color: "#ffcc00", activity: getAgentActivity({ status: "working" }), hasPendingSchedule: true, updatedAt: 100, projectId: "office", projectName: "Office", tasks: [{ id: "avc", title: "Agent View Compression (AVC)", code: "AVC", status: "running" }] },
   { id: "head", name: "Ranger", color: "#00cccc", activity: getAgentActivity({ status: "idle", needsInput: true }), updatedAt: 200, projectId: "office", projectName: "Office" },
   { id: "review", name: "Reviewer", color: "#cc00cc", activity: getAgentActivity({ status: "idle", needsReview: true }), updatedAt: 50, projectId: null, projectName: "Open Workspace" },
 ];
@@ -62,7 +62,8 @@ it.each(["project", "activity", "organization"] as const)("preserves avatars, at
   expect(screen.getByRole("img", { name: "New result to review" })).toBeTruthy();
   expect(screen.getAllByRole("img", { name: "Pending scheduled task" }).length).toBeGreaterThan(0);
   expect(screen.getAllByRole("img", { name: "Portrait of Worker 3" }).length).toBeGreaterThan(0);
-  fireEvent.click(screen.getAllByRole("button", { name: "Open task: Agent View Compression (AVC)" })[0]);
+  fireEvent.click(screen.getAllByRole("button", { name: "Tasks for Worker 3: 1" })[0]);
+  fireEvent.click(screen.getByRole("button", { name: "Open task: Agent View Compression (AVC)" }));
   expect(props.onOpenTask).toHaveBeenCalledWith("avc");
   expect(props.onOpenChat).not.toHaveBeenCalled();
   fireEvent.click(screen.getAllByRole("button", { name: "Open session: Worker 3" })[0]);
@@ -100,7 +101,7 @@ it("shows only running legacy work, excluding queued, paused, completed and arch
 });
 it.each(["project", "activity", "organization"] as const)("keeps idle agents' assignments accessible and searchable in %s", view => {
   const { props, rerender } = fixture(view);
-  const assigned = [...agents[0].tasks!, { id: "sync", title: "Server Sync (SYNC)", code: "SYNC" }];
+  const assigned = [...agents[0].tasks!, { id: "sync", title: "Server Sync (SYNC)", code: "SYNC", status: "running" }];
   const idle = { ...agents[0], activity: getAgentActivity({ status: "idle" }), tasks: assigned };
   rerender(createElement(AgentDirectory, { ...props, agents: [idle, ...agents.slice(1)] }));
   const trigger = screen.getAllByRole("button", { name: "Tasks for Worker 3: 2" })[0];
@@ -125,7 +126,7 @@ it.each(["project", "activity", "organization"] as const)("keeps idle agents' as
   fireEvent.click(screen.getByRole("button", { name: "Tasks for Worker 3: 2" }));
   rerender(createElement(AgentDirectory, { ...props, agents: [{ ...idle, tasks: [assigned[0]] }], search: "", view: "activity" }));
   expect(screen.getByRole("button", { name: "Open task: Agent View Compression (AVC)" })).toBeTruthy();
-  expect(screen.queryByRole("group", { name: "Tasks for Worker 3" })).toBeNull();
+  expect(within(screen.getByRole("group", { name: "Tasks for Worker 3" })).getAllByRole("button")).toHaveLength(1);
 });
 it("retains every reporting edge and unconfigured session, with bounded references for shared subtrees", () => {
   const people = [...organization.people, { id: "newbie", name: "Newbie", title: "Worker", department: "Office", departmentId: "office", reportsTo: ["worker"] }];
@@ -296,15 +297,7 @@ it("distinguishes explicit legacy phase responsibility from an assigned parent w
   phase.assigneeId = "worker"; phase.completedAt = 100; expect(currentTasksByAgent([task]).has("worker")).toBe(false);
   phase.completedAt = null; phase.elapsedMs = 0; expect(currentTasksByAgent([task]).has("worker")).toBe(false);
 });
-it("renders real paused/review/assigned labels and counts without changing task navigation", () => {
-  const onOpenTask = vi.fn();
-  const task = { id: "t", code: "T1", title: "Legacy", status: "paused", archived: false, assigneeId: "head", handlingAgentId: "head", phases: [{ id: "p", title: "Paused responsibility", assigneeId: "worker", elapsedMs: 50, completedAt: null }] };
-  const indexed = currentTasksByAgent([task]);
-  render(createElement(AgentDirectory, { agents: [{ ...agents[0], tasks: indexed.get("worker") }], organization, view: "activity", search: "", onSearchChange: vi.fn(), onViewChange: vi.fn(), selectedId: null, onOpenChat: vi.fn(), onOpenTask }));
-  fireEvent.click(screen.getByRole("button", { name: "Tasks for Worker 3: 1" }));
-  const menu = screen.getByRole("group"); expect(menu).toHaveTextContent("Paused"); expect(menu).toHaveTextContent("Assignee"); expect(menu).not.toHaveTextContent("Running");
-  fireEvent.click(within(menu).getByRole("button")); expect(onOpenTask).toHaveBeenCalledWith("t", "p");
-});
+
 
 
 it("shows a legacy assigned task and its actual paused state without claiming a phase or handoff", () => {
@@ -313,10 +306,37 @@ it("shows a legacy assigned task and its actual paused state without claiming a 
   expect(index.get("worker")?.[0]).toMatchObject({ roles: ["Assignee"], status: "paused" }); expect(index.get("worker")?.[0].phases).toBeUndefined();
   expect(index.has("unassigned-past")).toBe(false); expect(JSON.stringify(task)).toBe(before);
   const onOpenTask = vi.fn(); render(createElement(AgentDirectory, { agents: [{ ...agents[0], tasks: index.get("worker") }], organization, view: "activity", search: "", onSearchChange: vi.fn(), onViewChange: vi.fn(), selectedId: null, onOpenChat: vi.fn(), onOpenTask }));
-  fireEvent.click(screen.getByRole("button", { name: "Tasks for Worker 3: 1" }));const row = within(screen.getByRole("group")).getByRole("button");
-  expect(row).toHaveTextContent("Assigned"); expect(row).toHaveTextContent("Paused"); expect(row).not.toHaveTextContent("P-target"); expect(row).not.toHaveTextContent("Head acceptance phase");
-  fireEvent.click(row);expect(onOpenTask).toHaveBeenCalledExactlyOnceWith("legacy");
+  expect(screen.queryByRole("button", { name: /^Tasks for Worker/ })).toBeNull();
+  expect(onOpenTask).not.toHaveBeenCalled();
   for (const status of ["queued", "done"]) expect(currentTasksByAgent([{ ...task, status }]).has("worker")).toBe(false);
   expect(currentTasksByAgent([{ ...task, archived: true }]).has("worker")).toBe(false);
   expect(currentTasksByAgent([{ ...task, phases: [{ id: "new", title: "Never started", elapsedMs: 0, completedAt: null }] }]).has("worker")).toBe(false);
+});
+
+
+it.each(["project", "activity", "organization"] as const)("filters Active rows/count together while retaining paused responsibility and resume in %s", view => {
+  const phases = ["running", "paused", "queued", "done", "review", "waiting", "finished"].map((status, i) => ({ id: `p${i}`, title: status, status, assigneeId: "worker", handlingAgentId: "worker", elapsedMs: 20, completedAt: status === "done" ? 1 : null }));
+  const task = { id: "mixed", code: "T269", title: "Mixed", executionMode: "phases" as const, status: "running", archived: false, ownerId: "head", assigneeId: null, phases, delegations: [{ phaseId: "p1", managerId: "head", workerId: "worker", state: "working" }, { phaseId: "p2", managerId: "head", workerId: "worker", state: "working" }] };
+  const before = JSON.stringify(task);
+  const props = { organization, view, search: "", onSearchChange: vi.fn(), onViewChange: vi.fn(), selectedId: null, onOpenChat: vi.fn(), onOpenTask: vi.fn() };
+  const project = () => [{ ...agents[0], tasks: currentTasksByAgent([task]).get("worker") }];
+  const { rerender } = render(createElement(AgentDirectory, { ...props, agents: project() }));
+  fireEvent.click(screen.getAllByRole("button", { name: "Tasks for Worker 3: 1" })[0]);
+  const menu = screen.getByRole("group", { name: "Tasks for Worker 3" });
+  expect(within(menu).getAllByRole("button")).toHaveLength(1);
+  fireEvent.click(within(menu).getByRole("button"));
+  expect(props.onOpenTask).toHaveBeenCalledWith("mixed", "p0");
+  expect(currentTasksByAgent([task]).get("worker")?.[0].phases?.some(p => p.status === "paused")).toBe(true);
+  expect(JSON.stringify(task)).toBe(before);
+  phases[0].status = "paused"; rerender(createElement(AgentDirectory, { ...props, agents: project() }));
+  expect(screen.queryByRole("button", { name: /^Tasks for Worker/ })).toBeNull();
+  phases[1].status = "running"; rerender(createElement(AgentDirectory, { ...props, agents: project() }));
+  fireEvent.click(screen.getAllByRole("button", { name: "Tasks for Worker 3: 1" })[0]);
+  expect(within(screen.getByRole("group", { name: "Tasks for Worker 3" })).getByRole("button")).toHaveTextContent("p1");
+});
+it("fails closed for non-active task statuses, retaining legacy running phase navigation", () => {
+  const task = { id: "t", code: "T1", title: "Legacy", status: "running", phases: [{ id: "p", code: "P-p", title: "Assigned", status: "assigned", roles: [] }] };
+  expect(activeDirectoryTasks([task])).toEqual([task]);
+  for (const status of ["paused", "queued", "done", "review", "waiting", "finished", undefined]) expect(activeDirectoryTasks([{ ...task, status, phases: undefined }])).toEqual([]);
+  expect(activeDirectoryTasks([{ ...task, status: "paused" }])).toEqual([]);
 });
