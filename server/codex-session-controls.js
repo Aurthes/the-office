@@ -308,7 +308,7 @@ class CodexSessionControls {
       const key = `${p.turnId}:${p.itemId}`, previous = state.items.get(key);
       if (p.turnId !== state.activeTurnId || previous?.status !== "inProgress" || previous.nativeItemType !== "mcpToolCall") return;
       const action = progressAction(p.message) || previous.workSummary;
-      if (!action || action.key === previous.workAction?.key && action.target === previous.workAction?.target) return;
+      if (!action || action.key === previous.workAction?.key && action.target === previous.workAction?.target && action.text === previous.workAction?.text) return;
       state.items.set(key, { ...previous, workAction: action, version: ++state.version });
       return;
     }
@@ -340,7 +340,7 @@ class CodexSessionControls {
       if (frame.method === "item/started" && previous?.status && previous.status !== "inProgress") return;
       const normalized = sessionItem({ ...item, startedAtMs: item.startedAtMs ?? p.startedAtMs ?? previous?.timestamp,
         completedAtMs: item.completedAtMs ?? p.completedAtMs }, p.turnId);
-      const action = workAction(item, this.options.taskCode);
+      const action = workAction(item, this.options.workContext || this.options.taskCode);
       if (!normalized && !action) return;
       const key = `${p.turnId}:${item.id}`;
       const projected = { ...(normalized || { id: key, turnId: p.turnId, role: "tool", content: "" }), ...(action ? { workSummary: action } : previous?.workSummary ? { workSummary: previous.workSummary } : {}) };

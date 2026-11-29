@@ -33,3 +33,12 @@ it("keeps the current action below a same-turn steer without relabeling the olde
   expect(view.container.querySelector('[data-message-id="steer"]')?.nextElementSibling?.contains(status)).toBe(true);
   expect(screen.getAllByLabelText("Work process")).toHaveLength(2); expect(view.container.textContent).not.toContain("RAW");
 });
+
+it("renders a specific safe target and public progress while connection recovery remains primary", () => {
+  const view = render(React.createElement(SessionTranscript, { messages: [], activeTurnId: "t", workActivity: { turnId: "t", key: "Updating phase notes", target: "T260 · Verify mobile status", parallel: 2 } }));
+  expect(screen.getByRole("status")).toHaveTextContent("Updating phase notes · T260 · Verify mobile status · 2 actions in progress");
+  view.rerender(React.createElement(SessionTranscript, { messages: [], activeTurnId: "t", workActivity: { turnId: "t", key: "Reported tool progress", text: "Reading the deployment checklist" } }));
+  expect(screen.getByRole("status")).toHaveTextContent("Reading the deployment checklist");
+  view.rerender(React.createElement(SessionTranscript, { messages: [], activeTurnId: "t", recoveryStatus: "Office retry · 15 seconds", workActivity: { turnId: "t", key: "Reported tool progress", text: "Reading the deployment checklist" } }));
+  expect(screen.getByRole("status")).toHaveTextContent("Office retry"); expect(screen.getByRole("status")).not.toHaveTextContent("Reading");
+});

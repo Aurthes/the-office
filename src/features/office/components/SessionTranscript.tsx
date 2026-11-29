@@ -77,6 +77,11 @@ function replyOrigin(context?: ReplyContext) {
 }
 
 const completedAction: Record<string, string> = {
+  "Checking working directory": "Checked working directory",
+  "Checking types": "Checked types", "Checking code style": "Checked code style", "Inspecting files": "Inspected files", "Reading a web page": "Read web pages",
+  "Updating task phase": "Updated task phase", "Updating phase notes": "Updated phase notes", "Updating task documentation": "Updated task documentation", "Updating task plan": "Updated task plan", "Renaming task": "Renamed task",
+  "Updating task priority": "Updated task priority", "Updating task assignment": "Updated task assignment", "Updating task watchers": "Updated task watchers", "Reading question context": "Read question context",
+  "Checking source changes": "Checked source changes", "Inspecting source history": "Inspected source history", "Staging source changes": "Staged source changes", "Committing source changes": "Committed source changes", "Publishing source changes": "Published source changes", "Fetching source updates": "Fetched source updates", "Merging source updates": "Merged source updates",
   "Reading files": "Read files", "Searching files": "Searched files", "Listing files": "Listed files", "Editing files": "Edited files",
   "Running checks": "Ran checks", "Building the app": "Built the app", "Running a command": "Ran commands", "Running a script": "Ran scripts",
   "Searching the web": "Searched the web", "Viewing an image": "Viewed an image", "Compacting context": "Compacted context",
@@ -103,7 +108,7 @@ function WorkProcess({ items, defaultOpen, highlightedMessageId, onOpenQuestion,
     else blocks.push({ tools: [message] });
   }
   return <details open={open} onToggle={event => setOpen(event.currentTarget.open)} className="rounded-lg border border-white/10 bg-white/[0.025] px-3 py-2" aria-label={t("Work process")}>
-    <summary className="cursor-pointer text-xs text-white/50"><span>{t("Work process · {count} items", { count: items.length })}</span>{recoveryStatus || activity || completed ? <span role="status" className={`mt-1 block break-words [overflow-wrap:anywhere] ${recoveryStatus ? "text-amber-200" : "text-white/75"}`}>{recoveryStatus || completed || <>{t(activity!.key)}{activity?.target ? ` · ${t(activity.target)}` : ""}{(activity?.parallel || 0) > 1 ? ` · ${t("{count} actions in progress", { count: activity!.parallel! })}` : ""}</>}</span> : null}</summary>
+    <summary className="cursor-pointer text-xs text-white/50"><span>{t("Work process · {count} items", { count: items.length })}</span>{recoveryStatus || activity || completed ? <span role="status" className={`mt-1 block break-words [overflow-wrap:anywhere] ${recoveryStatus ? "text-amber-200" : "text-white/75"}`}>{recoveryStatus || completed || <>{activity?.text || <>{t(activity!.key)}{activity?.target ? ` · ${t(activity.target)}` : ""}</>}{(activity?.parallel || 0) > 1 ? ` · ${t("{count} actions in progress", { count: activity!.parallel! })}` : ""}</>}</span> : null}</summary>
     {/* Hidden work logs can contain hundreds of Markdown blocks and images. */}
     {open ? <div className="mt-2 space-y-2 border-l border-white/15 pl-3">{blocks.map(block => "tools" in block ? <ToolCalls key={block.tools[0].id} items={block.tools} /> : <div key={block.message.id} data-message-id={block.message.id} data-search-match={block.message.id === highlightedMessageId || undefined} tabIndex={block.message.id === highlightedMessageId ? -1 : undefined}>
       {block.showOrigin ? <>{block.separator ? <hr className="my-3 border-white/15" /> : null}<ReplyHeading context={block.message.replyContext} onOpenSource={onOpenQuestion} /></> : null}

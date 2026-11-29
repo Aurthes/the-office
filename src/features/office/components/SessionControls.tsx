@@ -26,7 +26,7 @@ export type ReplyQuestion = { id: string; summary: string; sources: ReplySource[
 export type ReplyContext = { deliveries?: Array<{ deliveryId: string; sender?: { source: string; id?: string; name?: string }; handoffId?: string; taskId?: string; taskTitle?: string; phaseId?: string; phaseTitle?: string; questions?: ReplyQuestion[]; sources?: ReplySource[] }>; questions?: ReplyQuestion[]; taskId?: string; taskTitle?: string; phaseId?: string; phaseTitle?: string; sources?: ReplySource[] };
 export type LiveSessionItem = { collaboration?: import("./SessionSubagents").Collaboration; workSummary?: { key: string; target?: string }; historyEpoch?: string; id: string; clientId?: string; turnId?: string; source?: "voice" | "voice-delegation"; voiceBoundary?: "started" | "closed"; voiceCallId?: string; voiceItemId?: string; role: string; phase?: string; content: string; assets?: SessionAsset[]; truncated?: boolean; status?: string; version?: number; timestamp?: number; replyContext?: ReplyContext;
   delivery?: "sending" | "accepted" | "failed" | "unknown"; attachmentNames?: string[]; deliveryError?: string };
-export type WorkActivity = { turnId: string; key: string; target?: string; parallel?: number };
+export type WorkActivity = { turnId: string; key: string; target?: string; text?: string; parallel?: number };
 export type SessionClient = {
   call: (method: string, params: unknown) => Promise<unknown>;
   onEvent?: (handler: (event: { event: string; payload?: unknown }) => void) => () => void;

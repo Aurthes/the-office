@@ -113,7 +113,12 @@ store.onTurnDispatch = value => {
   todos?.recordTurn(value, state?.lastTurnId === value.turnId ? state : store.get(value.agentId));
 };
 controls = new CodexSessionControls(store, id => store.pendingQuestions(id), { settings: store, features, replyContext, usageMetadata: true, nativeGeneration: () => native.scopeGeneration, conversationVersion: id => store.conversationVersion(id), userJournal: userSends, nativeThread: id => store.get(id).codexThreadId, reconcileUserSends: id => reconcileUserSends(id),
-  taskCode: id => todos?.raw(id).code,
+  // Display lookup only, using already loaded records; no I/O or native RPC.
+  workContext: {
+    task: (id, phaseId) => { const row = todos?.raw(id), phase = phaseId ? row?.phases.find(p => p.id === phaseId) : null; return { code: row?.code, title: row?.title, phaseTitle: phase?.title, phaseKnown: !phaseId || Boolean(phase) }; },
+    question: id => replyContext.questionCache.get(id)?.summary,
+    agent: id => store.data.sessions.find(row => row.id === id)?.name,
+  },
   changed: id => { stream?.changed(id); changed(); setImmediate(() => delivery?.notify(id)); },
   editBlocked: id => voice?.active?.threadId === id || store.starting.has(id),
   history: {

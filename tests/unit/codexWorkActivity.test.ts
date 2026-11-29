@@ -3,23 +3,23 @@ import { expect, it, vi } from "vitest";
 const { workAction } = createRequire(import.meta.url)("../../server/codex-work-activity");
 const { CodexSessionControls } = createRequire(import.meta.url)("../../server/codex-session-controls");
 const office = (tool: string, args: unknown = {}) => ({ id: tool, type: "mcpToolCall", server: "office_tasks", tool, arguments: args, status: "inProgress" });
-it("uses native structured actions and bounded file identity, never query/output/command prose", () => {
-  expect(workAction({ type: "commandExecution", command: "SECRET", aggregatedOutput: "SECRET", commandActions: [{ type: "search", query: "SECRET", path: "/src/SessionControls.tsx" }] })).toEqual({ key: "Searching files", target: "SessionControls.tsx" });
+it("uses native structured actions and bounded file identity, never output or raw command prose", () => {
+  expect(workAction({ type: "commandExecution", command: "SECRET", aggregatedOutput: "SECRET", commandActions: [{ type: "search", query: "workActivity", path: "/src/SessionControls.tsx" }] })).toEqual({ key: "Searching files", target: "workActivity · SessionControls.tsx" });
   expect(workAction({ type: "fileChange", changes: [{ path: "/a/b.ts" }] })).toEqual({ key: "Editing files", target: "b.ts" });
-  expect(workAction({ type: "commandExecution", command: "python3 arbitrary-script.py" })).toEqual({ key: "Running a command" });
+  expect(workAction({ type: "commandExecution", command: "python3 arbitrary-script.py" })).toEqual({ key: "Running a script", target: "arbitrary-script.py" });
   expect(workAction({ type: "commandExecution", command: "npm test; send-secret" })).toEqual({ key: "Running a command" });
   expect(workAction({ type: "commandExecution", command: "./node_modules/.bin/vitest run tests/unit/recovery.test.ts" })).toEqual({ key: "Running checks", target: "recovery.test.ts" });
   expect(workAction({ type: "reasoning", summary: ["PRIVATE"], content: ["PRIVATE"] })).toBeNull();
 });
 it("names Office actions and task codes using existing local metadata without displaying UUIDs or free text", () => {
-  expect(workAction(office("todo_edit", { id: "uuid", documentation: "SECRET" }), () => "T260")).toEqual({ key: "Updating task", target: "T260" });
+  expect(workAction(office("todo_edit", { id: "uuid", documentation: "SECRET" }), () => "T260")).toEqual({ key: "Updating task documentation", target: "T260" });
   expect(workAction(office("todo_submit", { id: "uuid" }), () => { throw Error(); })).toEqual({ key: "Submitting task result" });
-  expect(workAction(office("question_context", { questions: [{ summary: "SECRET" }] }))).toEqual({ key: "Updating question context" });
+  expect(workAction(office("question_context", { questions: [{ summary: "SECRET" }] }))).toEqual({ key: "Updating question context", target: "SECRET" });
   expect(workAction({ type: "dynamicToolCall", tool: "mcp__office_tasks__todo_get", arguments: '{"id":"T260"}' })).toEqual({ key: "Reading task", target: "T260" });
 });
 it("recognizes only visible straight-line child calls in generic execution wrappers", () => {
   const wrap = (arguments_: string) => workAction({ type: "dynamicToolCall", tool: "exec", arguments: arguments_ });
-  expect(wrap('text(await tools.mcp__office_tasks__todo_edit({id:"uuid", revision:1}));')).toEqual({ key: "Running Office tool", target: "Updating task" });
+  expect(wrap('text(await tools.mcp__office_tasks__todo_edit({id:"uuid", revision:1}));')).toEqual({ key: "Updating task" });
   for (const code of ['text("tools.mcp__office_tasks__todo_edit({})")', '// tools.mcp__office_tasks__todo_edit({})', 'if(false) tools.mcp__office_tasks__todo_edit({})', 'const f=()=>tools.mcp__office_tasks__todo_edit({})', 'await unknown()', '/tools.mcp__office_tasks__todo_edit({})/', 'return; tools.mcp__office_tasks__todo_edit({})', '`tools.mcp__office_tasks__todo_edit({})`']) expect(wrap(code)).toEqual({ key: "Running a script" });
 });
 it("tracks actual overlapping starts/completions, scopes late turns, and never invokes native calls to describe work", () => {
