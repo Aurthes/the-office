@@ -123,6 +123,7 @@ export const SessionTranscript = memo(function SessionTranscript({ messages, act
   }
   const blocks: ({ message: LiveSessionItem } | { group: { id: string; turnId?: string; items: LiveSessionItem[] } })[] = [];
   for (const message of visible) {
+    if (message.collaboration?.tool === "spawnAgent") continue; // Its independent card remains visible above.
     if (message.role === "user" && !visibleUserText(message.content).trim() && !message.assets?.some(asset => asset.inline || asset.attached) && !message.attachmentNames?.length) continue;
     if (message.role === "tool" || message.phase === "commentary") {
       // Steers share a turn ID. Only adjacent work belongs in the same box,
