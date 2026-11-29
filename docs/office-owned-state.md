@@ -155,9 +155,14 @@ explicit source override; Office cannot infer private launcher settings.
   report, assignment and workflow changes retain optimistic concurrency checks.
   Managers can finish their turn while awaiting the existing durable report
   notification, leaving the worker and its timer running.
-- Keep task documentation focused on current scope, restrictions, status, next
-  action and evidence paths. Archive long chronology before summarizing it;
-  preserve unfinished acceptance requirements, phase identities and time.
+- Task progress uses short bullets: **Current stage / Done / Next** (当前阶段 /
+  已完成 / 下一步), normally one sentence each, with plain phase titles. A reader
+  with only high-level context should understand where the work is in the goal.
+  Keep material blockers and uncertainty visible; link detailed implementation,
+  logs, test and deployment evidence. Keep goal/constraints in documentation.
+  Archive long history before replacing it and preserve unfinished acceptance,
+  phase identities and time. The supplied workflow and MCP write fields share
+  `server/office-task-authoring.js`; this adds no summary model or required fields.
 - Selected defaults are supplied through Codex's public `-c key=value` arguments.
   The pinned app-server does not support named `--profile` selection.
   `config.toml` itself is never linked or copied. Credentials, projects, trust,
