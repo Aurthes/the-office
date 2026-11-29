@@ -902,11 +902,11 @@ it.each(["CEO", "Head", "Manager", "Worker"])("loads balanced model-first guidan
 });
 
 
-it.each(["CEO", "Worker"])("delivers the three approved pstack principles to %s and refreshes old cached context only once", async title => {
+it.each(["CEO", "Head", "Manager", "Worker"])("delivers the rework quorum and recovery principles to %s and refreshes old cached context only once", async title => {
   const f = fixture();
   const id = title === "CEO" ? (f.store.ensureCeo(), CEO_ID) : await session(f);
   f.store.companyContext = () => ({ agentId: id, title, canRecruit: false });
-  const rules = ["When repeated fixes fail, identify and test their shared premise before another fix.", "When a mistake recurs, prefer a proportionate structural safeguard such as a type, validation or automation over another reminder; retain concise guidance where judgment is required.", "Test observable behavior: catch broken results or effects while allowing behavior-preserving internal changes."];
+  const rules = ["After two substantive rework rounds on the same problem, every agent must proactively invoke the existing quorum skill to reassess shared assumptions and planning/execution gaps, then revise the route before continuing. Routine edits and planned experiments are not rework; do not count tool or test calls.", "When a mistake recurs, prefer a proportionate structural safeguard such as a type, validation or automation over another reminder; retain concise guidance where judgment is required.", "Test observable behavior: catch broken results or effects while allowing behavior-preserving internal changes."];
   const injections = () => f.client.call.mock.calls.filter(([method]) => method === "thread/inject_items");
   await f.store.call("turn/start", { threadId: id, input: [] });
   const payload = (injections()[0][1] as { items: Array<{ role: string; content: Array<{ text: string }> }> }).items[0].content[0].text;
