@@ -268,6 +268,7 @@ export const ZH_CN: Record<string, string> = {
   "3 hours": "3小时",
   "6 hours": "6小时",
   "24 hours": "24小时",
+  "Current status": "当前状态",
   "Recent work": "最近工作",
   "Other follow-up": "其余待跟进",
   "Recent task history is unavailable.": "最近任务历史暂不可用。",

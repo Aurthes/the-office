@@ -79,3 +79,6 @@
 .head-task-overview tr[data-activity=recent] { border-left: 3px solid #b98124; background: color-mix(in srgb, #b98124 10%, var(--card)); }
 .head-task-overview tr[data-activity=other] { border-left: 3px solid var(--border); }
 .head-history-limit { color: var(--muted-foreground); font-size: 11px; flex-shrink: 0; }
+
+.head-current-status { display: block; margin-bottom: 4px; color: var(--foreground); font-size: 11px; font-weight: 600; }
+.head-task-overview tr[data-activity=recent][data-closed=true] { border-left-color: #329574; background: color-mix(in srgb, #329574 10%, var(--card)); }

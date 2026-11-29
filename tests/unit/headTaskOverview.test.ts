@@ -205,7 +205,7 @@ it("groups genuine recent work after long-running tasks and retains completed/pa
     make("timer", { pauseContext: { at: now, actor: { source: "system" } }, tracking: { recent: [{ action: "Paused", at: now, actorId: null, actorSource: "system" }], current: [] } }),
   ];
   const rows=groupHeadTaskRows(headTaskRows("head",input),now,60);
-  expect(rows.map(r=>[r.id,r.activityGroup])).toEqual([["old-running","active"],["paused","recent"],["done","recent"],["recent","recent"],["cold","other"],["timer","other"]]);
+  expect(rows.map(r=>[r.id,r.activityGroup])).toEqual([["old-running","active"],["paused","recent"],["recent","recent"],["done","recent"],["cold","other"],["timer","other"]]);
   expect(groupHeadTaskRows(headTaskRows("head",input),now,180).some(r=>r.id==="old-done")).toBe(true);
   expect(lastTaskProgress(make("metadata",{updatedAt:now,lastStartedAt:now}))).toBeNull();
 });
@@ -309,4 +309,21 @@ it("sorts priority within existing activity groups without changing exact Runnin
   expect(grouped[0]).toMatchObject({ priority: 1, activityGroup: "active", running: false });
   render(createElement(HeadTaskOverview, { embedded: true, name: "Head", rows, names, loading: false, error: "", onOpenTask: vi.fn() }));
   expect(screen.getAllByText(/P1/).length).toBeGreaterThan(0);
+});
+
+it("orders recent paused work above completed regardless of event age/priority, then uses latest update within status", () => {
+  const now=Date.now();const make=(id:string,status:string,minutes:number,priority:number,action:string)=>({...task,id,status,priority,archived:status==='done',completedAt:status==='done'?now-minutes*60000:null,tracking:{lastUpdateAt:now-minutes*60000,recent:[{action,at:now-minutes*60000,actorId:'worker'}],current:[]}});
+  const source=[make('done-new','done',1,0,'Paused'),make('paused-old','paused',20,9,'Completed'),make('paused-new','paused',5,99,'Updated'),make('done-old','done',10,1,'Accepted')];
+  const rows=groupHeadTaskRows(headTaskRows('head',source),now,60);
+  expect(rows.map(r=>r.id)).toEqual(['paused-new','paused-old','done-new','done-old']);
+  expect(rows.map(r=>r.taskStatus)).toEqual(['paused','paused','done','done']);
+  render(createElement(HeadTaskOverview,{embedded:true,name:'Head',rows:headTaskRows('head',source),names,loading:false,error:'',onOpenTask:vi.fn()}));
+  expect(document.querySelector('[data-head-task-id="paused-old"] .head-current-status')).toHaveTextContent('Current status: Paused');
+  expect(document.querySelector('[data-head-task-id="done-new"] .head-current-status')).toHaveTextContent('Current status: Completed');
+  expect(document.querySelector('[data-head-task-id="done-new"]')).toHaveAttribute('data-closed','true');
+});
+it("does not infer current completion from a completed historical phase or event",()=>{
+  const now=Date.now(),source={...phased,status:'paused',phases:[{id:'finished',title:'Old delivered phase',completedAt:now-2000,status:'done'},{id:'current',title:'Paused current phase',status:'paused'}],tracking:{lastUpdateAt:now-1000,recent:[{action:'Completed',at:now-2000,actorId:'worker'}],current:[]}};
+  const row=headTaskRows('head',[source])[0];expect(row.taskStatus).toBe('paused');expect(row.closed).toBe(false);
+  render(createElement(HeadTaskOverview,{embedded:true,name:'Head',rows:[row],names,loading:false,error:'',onOpenTask:vi.fn()}));expect(screen.getByText('Current status: Paused')).toBeVisible();
 });
