@@ -16,7 +16,7 @@ type State = { id: string; revision: number; sections: Record<string, string> };
 export function SessionRefresh({ client, threadId, onClose, intent, onIntent, onOpenAgentState }: { client: SessionClient; threadId: string; onClose: () => void; intent?: RefreshIntent; onIntent: (intent?: RefreshIntent) => void; onOpenAgentState?: () => void }) {
   const openTask = useContext(SessionTaskContext), requirementsId = useId();
   const t = useUiText(), [status, setStatus] = useState<Status | null>(null), [saved, setSaved] = useState<State | null>(null);
-  const [error, setError] = useState(""), [busy, setBusy] = useState(false), [verified, setVerified] = useState(false), [receiptNeeded, setReceiptNeeded] = useState(false);
+  const [error, setError] = useState(""), [busy, setBusy] = useState(false), [receiptNeeded, setReceiptNeeded] = useState(false);
   const [history, setHistory] = useState<{ version: number; messages: LiveSessionItem[]; nextCursor: string | null } | null>(null);
   const alive = useRef(true), owner = useRef(threadId), sequence = useRef(0), operationId = useRef<string | undefined>(undefined), root = useRef<HTMLElement>(null);
   const reload = useCallback(async () => {
@@ -34,20 +34,18 @@ export function SessionRefresh({ client, threadId, onClose, intent, onIntent, on
     root.current?.focus();
     return () => previous?.focus();
   }, []);
-  const act = async (checkpoint: boolean) => {
-    if (busy || receiptNeeded || !status || !saved || status.blockers.length || stateChanged || checkpoint && (!verified || automaticBlockers.length > 0)) return;
+  const act = async () => {
+    if (busy || receiptNeeded || !status || !saved || status.blockers.length || stateChanged) return;
     setBusy(true); setError("");
-    const requestId = crypto.randomUUID(); operationId.current = checkpoint ? undefined : requestId;
+    const requestId = crypto.randomUUID(); operationId.current = requestId;
     try {
-      const result = await client.call(checkpoint ? "session.refresh.checkpoint" : "session.refresh", {
+      const result = await client.call("session.refresh", {
         threadId, requestId, expectedVersion: status.conversationVersion, stateRevision: saved.revision,
-        ...(checkpoint ? { noUntrackedWork: true, noPendingReports: true, turnId: status.lastTurnId, closedScope: { kind: "conversation" } } : {}),
       }) as Operation;
       if (!alive.current || owner.current !== threadId) return;
-      if (checkpoint) onIntent({ checkpointId: result.id, independentNewTopic: true });
-      else if (result.status === "completed") onIntent(undefined);
-      setVerified(false); await reload();
-    } catch (cause) { if (alive.current && owner.current === threadId) { setVerified(false); setReceiptNeeded(true); setError((cause instanceof Error ? cause.message : String(cause)) + " · Check the operation receipt before trying another refresh."); } }
+      if (result.status === "completed") onIntent(undefined);
+      await reload();
+    } catch (cause) { if (alive.current && owner.current === threadId) { setReceiptNeeded(true); setError((cause instanceof Error ? cause.message : String(cause)) + " · Check the operation receipt before trying another refresh."); } }
     finally { if (alive.current && owner.current === threadId) setBusy(false); }
   };
   const read = async (version: number, cursor?: string) => {
@@ -96,15 +94,14 @@ export function SessionRefresh({ client, threadId, onClose, intent, onIntent, on
             {taskCodes.map(code => openTask ? <button type="button" key={code} className="session-action-back" disabled={busy} onClick={() => { onClose(); openTask(code); }}>{t("View task")} {code}</button> : <span key={code}>{t("View task")} {code} · {t("Task board")}</span>)}
           </div>
         </div>
-        <div className="flex flex-wrap gap-2"><button type="button" aria-describedby={requirementsId} title={blocked ? t("Resolve the requirements above before refreshing") : undefined} style={actionStyle} className="session-action-back" disabled={pending || blocked} onClick={() => void act(false)}>{blocked ? <LockKeyhole size={14} aria-hidden="true" /> : null}{t("Refresh now")}</button><button type="button" className="session-action-back" disabled={busy} onClick={() => { setBusy(true); setVerified(false); void reload().finally(() => { if (alive.current) setBusy(false); }); }}>{t("Check status")}</button></div>
+        <div className="flex flex-wrap gap-2"><button type="button" aria-describedby={requirementsId} title={blocked ? t("Resolve the requirements above before refreshing") : undefined} style={actionStyle} className="session-action-back" disabled={pending || blocked} onClick={() => void act()}>{blocked ? <LockKeyhole size={14} aria-hidden="true" /> : null}{t("Refresh now")}</button><button type="button" className="session-action-back" disabled={busy} onClick={() => { setBusy(true); void reload().finally(() => { if (alive.current) setBusy(false); }); }}>{t("Check status")}</button></div>
         <details>
-          <summary>{t("Automatic refresh · requires concluded work")}</summary>
-          <p className="mt-2">{t("These requirements apply only to automatic refresh, not Refresh now.")}</p>
+          <summary>{t("Automatic refresh · new task handoffs")}</summary>
+          <p className="mt-2">{t("A genuinely new task starts a fresh conversation when this employee has no unfinished earlier task or responsibility and runtime safety checks pass. The incoming task does not block itself. Saved State is carried in; empty State is allowed. Same-task follow-ups and ordinary messages keep the current conversation. No checkpoint or new-topic declaration is needed.")}</p>
           {automaticBlockers.length ? <ul className="mt-2 list-disc pl-5">{automaticBlockers.map(reason => <li key={reason}>{t(reason)}</li>)}</ul> : null}
-          <label className="mt-3 flex items-start gap-2"><input type="checkbox" checked={verified} disabled={pending || stateChanged} onChange={event => setVerified(event.target.checked)} /><span>{t("For automatic refresh: the current scope is concluded, with no unrecorded work or pending reports.")}</span></label>
-          <button type="button" className="session-action-back mt-2" disabled={pending || !verified || blocked || automaticBlockers.length > 0 || !status.lastTurnId} onClick={() => void act(true)}>{t("Checkpoint · next message is a new topic")}</button>
+
         </details>
-        {intent ? <p role="status">{t("Only your next submitted message carries the independent new-topic intent. Safety gates may keep the current conversation.")} <button type="button" className="underline" onClick={() => onIntent(undefined)}>{t("Cancel intent")}</button></p> : null}
+        {intent ? <p role="status">{t("Legacy new-topic intent does not refresh ordinary messages. Automatic refresh follows new task handoffs.")} <button type="button" className="underline" onClick={() => onIntent(undefined)}>{t("Cancel intent")}</button></p> : null}
         {status.nextRequest ? <p role="status">{t("An exact next-topic input is reserved. Inspect its send receipt; use Stop to cancel the reservation. Do not send a replacement blindly.")}</p> : null}
         {status.operation ? <p role="status">{t("Refresh operation")}: {status.operation.status}{status.operation.reason ? ` · ${status.operation.reason}` : ""}{status.operation.reasons?.map(reason => ` · ${reason}`).join("")}</p> : null}
         <h3>{t("Previous conversations · Read only")}</h3><div className="flex flex-wrap gap-2">{status.conversations.filter(entry => !entry.current).map(entry => <button type="button" className="session-action-back" disabled={busy} key={entry.version} onClick={() => void read(entry.version)}>v{entry.version} · {entry.turnCount} {t("turns")}</button>)}</div>

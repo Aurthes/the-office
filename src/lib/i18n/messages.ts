@@ -1,5 +1,8 @@
 // App-owned interface text only. Never pass names, messages, or question content here.
 export const ZH_CN: Record<string, string> = {
+  "Automatic refresh · new task handoffs": "自动刷新 · 新任务交接",
+  "A genuinely new task starts a fresh conversation when this employee has no unfinished earlier task or responsibility and runtime safety checks pass. The incoming task does not block itself. Saved State is carried in; empty State is allowed. Same-task follow-ups and ordinary messages keep the current conversation. No checkpoint or new-topic declaration is needed.": "员工收到真正的新任务、没有未完成的旧任务或责任，并通过运行安全检查时，会先开启新会话。新任务本身不会阻挡刷新。已保存的 State 会带入，也允许空 State。同一任务的后续和普通消息保留当前会话，无需额外声明新话题或设置检查点。",
+  "Legacy new-topic intent does not refresh ordinary messages. Automatic refresh follows new task handoffs.": "旧的新话题标记不会刷新普通消息；自动刷新仅用于新任务交接。",
   "Source identity": "来源身份",
   "Native thread ID": "原生线程 ID",
   "Subagent launch failed": "子 Agent 启动失败",

@@ -12,8 +12,8 @@ const { CodexOfficeClient, officeEnvironment } = require("./codex-office-client"
 const { CodexOfficeAccount } = require("./codex-office-account");
 const { CodexOfficeStore } = require("./codex-office-store");
 const { CodexSessionRefresh } = require("./codex-session-refresh");
+const { createTaskHandoffRefresh } = require("./codex-task-handoff-refresh");
 const { refreshFacts } = require("./codex-session-refresh-facts");
-const { refreshIntent } = require("./codex-refresh-intent");
 const { version: conversationVersion } = require("./codex-conversations");
 const { OFFICE_CHAT_TOOLS } = require("./codex-session-composer");
 const { createUserSessionSend } = require("./codex-user-session-send");
@@ -285,24 +285,16 @@ controls.options.assertRefreshAvailable = id => refresh.assertAvailable(id);
 controls.options.cancelRefresh = id => refresh.cancel(id);
 controls.options.refreshSettled = (id, requestId) => refresh.settleTrigger(id, requestId);
 workspace.options.assertAvailable = id => refresh.assertAvailable(id);
-const automaticRefresh = async (id, intent, requestId, sourceHash, queued = false) => {
-  intent = refreshIntent(intent); if (!intent) return null;
-  const row = store.get(id), cp = row.refreshCheckpoint;
-  if (!cp || cp.id !== intent.checkpointId) { if (!queued) throw Object.assign(new Error("This new-topic checkpoint is no longer current. Nothing was sent; review State and keep your draft."), { code: "SESSION_REFRESH_INVALID" }); return { status: "skipped", reason: "No matching explicit checkpoint; current conversation kept." }; }
-  const operationId = "auto-" + crypto.createHash("sha256").update(id + ":" + requestId).digest("hex").slice(0, 48);
-  const previous = row.refreshOperations?.[operationId];
-  if (previous?.triggerCancelled) return { status: "skipped", reason: "This checkpoint intent was cancelled by Stop; current conversation kept." };
-  const result = await refresh.refresh({ threadId: id, requestId: operationId, mode: "automatic", expectedVersion: cp.version, stateRevision: cp.stateRevision,
-    checkpointId: cp.id, independentNewTopic: true, triggerRequestId: requestId, triggerHash: sourceHash, ...(intent.nextScope ? { nextScope: intent.nextScope } : {}) });
-  if (result.triggerCancelled) throw Object.assign(new Error("Stop cancelled this pending new-topic request. Nothing was sent; keep your draft."), { code: "SESSION_REFRESH_CANCELLED" });
-  return result;
-};
+// Normal messages never reset context. Automatic admission is tied to a real
+// new task and its existing durable delivery/run identity.
+const taskHandoffRefresh = createTaskHandoffRefresh({ store, todos, refresh });
+delegation.beforeTaskDispatch = taskHandoffRefresh.run;
 delivery.dispatchAllowed = (id, originalId) => !refresh.held(id) && (originalId === undefined || !store.get(id).refreshNextRequest || store.get(id).refreshNextRequest.id === originalId && !store.get(id).refreshNextRequest.dispatchRequestId);
-delivery.beforeRefreshDispatch = (id, source) => automaticRefresh(id, source.refreshIntent, source.id, source.hash, true);
+delivery.beforeRefreshDispatch = (id, source, message) => taskHandoffRefresh.delivery(id, source, message, () => delivery.current(source));
 delivery.claimRefreshTrigger = (id, originalId, dispatchId) => refresh.claimTrigger(id, originalId, dispatchId);
 delivery.settleRefreshTrigger = (id, requestId) => refresh.settleTrigger(id, requestId);
 
-const userSessionSend = createUserSessionSend({ store, controls, refresh, account, automaticRefresh, userUsage });
+const userSessionSend = createUserSessionSend({ store, controls, refresh, account, automaticRefresh: async () => ({ status: "skipped", reason: "Automatic refresh follows new task handoffs, not ordinary messages" }), userUsage });
 
 const methods = {
   "session.refresh.status": p => refresh.status(p.threadId || p.actorId, p.requestId),
@@ -348,11 +340,15 @@ const methods = {
     const recipient = handlingAgentId(row), entry = activeDelegation(row);
     if (!recipient) throw new Error("Assign an agent before starting work");
     store.get(recipient);
+    if (entry?.delivery?.state === "pending") { await delegation.deliver(row.id); return { id: row.id, threadId: recipient }; }
     if (!(await account()).loggedIn) throw new Error("Sign in to Codex for Office before sending");
     await controls.attach(recipient); await controls.refreshTurn(recipient);
     if (store.isBusy(recipient) || store.starting.has(recipient) || store.pendingQuestions(recipient).length || controls.approvalCount(recipient) || controls.questions(recipient).some(q => !q.submitted)) throw new Error("This agent is busy or waiting for input. Open its conversation first");
     if (todos.raw(p.id).revision !== p.revision) throw new Error("This to-do changed. Refresh it before starting");
     const delivery = activeDelegation(row)?.delivery;
+    await taskHandoffRefresh.run({ recipient, taskId: row.id, requestId: p.requestId,
+      message: taskNotification(row, entry, undefined, todos.actor(p)),
+      valid: () => todos.raw(p.id).revision === p.revision && handlingAgentId(todos.raw(p.id)) === recipient });
     if (delivery?.recipientId === recipient) todos.delivery(row.id, delivery.requestId, "sending");
     todos.startForAgent(recipient, row.id, undefined, p.requestId, true);
     try {

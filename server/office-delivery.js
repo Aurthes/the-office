@@ -151,7 +151,11 @@ class OfficeDelivery {
     if (!urgent && !await this.canSend(recipient)) return;
     const members = [];
     let bytes = 0;
-    for (const row of urgent ? [urgent] : pending) {
+    // Reconcile ordinary inbox input first. A task must pass its own admission
+    // boundary, never ride through a merged message batch.
+    const ordinary = pending.filter(row => !(row.taskId && row.context?.role === "worker" && !row.context.returnedForChanges));
+    const candidates = urgent ? [urgent] : ordinary.length ? ordinary : [pending[0]];
+    for (const row of candidates) {
       const length = Buffer.byteLength(JSON.stringify(row));
       if (members.length >= 8 || bytes + length > 128 * 1024) break;
       members.push(structuredClone(row)); bytes += length;
@@ -159,11 +163,13 @@ class OfficeDelivery {
     if (!members.length) throw new Error("Queued message metadata exceeds the batch limit; original message remains pending");
     // Revalidate after the asynchronous idle check, before claiming any member.
     if (members.some(member => this.current(member)?.hash !== member.hash || this.current(member)?.state !== "pending")) { this.wake.add(recipient); return; }
-    if (members.length === 1 && members[0].refreshIntent && this.beforeRefreshDispatch) {
+    if (Object.keys(this.data.batches).length >= 4096) throw new Error("Office delivery receipt capacity reached; pending messages remain queued");
+    if (members.length === 1 && (members[0].taskId || members[0].refreshIntent) && this.beforeRefreshDispatch) {
       this.refreshPreparing.set(recipient, members[0].id);
-      try { await this.beforeRefreshDispatch(recipient, members[0]); }
+      let allowed;
+      try { allowed = await this.beforeRefreshDispatch(recipient, members[0], members[0].message); }
       finally { this.refreshPreparing.delete(recipient); }
-      if (members.some(member => this.current(member)?.hash !== member.hash || this.current(member)?.state !== "pending")) return;
+      if (allowed === false || members.some(member => this.current(member)?.hash !== member.hash || this.current(member)?.state !== "pending")) return;
     }
     if (this.dispatchAllowed && !this.dispatchAllowed(recipient, members.length === 1 ? members[0].id : null)) return;
     if (Object.keys(this.data.batches).length >= 4096) throw new Error("Office delivery receipt capacity reached; pending messages remain queued");
@@ -171,7 +177,7 @@ class OfficeDelivery {
     this.claimRefreshTrigger?.(recipient, members.length === 1 ? members[0].id : null, id);
     const batch = { id, recipient, members, state: "sending", createdAt: Date.now() };
     this.data.batches[id] = batch;
-    try { this.save(); } catch (error) { delete this.data.batches[id]; throw error; }
+    try { this.save(); } catch (error) { delete this.data.batches[id]; this.settleRefreshTrigger?.(recipient, id); throw error; }
     this.apply(batch);
     const questions = [...new Map(members.flatMap(row => row.context?.questions || []).map(q => [q.id, q])).values()];
     const context = { questions, deliveries: members.map(row => ({ ...(row.context || {}), deliveryId: row.id, sender: row.sender, urgency: row.urgency || "normal", ...(row.urgentReason ? { urgentReason: row.urgentReason } : {}),
@@ -187,6 +193,7 @@ class OfficeDelivery {
       this.save(); this.apply(batch); return;
     }
     if (result?.status === "busy" || result?.status === "cancelled") {
+      this.settleRefreshTrigger?.(recipient, id);
       batch.state = "pending"; this.save(); this.apply(batch);
       delete this.data.batches[id]; this.save(); return;
     }
@@ -196,6 +203,7 @@ class OfficeDelivery {
     }
     // Persist the positive native receipt before touching any task file. A task
     // write failure must not downgrade that known result or resend its message.
+    this.settleRefreshTrigger?.(recipient, id);
     batch.state = "sent"; batch.result = result; this.save(); this.apply(batch);
   }
   flush() {

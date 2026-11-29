@@ -110,21 +110,23 @@ class CodexSessionRefresh {
       conversations: conversations(row).map(({ turnIds, ...entry }) => ({ ...entry, turnCount: turnIds?.length ?? null })) };
   }
   put(row, op) {
-    const before = row.refreshOperations;
+    const before = row.refreshOperations, previousAdmission = row.lastTaskAdmission;
+    if (op.mode === "task" && op.status === "completed") row.lastTaskAdmission = { taskId: op.taskId, operationId: op.id };
     row.refreshOperations = { ...before, [op.id]: op };
     const settled = Object.values(row.refreshOperations).filter(entry => !["preparing", "uncertain"].includes(entry.status));
     for (const old of settled.slice(0, -64)) delete row.refreshOperations[old.id];
-    try { this.store.save({ durable: true }); } catch (failure) { row.refreshOperations = before; throw failure; }
+    try { this.store.save({ durable: true }); } catch (failure) { row.refreshOperations = before; if (previousAdmission === undefined) delete row.lastTaskAdmission; else row.lastTaskAdmission = previousAdmission; throw failure; }
     try { this.changed(row.id, op); } catch { /* UI notifications are not the transaction. */ }
     return op;
   }
-  async refresh(p) {
+  async refresh(p, admission) {
     const row = this.store.get(p.threadId), id = identity(p.requestId, "refresh request ID");
-    if (!["manual", "automatic"].includes(p.mode) || !Number.isSafeInteger(p.expectedVersion) || p.expectedVersion < 1 || p.expectedVersion >= Number.MAX_SAFE_INTEGER || !Number.isSafeInteger(p.stateRevision) || p.stateRevision < 0) throw error("Choose refresh mode and the reviewed conversation/State versions.");
+    if (!["manual", "automatic", "task"].includes(p.mode) || !Number.isSafeInteger(p.expectedVersion) || p.expectedVersion < 1 || p.expectedVersion >= Number.MAX_SAFE_INTEGER || !Number.isSafeInteger(p.stateRevision) || p.stateRevision < 0) throw error("Choose refresh mode and the reviewed conversation/State versions.");
+    if (p.mode === "task" && (!admission || admission.taskId !== p.taskId || admission.requestId !== p.triggerRequestId || !admission.valid())) throw error("Task admission is no longer current");
     // Receipt identity is the operation's semantics, independent of JSON key
     // order, actor defaults or transport-specific optional fields.
     const hash = digest([p.mode, p.expectedVersion, p.stateRevision, p.stateVerified === true, p.noUntrackedWork === true, p.noPendingReports === true,
-      p.mode === "automatic" ? [p.checkpointId, p.independentNewTopic === true, p.triggerRequestId, p.triggerHash ?? null, p.nextScope?.taskId ?? null, p.nextScope?.phaseId ?? null] : null]);
+      p.mode === "automatic" ? [p.checkpointId, p.independentNewTopic === true, p.triggerRequestId, p.triggerHash ?? null, p.nextScope?.taskId ?? null, p.nextScope?.phaseId ?? null] : p.mode === "task" ? [p.taskId, p.triggerRequestId, p.triggerHash ?? null] : null]);
     const previous = row.refreshOperations?.[id];
     const running = this.inflight.get(`${row.id}:${id}`);
     if (running) { if (this.fences.get(row.id)?.hash !== hash) throw error("Refresh request ID conflicts with its original operation"); return running; }
@@ -135,19 +137,19 @@ class CodexSessionRefresh {
     if (row.refreshNextRequest) return Promise.resolve({ id, status: "blocked", reasons: ["The exact new-topic input is still reserved. Inspect its receipt or use Stop to cancel the reservation."] });
     if (this.held(row.id)) return Promise.resolve({ id, status: "blocked", reasons: ["Another refresh is preparing; inspect that operation before retrying."] });
     const fence = { id, hash, mode: p.mode, employeeId: row.id, taskIds: new Set(this.context.taskIds?.(row.id) || []), cancelled: false }; this.fences.set(row.id, fence);
-    const promise = this.run(row, p, hash, fence).finally(() => {
+    const promise = this.run(row, p, hash, fence, admission).finally(() => {
       if (this.fences.get(row.id) === fence) this.fences.delete(row.id);
       this.inflight.delete(`${row.id}:${id}`);
       try { this.changed(row.id, row.refreshOperations?.[id]); } catch { /* A later status read is authoritative. */ }
     });
     this.inflight.set(`${row.id}:${id}`, promise); return promise;
   }
-  async run(row, p, hash, fence) {
-    const op = { id: p.requestId, hash, mode: p.mode, status: "preparing", startedAt: this.now(), oldNativeThreadId: row.codexThreadId || null, oldVersion: version(row) };
+  async run(row, p, hash, fence, admission) {
+    const op = { id: p.requestId, hash, mode: p.mode, status: "preparing", startedAt: this.now(), oldNativeThreadId: row.codexThreadId || null, oldVersion: version(row), ...(p.mode === "task" ? { taskId: p.taskId, triggerRequestId: p.triggerRequestId } : {}) };
     let committed = false;
     try {
       if (!row.codexThreadId) return this.put(row, { ...op, status: "completed", noChange: true, finishedAt: this.now(), conversationVersion: version(row) });
-      const trigger = p.mode === "automatic" ? { requestId: p.triggerRequestId, sourceHash: p.triggerHash, nextScope: p.nextScope } : null;
+      const trigger = ["automatic", "task"].includes(p.mode) ? { requestId: p.triggerRequestId, sourceHash: p.triggerHash, nextScope: p.nextScope, ...(p.mode === "task" ? { taskAdmission: admission } : {}) } : null;
       const reasons = await this.blockers(row.id, trigger, true, p.mode);
       const snap = this.snapshot(row.id);
       if (snap.version !== p.expectedVersion || snap.stateRevision !== p.stateRevision) reasons.push("Reviewed State or conversation version changed");
@@ -164,6 +166,7 @@ class CodexSessionRefresh {
       op.phase = "indexing"; this.put(row, op);
       const guard = () => {
         const now = this.snapshot(row.id);
+        if (p.mode === "task" && !admission.valid()) throw error("Task admission changed; original conversation remains current.", "SESSION_REFRESH_CANCELLED");
         if (fence.cancelled || this.fences.get(row.id) !== fence || now.nativeThreadId !== snap.nativeThreadId || now.version !== snap.version
           || now.lastTurnId !== snap.lastTurnId || now.turnVersion !== snap.turnVersion || now.stateRevision !== snap.stateRevision || now.stateFingerprint !== snap.stateFingerprint || now.stopVersion !== snap.stopVersion || now.generation !== snap.generation || now.configuration !== snap.configuration) throw error("Refresh boundary changed; the original conversation remains current.", "SESSION_REFRESH_CANCELLED");
       };
@@ -202,7 +205,8 @@ class CodexSessionRefresh {
         recovery: { ...row.recovery, attempts: 0, modelIssue: null }, hasTurns: false, attemptedTurn: false, status: "idle", turnStatus: null, lastTurnId: null, completionKey: null, pendingQuestions: [],
         projectContext: null, questionContextHash: null, contextThreadId: null, questionConversationVersion: snap.version,
         refreshCheckpoint: cp ? { ...cp, ...(p.mode === "automatic" ? { consumedBy: p.triggerRequestId } : { invalidated: true }) } : null,
-        refreshNextRequest: p.mode === "automatic" ? { id: p.triggerRequestId, operationId: op.id, version: nextVersion } : null,
+        ...(p.mode === "task" ? { lastTaskAdmission: { taskId: p.taskId, operationId: op.id } } : {}),
+        refreshNextRequest: ["automatic", "task"].includes(p.mode) ? { id: p.triggerRequestId, operationId: op.id, version: nextVersion } : null,
         refreshOperations: { ...row.refreshOperations, [op.id]: done } });
       try { this.store.save({ durable: true }); committed = true; }
       catch (failure) { for (const key of Object.keys(row)) delete row[key]; Object.assign(row, before); throw failure; }

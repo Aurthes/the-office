@@ -158,6 +158,10 @@ class OfficeDelegation {
       if (row.revision !== input.revision) throw new Error("This to-do changed. Refresh it before starting");
       if (input.actorId && input.actorId !== handlingAgentId(row, phase.id) && input.actorId !== row.ownerId) throw new Error("Only this phase's responsible agent or Owner can start it");
       if (this.inflight.has(recipient)) throw new Error("This agent is receiving another task");
+      if (entry?.delivery?.state === "pending" && this.deliveryCoordinator) {
+        await this.deliver(row.id, phase.id);
+        return { ...this.todos.get({ id: row.id }), threadId: recipient };
+      }
       this.inflight.add(recipient);
       try {
         if (this.store.isBusy(recipient) || this.store.starting.has(recipient)) throw new Error("This agent is busy or waiting for input");
@@ -165,6 +169,9 @@ class OfficeDelegation {
         if (current.revision !== input.revision || currentEntry?.id !== entry?.id) throw new Error("This to-do changed. Refresh it before starting");
         if (["sending", "uncertain"].includes(currentEntry?.delivery?.state)) throw new Error("Delivery outcome uncertain. Check the conversation before retrying");
         this.todos.assertPhaseAvailable(recipient, row.id, phase.id);
+        await this.beforeTaskDispatch?.({ recipient, taskId: row.id, phaseId: phase.id, requestId: input.requestId,
+          message: taskNotification(current, currentEntry, phase.id, sender), ownedDelegation: true,
+          valid: () => !this.store.isBusy(recipient) && current.revision === this.todos.raw(row.id).revision && activeDelegation(this.todos.raw(row.id), phase.id)?.id === entry?.id });
         this.todos.change({ ...input, activityId: input.requestId, notice: true }, "start");
         const started = this.todos.raw(row.id);
         if (entry) { const next = structuredClone(started); activeDelegation(next, phase.id).delivery = { recipientId: recipient, requestId: input.requestId, state: "sending", sender }; this.todos.save(next); }
