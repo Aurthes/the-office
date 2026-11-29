@@ -68,7 +68,7 @@ const native = new CodexOfficeClient({
   configOverrides: [
     `mcp_servers.office_tasks.command=${JSON.stringify(process.execPath)}`,
     `mcp_servers.office_tasks.args=${JSON.stringify([path.join(__dirname, "office-todo-mcp.js")])}`,
-    'mcp_servers.office_tasks.env_vars=["OFFICE_TASK_GATEWAY_URL","OFFICE_TASK_GATEWAY_TOKEN","OFFICE_MANAGEMENT_MEASUREMENT_RUN"]',
+    `mcp_servers.office_tasks.env_vars=${JSON.stringify(["OFFICE_TASK_GATEWAY_URL", "OFFICE_TASK_GATEWAY_TOKEN", ...(process.env.OFFICE_MANAGEMENT_MEASUREMENT_RUN ? ["OFFICE_MANAGEMENT_MEASUREMENT_RUN"] : [])])}`,
     'mcp_servers.office_tasks.enabled=true',
     'mcp_servers.office_tasks.default_tools_approval_mode="auto"',
   ], home: process.env.CLAW3D_OFFICE_CODEX_HOME || path.join(directory, "codex"), onFrame(frame) {
