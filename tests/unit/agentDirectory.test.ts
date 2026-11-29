@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AgentDirectory } from "@/features/office/components/AgentDirectory";
 import { getAgentActivity } from "@/features/retro-office/core/agentActivity";
-import { activeDirectoryTasks, currentTasksByAgent, reportingForest, shortPhaseCode, type DirectoryAgent, type ReportingNode } from "@/features/office/operations/agentDirectory";
+import { activeTasksByAgent, currentTasksByAgent, reportingForest, shortPhaseCode, type DirectoryAgent, type ReportingNode } from "@/features/office/operations/agentDirectory";
 import { CEO_ID, type OrganizationView } from "@/lib/office/organization";
 import { setUiLanguage } from "@/lib/i18n/ui-language";
 
@@ -258,7 +258,7 @@ it("updates visible rows and counts together, removes the last menu and keeps ag
   const phases = [{ id: "p1", title: "First", status: "queued", assigneeId: "worker", handlingAgentId: "worker" }, { id: "p2", title: "Second", status: "running", assigneeId: "worker", handlingAgentId: "worker" }];
   const task = { id: "parent", code: "T87", title: "Parent", status: "running", archived: false, executionMode: "phases" as const, ownerId: "head", assigneeId: null, phases };
   const props = { organization, view: "activity" as const, search: "", onSearchChange: vi.fn(), onViewChange: vi.fn(), selectedId: null, onOpenChat: vi.fn(), onOpenTask: vi.fn() };
-  const project = () => [{ ...agents[0], tasks: currentTasksByAgent([task]).get("worker") }];
+  const project = () => [{ ...agents[0], tasks: activeTasksByAgent([task]).get("worker") }];
   const { rerender } = render(createElement(AgentDirectory, { ...props, agents: project() }));
   fireEvent.click(screen.getByRole("button", { name: "Tasks for Worker 3: 1" }));
   expect(within(screen.getByRole("group")).getAllByRole("button")).toHaveLength(1);
@@ -305,7 +305,7 @@ it("shows a legacy assigned task and its actual paused state without claiming a 
   const before = JSON.stringify(task), index = currentTasksByAgent([task]);
   expect(index.get("worker")?.[0]).toMatchObject({ roles: ["Assignee"], status: "paused" }); expect(index.get("worker")?.[0].phases).toBeUndefined();
   expect(index.has("unassigned-past")).toBe(false); expect(JSON.stringify(task)).toBe(before);
-  const onOpenTask = vi.fn(); render(createElement(AgentDirectory, { agents: [{ ...agents[0], tasks: index.get("worker") }], organization, view: "activity", search: "", onSearchChange: vi.fn(), onViewChange: vi.fn(), selectedId: null, onOpenChat: vi.fn(), onOpenTask }));
+  const onOpenTask = vi.fn(); render(createElement(AgentDirectory, { agents: [{ ...agents[0], tasks: activeTasksByAgent([task]).get("worker") }], organization, view: "activity", search: "", onSearchChange: vi.fn(), onViewChange: vi.fn(), selectedId: null, onOpenChat: vi.fn(), onOpenTask }));
   expect(screen.queryByRole("button", { name: /^Tasks for Worker/ })).toBeNull();
   expect(onOpenTask).not.toHaveBeenCalled();
   for (const status of ["queued", "done"]) expect(currentTasksByAgent([{ ...task, status }]).has("worker")).toBe(false);
@@ -314,29 +314,26 @@ it("shows a legacy assigned task and its actual paused state without claiming a 
 });
 
 
-it.each(["project", "activity", "organization"] as const)("filters Active rows/count together while retaining paused responsibility and resume in %s", view => {
-  const phases = ["running", "paused", "queued", "done", "review", "waiting", "finished"].map((status, i) => ({ id: `p${i}`, title: status, status, assigneeId: "worker", handlingAgentId: "worker", elapsedMs: 20, completedAt: status === "done" ? 1 : null }));
-  const task = { id: "mixed", code: "T269", title: "Mixed", executionMode: "phases" as const, status: "running", archived: false, ownerId: "head", assigneeId: null, phases, delegations: [{ phaseId: "p1", managerId: "head", workerId: "worker", state: "working" }, { phaseId: "p2", managerId: "head", workerId: "worker", state: "working" }] };
+it.each(["project", "activity", "organization"] as const)("keeps review and actual waiting responsibility in Active rows/count with pause and resume in %s", view => {
+  const phases = ["running", "paused", "queued", "done", "review", "unknown", "queued"].map((status, i) => ({ id: `p${i}`, title: `scope-${i}`, status, assigneeId: "worker", handlingAgentId: "worker", elapsedMs: 20, completedAt: status === "done" ? 1 : null }));
+  const task = { id: "mixed", code: "T269", title: "Mixed", executionMode: "phases" as const, status: "running", archived: false, ownerId: "head", assigneeId: null, phases, delegations: [{ phaseId: "p1", managerId: "head", workerId: "worker", state: "working" }, { phaseId: "p2", managerId: "head", workerId: "worker", state: "working" }, { phaseId: "p4", managerId: "head", workerId: "worker", state: "review" }, { phaseId: "p5", managerId: "head", workerId: "worker", state: "working" }] };
   const before = JSON.stringify(task);
   const props = { organization, view, search: "", onSearchChange: vi.fn(), onViewChange: vi.fn(), selectedId: null, onOpenChat: vi.fn(), onOpenTask: vi.fn() };
-  const project = () => [{ ...agents[0], tasks: currentTasksByAgent([task]).get("worker") }];
+  const project = () => [{ ...agents[0], tasks: activeTasksByAgent([task]).get("worker") }];
   const { rerender } = render(createElement(AgentDirectory, { ...props, agents: project() }));
-  fireEvent.click(screen.getAllByRole("button", { name: "Tasks for Worker 3: 1" })[0]);
+  fireEvent.click(screen.getAllByRole("button", { name: "Tasks for Worker 3: 3" })[0]);
   const menu = screen.getByRole("group", { name: "Tasks for Worker 3" });
-  expect(within(menu).getAllByRole("button")).toHaveLength(1);
-  fireEvent.click(within(menu).getByRole("button"));
+  expect(within(menu).getAllByRole("button")).toHaveLength(3);
+  expect(menu).toHaveTextContent("Awaiting manager review"); expect(menu).toHaveTextContent("Queued");
+  expect(menu).not.toHaveTextContent("Paused"); expect(menu).not.toHaveTextContent("scope-5"); expect(menu).not.toHaveTextContent("scope-6");
+  fireEvent.click(within(menu).getByRole("button", { name: /scope-0/ }));
   expect(props.onOpenTask).toHaveBeenCalledWith("mixed", "p0");
   expect(currentTasksByAgent([task]).get("worker")?.[0].phases?.some(p => p.status === "paused")).toBe(true);
   expect(JSON.stringify(task)).toBe(before);
   phases[0].status = "paused"; rerender(createElement(AgentDirectory, { ...props, agents: project() }));
-  expect(screen.queryByRole("button", { name: /^Tasks for Worker/ })).toBeNull();
+  fireEvent.click(screen.getAllByRole("button", { name: "Tasks for Worker 3: 2" })[0]);
+  expect(within(screen.getByRole("group", { name: "Tasks for Worker 3" })).queryByRole("button", { name: /scope-0/ })).toBeNull();
   phases[1].status = "running"; rerender(createElement(AgentDirectory, { ...props, agents: project() }));
-  fireEvent.click(screen.getAllByRole("button", { name: "Tasks for Worker 3: 1" })[0]);
-  expect(within(screen.getByRole("group", { name: "Tasks for Worker 3" })).getByRole("button")).toHaveTextContent("p1");
-});
-it("fails closed for non-active task statuses, retaining legacy running phase navigation", () => {
-  const task = { id: "t", code: "T1", title: "Legacy", status: "running", phases: [{ id: "p", code: "P-p", title: "Assigned", status: "assigned", roles: [] }] };
-  expect(activeDirectoryTasks([task])).toEqual([task]);
-  for (const status of ["paused", "queued", "done", "review", "waiting", "finished", undefined]) expect(activeDirectoryTasks([{ ...task, status, phases: undefined }])).toEqual([]);
-  expect(activeDirectoryTasks([{ ...task, status: "paused" }])).toEqual([]);
+  expect(screen.getAllByRole("button", { name: "Tasks for Worker 3: 3" })[0]).toHaveAttribute("aria-expanded", "true");
+  expect(within(screen.getByRole("group", { name: "Tasks for Worker 3" })).getByRole("button", { name: /scope-1/ })).toHaveTextContent("Running");
 });

@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import type { GatewayClient } from "@/lib/gateway/GatewayClient";
-import { currentTasksByAgent, type DirectoryTaskSummary } from "../operations/agentDirectory";
+import { activeTasksByAgent, type DirectoryTaskSummary } from "../operations/agentDirectory";
 
 export function useCurrentAgentTasks(client: Pick<GatewayClient, "call" | "onEvent">, enabled: boolean, gateway: string) {
   // No accepted list is distinct from an accepted empty list. Refreshes retain
@@ -46,7 +46,7 @@ export function useCurrentAgentTasks(client: Pick<GatewayClient, "call" | "onEve
     return () => { stopped = true; off(); clearTimeout(timer); window.removeEventListener("focus", refresh); };
   }, [client, enabled, gateway]);
   const summaries = snapshot.gateway === gateway ? snapshot.tasks || [] : [];
-  return { tasks: currentTasksByAgent(summaries), summaries, observedAt: snapshot.gateway === gateway ? snapshot.observedAt : null, fieldworkSummaries: enabled && snapshot.gateway === gateway ? snapshot.tasks : null, fieldworkFresh: enabled && snapshot.gateway === gateway && snapshot.fresh, loading: enabled && (snapshot.gateway !== gateway || !snapshot.loaded), error: enabled && snapshot.gateway === gateway ? snapshot.error : "" };
+  return { tasks: activeTasksByAgent(summaries), summaries, observedAt: snapshot.gateway === gateway ? snapshot.observedAt : null, fieldworkSummaries: enabled && snapshot.gateway === gateway ? snapshot.tasks : null, fieldworkFresh: enabled && snapshot.gateway === gateway && snapshot.fresh, loading: enabled && (snapshot.gateway !== gateway || !snapshot.loaded), error: enabled && snapshot.gateway === gateway ? snapshot.error : "" };
 }
 
 

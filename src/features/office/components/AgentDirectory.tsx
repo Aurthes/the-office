@@ -10,7 +10,7 @@ import { useUiText } from "@/lib/i18n/ui-language";
 import { AgentActivityIndicator } from "./AgentActivityIndicator";
 import { ScheduledTaskIndicator } from "./ScheduledTaskIndicator";
 import { organizeChatRoster } from "../operations/chatRoster";
-import { activeDirectoryTasks, reportingForest, type AgentDirectoryView, type CurrentAgentTask, type DirectoryAgent, type ReportingNode } from "../operations/agentDirectory";
+import { reportingForest, type AgentDirectoryView, type CurrentAgentTask, type DirectoryAgent, type ReportingNode } from "../operations/agentDirectory";
 import { MessageSearchResults, type MessageSearchTarget } from "./MessageSearchResults";
 import type { SessionClient } from "./SessionControls";
 import "./agent-directory.css";
@@ -20,6 +20,10 @@ function TaskRoles({ roles = ["Assignee"], parentOwner = false, parentAssignment
   const labels = [...(parentOwner ? [t("Parent task owner")] : []), ...roles.map(role => t(role === "Assignee" && parentAssignment ? "Assigned" : role))];
   return labels.length ? <span className="directory-task-role">{labels.join(" + ")}</span> : null;
 }
+
+// Render the supplied scope's recorded state; never turn an unrecognized state into Running.
+const taskStatusLabels: Record<string, string> = { running: "Running", review: "Awaiting manager review", queued: "Queued", paused: "Paused", done: "Completed", assigned: "Assigned", waiting: "Awaiting result", finished: "Participation ended" };
+const taskStatusLabel = (status?: string) => taskStatusLabels[status || ""] || "Not recorded";
 
 function AssignedTaskMenu({ name, tasks, onOpenTask }: { name: string; tasks: CurrentAgentTask[]; onOpenTask: (id: string, phaseId?: string) => void }) {
   const t = useUiText(), id = useId(), trigger = useRef<HTMLButtonElement>(null);
@@ -35,10 +39,10 @@ function AssignedTaskMenu({ name, tasks, onOpenTask }: { name: string; tasks: Cu
     {open ? <div id={id} className="directory-task-list" role="group" aria-label={t("Tasks for {name}", { name })} onKeyDown={escape}>
       {tasks.flatMap(task => task.phases?.length ? task.phases.map(phase => <button type="button" key={`${task.id}:${phase.id}`} className="directory-task-link" title={`${task.title}\n${phase.title}\n${phase.id}`} aria-label={t("Open task: {name}", { name: `${task.code} ${phase.code} · ${phase.title}` })}
         onClick={() => { setOpen(false); onOpenTask(task.id, phase.id); }}>
-        <span className="directory-task-meta"><span className="directory-task-code">{task.code} · {phase.code}</span><TaskRoles roles={phase.roles} parentOwner={task.roles?.includes("Owner")} /><small>{t(phase.status === "done" ? "Completed" : phase.status === "finished" ? "Participation ended" : phase.status === "waiting" ? "Awaiting result" : phase.status === "running" ? "Running" : phase.status === "review" ? "Awaiting manager review" : phase.status === "paused" ? "Paused" : phase.status === "assigned" ? "Assigned" : "Queued")}</small></span>
+        <span className="directory-task-meta"><span className="directory-task-code">{task.code} · {phase.code}</span><TaskRoles roles={phase.roles} parentOwner={task.roles?.includes("Owner")} /><small>{t(taskStatusLabel(phase.status))}</small></span>
         <span className="directory-task-title">{phase.title}</span>
       </button>) : [<button type="button" key={task.id} className="directory-task-link" aria-label={t("Open task: {name}", { name: task.title })}
-        onClick={() => { setOpen(false); onOpenTask(task.id); }}><span className="directory-task-meta"><span className="directory-task-code">{task.code}</span><TaskRoles roles={task.roles} parentAssignment /><small>{task.status ? t(task.status === "paused" ? "Paused" : "Running") : null}</small></span><span className="directory-task-title">{task.title}</span></button>])}
+        onClick={() => { setOpen(false); onOpenTask(task.id); }}><span className="directory-task-meta"><span className="directory-task-code">{task.code}</span><TaskRoles roles={task.roles} parentAssignment /><small>{task.status ? t(taskStatusLabel(task.status)) : null}</small></span><span className="directory-task-title">{task.title}</span></button>])}
     </div> : null}
   </>;
 }
@@ -86,7 +90,7 @@ export function AgentDirectory({ agents, organization, view, onViewChange, searc
     return () => cancelAnimationFrame(frame);
   }, [collapsed, focusRequest, view]);
   const card = (agent: DirectoryAgent, subtitle: string, departmentLink = false) => {
-    const tasks = activeDirectoryTasks(agent.tasks || []);
+    const tasks = agent.tasks || [];
     const title = organization.people.find(person => person.id === agent.id)?.title || "Worker";
     return <div className="directory-agent" data-selected={agent.id === selectedId} data-person-id={agent.id} style={{ borderLeftColor: agent.color }}>
     <button type="button" className="directory-agent-open" aria-label={t("Open session: {0}", { "0": agent.name })} onClick={() => { setInspected(agent.id); onOpenChat(agent.id); }}>
