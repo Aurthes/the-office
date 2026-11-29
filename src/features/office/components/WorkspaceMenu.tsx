@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { ChevronDown, PanelRight } from "lucide-react";
 import { useUiText } from "@/lib/i18n/ui-language";
 import { workspaceViews, type WorkspaceTab } from "./SessionWorkspace";
@@ -11,15 +11,26 @@ export function WorkspaceMenu({ disabled, terminalAvailable, hasTaskProgress, on
   const t = useUiText();
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const views = workspaceViews(terminalAvailable, hasTaskProgress);
   const close = () => { setOpen(false); trigger.current?.focus({ preventScroll: true }); };
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open) return;
+    const position = () => {
+      const panel = menu.current;
+      if (!panel) return;
+      panel.style.translate = "0px";
+      const bounds = panel.getBoundingClientRect();
+      const offset = Math.max(8 - bounds.left, Math.min(0, window.innerWidth - 8 - bounds.right));
+      panel.style.translate = `${offset}px`;
+    };
+    position();
+    window.addEventListener("resize", position);
     root.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus();
     const outside = (event: PointerEvent) => { if (!root.current?.contains(event.target as Node)) setOpen(false); };
     document.addEventListener("pointerdown", outside);
-    return () => document.removeEventListener("pointerdown", outside);
+    return () => { document.removeEventListener("pointerdown", outside); window.removeEventListener("resize", position); };
   }, [open]);
   if (disabled && open) setOpen(false);
   return <div className="session-actions relative" ref={root} onBlur={event => {
@@ -38,7 +49,7 @@ export function WorkspaceMenu({ disabled, terminalAvailable, hasTaskProgress, on
       disabled={disabled} className="session-action-back session-workspace-toggle" onClick={() => setOpen(value => !value)}>
       <PanelRight size={15} aria-hidden="true" /><span>{t("Workspace")}</span><ChevronDown size={12} aria-hidden="true" />
     </button>
-    {open ? <div role="menu" aria-label={t("Workspace views")} className="session-actions-popover session-actions-list">
+    {open ? <div ref={menu} role="menu" aria-label={t("Workspace views")} className="session-actions-popover session-actions-list">
       {views.map(([key, Icon, label]) => <button key={key} type="button" role="menuitem" className="session-action" onClick={() => { close(); onSelect(key); }}>
         <Icon size={15} aria-hidden="true" /><span className="session-action-label">{t(label)}</span>
       </button>)}
