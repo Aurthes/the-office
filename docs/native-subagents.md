@@ -33,3 +33,5 @@ Missing/deleted child history reports an error and permits retry.
 The integration uses the experimental public schema verified with Codex 0.166.0.
 It reads only Office-owned native conversations and does not access native App
 state. Both gateway and frontend must support the feature for details to work.
+
+Native `subAgentActivity` records are also supported: their containing parent thread supplies source identity and `agentThreadId` identifies the child. A `started` activity establishes the display row; other kinds update existing rows. Activity kind alone does not prove successful completion, so status stays unknown until native turn events or a lazy detail read establish it. Task text is not available in this format; the native agent path is displayed. Detail authorization additionally requires explicit native child-parent metadata for this record format.

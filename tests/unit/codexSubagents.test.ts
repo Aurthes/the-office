@@ -4,7 +4,7 @@ import { expect, it, vi } from "vitest";
 const require = createRequire(import.meta.url);
 const { CodexSubagents } = require("../../server/codex-subagents");
 const { sessionItem } = require("../../server/codex-session-items");
-const { boundHistoryMessages } = require("../../server/codex-session-history");
+const { boundHistoryMessages, loadSessionHistoryPage } = require("../../server/codex-session-history");
 const spawn = () => ({ id: "spawn", type: "collabAgentToolCall", tool: "spawnAgent", status: "completed", senderThreadId: "parent", receiverThreadIds: ["child"], prompt: "Review permissions", agentsStates: { child: { status: "running", message: "PRIVATE_RESULT_NOT_FOR_CARD" } } });
 function fixture() {
   const row = { id: "employee", codexThreadId: "parent", conversationVersion: 1, previousConversations: [] as { version: number; nativeThreadId: string; turnIds: string[] }[] };
@@ -81,4 +81,32 @@ it("bounds collaboration metadata as well as ordinary text for a full native his
   const page = boundHistoryMessages(items);
   expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThan(200 * 1024);
   expect(page.some((item: { collaboration: { truncated: boolean } }) => item.collaboration.truncated)).toBe(true);
+});
+
+it("projects native subAgentActivity only with a trusted container parent, without inventing completion", () => {
+  const raw = { id: "activity", type: "subAgentActivity", kind: "started", agentThreadId: "child", agentPath: "/root/reviewer" };
+  expect(sessionItem(raw, "t", "parent").collaboration).toMatchObject({ parentThreadId: "parent", tool: "spawnAgent", prompt: "/root/reviewer", agents: [{ threadId: "child", status: "unknown" }] });
+  expect(sessionItem(raw, "t")?.collaboration).toBeUndefined();
+  expect(sessionItem({ ...raw, kind: "completed" }, "t", "parent").collaboration.agents[0].status).toBe("unknown");
+});
+it("requires explicit native parent metadata for activity-derived child reads", async () => {
+  const f = fixture();
+  f.native.call.mockImplementation(async (method, p) => {
+    if (method === "thread/items/read") return { data: [{ turnId: "parent-turn", item: { id: "spawn", type: "subAgentActivity", kind: "started", agentThreadId: "child", agentPath: "/root/reviewer" } }] };
+    if (method === "thread/read") return { thread: { id: "child", source: { subAgent: { thread_spawn: { parent_thread_id: "parent" } } } } };
+    if (method === "thread/timeline/list") return { data: [], nextCursor: null };
+    if (method === "thread/turns/list") return { data: [{ status: "completed" }] };
+    throw Error(String(p));
+  });
+  expect(await f.service.history(f.p)).toMatchObject({ readOnly: true, status: "completed" });
+  const implementation = f.native.call.getMockImplementation()!;
+  f.native.call.mockImplementation((method,p) => method === "thread/read" ? Promise.resolve({ thread: { id: "child" } }) : implementation(method,p));
+  await expect(f.service.history(f.p)).rejects.toThrow("not a child");
+});
+
+it("keeps the selected native parent on paginated activity history", async () => {
+  const call = vi.fn(async () => ({ data: [{ type: "item", turnId: "t", item: { id: "a", type: "subAgentActivity", kind: "started", agentThreadId: "child", agentPath: "/root/reviewer" } }], nextCursor: null }));
+  const page = await loadSessionHistoryPage(call, { id: "employee" }, undefined, undefined, 2, "retained-parent");
+  expect(page.messages[0].collaboration.parentThreadId).toBe("retained-parent");
+  expect(call).toHaveBeenCalledWith("thread/timeline/list", { threadId: "employee", limit: 100, conversationVersion: 2 });
 });
