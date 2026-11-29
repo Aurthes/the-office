@@ -67,7 +67,8 @@ it("bounds queue/disk, records gaps, and does not fail business on a persistence
 });
 it("reports turn walls, first output and overlapping public tool spans in one clock domain",async()=>{
  const events:any[]=[],meter=new ManagementMeasurements({directory:root(),run:"clock"});let mono=0;
- meter.mono=()=>mono;meter.record=(v:unknown)=>events.push(v);
+ // This clock test isolates persistence, covered by the filesystem cases.
+ meter.flush=async()=>{};meter.mono=()=>mono;meter.record=(v:unknown)=>events.push(v);
  const send=(method:string,item?:unknown)=>meter.native({method,params:{threadId:"native",turnId:"turn",turn:{id:"turn",status:"completed"},delta:"visible",item}},"generation",{officeAgentId:"agent"});
  send("turn/started");mono=10;send("item/started",{id:"one",type:"mcpToolCall"});mono=15;send("item/started",{id:"two",type:"commandExecution"});mono=20;send("item/agentMessage/delta");mono=30;send("item/completed",{id:"one",type:"mcpToolCall"});mono=40;send("item/completed",{id:"two",type:"commandExecution"});mono=50;send("turn/completed");
  expect(events.find(e=>e.kind==="firstOutput").firstOutputMs).toBe(20);expect(events.find(e=>e.kind==="turn"&&e.operation==="completed").durationMs).toBe(50);
