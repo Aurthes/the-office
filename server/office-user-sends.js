@@ -30,11 +30,14 @@ class OfficeUserSends {
   needsReview(row) { return row.generation !== this.generation() || row.state === 'unknown' || Boolean(row.ended || row.historyChanged); }
   reviewPending(threadId, exceptId) { return this.pending(threadId).filter(r => r.id !== exceptId && this.needsReview(r)); }
   summary(threadId) { return { reviewCount: this.reviewPending(threadId).length, version: this.data.revision, count: this.pending(threadId).length, retained: this.data.rows.filter(r => r.threadId === threadId && r.state !== 'confirmed').length, unavailable: Boolean(this.unavailable) }; }
-  check(threadId, id, payload) { const r = this.get(threadId, id); if (r && r.hash !== digest(payload)) throw fail('Send request ID has different content', 'USER_SEND_CONFLICT'); return r; }
-  admit(threadId, id, payload, { epoch, nativeThreadId, acknowledgeUnconfirmed, recoveryOf } = {}) {
+  check(threadId, id, payload) {
     if (this.unavailable) throw fail('Message was not saved: user message storage needs recovery. Keep your draft.');
     if (typeof id !== 'string' || !id || id.length > 100) throw fail('Missing user send request ID');
     if (Buffer.byteLength(JSON.stringify(payload)) > 128 * 1024) throw fail('Message was not saved: recovery payload exceeds 128 KiB. Keep your draft.');
+    const r = this.get(threadId, id); if (r && r.hash !== digest(payload)) throw fail('Send request ID has different content', 'USER_SEND_CONFLICT'); return r;
+  }
+  admit(threadId, id, payload, { epoch, nativeThreadId, acknowledgeUnconfirmed, recoveryOf } = {}) {
+    if (this.unavailable) throw fail('Message was not saved: user message storage needs recovery. Keep your draft.');
     const previous = this.check(threadId, id, payload); if (previous) { if ((previous.recoveryOf || null) !== (recoveryOf || null)) throw fail('Send request ID has a different recovery intent', 'USER_SEND_CONFLICT'); return { row: previous, created: false }; }
     if (this.reviewPending(threadId).length && !acknowledgeUnconfirmed && !recoveryOf) throw fail('Earlier input is not confirmed in history. Review saved messages or explicitly acknowledge sending new input.', 'USER_INPUT_UNCONFIRMED');
     const origin = recoveryOf && this.get(threadId, recoveryOf);

@@ -400,12 +400,12 @@ class CodexSessionControls {
   }
   async send(id, text, requestId, attachments = [], options = {}) {
     const refreshBlock = this.options.refreshBlocked?.(id, requestId);
-    if (refreshBlock) {
-      if (options.userSend) throw Object.assign(new Error(typeof refreshBlock === "string" ? refreshBlock : "Session refresh is preparing. Nothing was sent; keep your draft."), { code: "SESSION_REFRESHING" });
+    if (refreshBlock && !options.userSend) {
       return { status: options.automaticRetry ? "cancelled" : "busy" };
     }
     const journal = this.options.userJournal;
     if (!options.userSend || !journal) {
+      if (refreshBlock && options.userSend) throw Object.assign(new Error(typeof refreshBlock === "string" ? refreshBlock : "Session refresh is preparing. Nothing was sent; keep your draft."), { code: "SESSION_REFRESHING" });
       if (journal?.blocked(id)) { if (options.resumeInterrupted) throw Object.assign(new Error('Earlier user input is not confirmed. Review saved messages before continuing.'), { code: 'USER_INPUT_UNCONFIRMED' }); return { status: options.automaticRetry ? 'cancelled' : 'busy' }; }
       return this.sendCore(id, text, requestId, attachments, options).then(result => { if (result?.turnId) this.options.refreshSettled?.(id, requestId); return result; });
     }
@@ -414,7 +414,22 @@ class CodexSessionControls {
     const inFlight = this.userSending.get(requestId);
     if (inFlight) { if (inFlight.threadId !== id || (inFlight.recoveryOf || null) !== (options.userSend.recoveryOf || null) || inFlight.hash !== crypto.createHash('sha256').update(JSON.stringify(payload)).digest('hex')) throw new Error('Send request ID has different content'); return inFlight.promise; }
     if (previous) { this.options.refreshSettled?.(id, requestId); if ((previous.recoveryOf || null) !== (options.userSend.recoveryOf || null)) throw Object.assign(new Error('Send request ID has a different recovery intent'), { code: 'USER_SEND_CONFLICT' }); return journal.receipt(previous); }
-    const promise = this.sendCore(id, text, requestId, attachments, { ...options, journalPayload: payload }).then(result => {
+    if (this.sends.has(requestId)) throw Object.assign(new Error('Send request ID already belongs to another dispatch'), { code: 'USER_SEND_CONFLICT' });
+    if (refreshBlock) throw Object.assign(new Error(typeof refreshBlock === "string" ? refreshBlock : "Session refresh is preparing. Nothing was sent; keep your draft."), { code: "SESSION_REFRESHING" });
+    // Claim this exact request before lifecycle preparation can yield. No journal
+    // entry is written yet: it would block its own automatic refresh.
+    const dispatch = options.beforeUserSend ? Promise.resolve().then(async () => {
+      this.requireReady();
+      const boundary = { generation: this.generation(), stop: this.state(id).inputStopVersion || 0 };
+      const preparedInput = await this.prepareInput(id, text, attachments, options.references || []);
+      const refresh = await options.beforeUserSend();
+      if (this.generation() !== boundary.generation || (this.state(id).inputStopVersion || 0) !== boundary.stop) throw Object.assign(new Error("Stop or native restart cancelled this pending input. Nothing was sent; keep your draft."), { code: "SESSION_REFRESH_CANCELLED" });
+      const blocked = this.options.refreshBlocked?.(id, requestId);
+      if (blocked) throw Object.assign(new Error(typeof blocked === "string" ? blocked : "Session refresh is preparing. Nothing was sent; keep your draft."), { code: "SESSION_REFRESHING" });
+      const result = await this.sendCore(id, text, requestId, attachments, { ...options, preparedInput, journalPayload: payload });
+      return { ...result, ...(refresh ? { refresh } : {}) };
+    }) : this.sendCore(id, text, requestId, attachments, { ...options, journalPayload: payload });
+    const promise = dispatch.then(result => {
       if (!['started','steered'].includes(result.status)) return result;
       journal.accepted(id, requestId, result, this.options.nativeThread?.(id)); this.options.refreshSettled?.(id, requestId); const state = this.state(id);
       if (state.turnStateKnown && state.lastTurnId === result.turnId && !state.activeTurnId && ['completed','failed','interrupted'].includes(state.turnStatus)) journal.terminal(id,result.turnId);
@@ -442,14 +457,17 @@ class CodexSessionControls {
     }
     finally { state.pendingSends--; }
   }
-  async sendInput(id, text, requestId, attachments = [], { resumeInterrupted = false, onlyIfIdle = false, automaticRetry = null, references = [], replyContext = null, usage = null, editTransaction = null, userSend = null, journalPayload = null } = {}) {
+  async prepareInput(id, text, attachments, references) {
+    const prepared = this.options.composer ? await this.options.composer.prepare(id, text, references) : { text, items: [] };
+    return [...await messageInput(prepared.text, attachments, id), ...prepared.items];
+  }
+  async sendInput(id, text, requestId, attachments = [], { resumeInterrupted = false, onlyIfIdle = false, automaticRetry = null, references = [], replyContext = null, usage = null, editTransaction = null, userSend = null, journalPayload = null, preparedInput = null } = {}) {
     this.requireReady();
     const userBoundary = userSend ? { epoch: this.state(id).historyEpoch, generation: this.generation(), stop: this.state(id).inputStopVersion || 0 } : null;
     if (editTransaction && this.state(id).editCommit !== editTransaction) throw new Error("This edit transaction is no longer current");
     const usageEntry = usage ? { ...usage, entryAt: Date.now(), entryId: requestId } : null;
     if (!automaticRetry && !onlyIfIdle) this.cancelRetry(id);
-    const prepared = this.options.composer ? await this.options.composer.prepare(id, text, references) : { text, items: [] };
-    const input = [...await messageInput(prepared.text, attachments, id), ...prepared.items];
+    const input = preparedInput || await this.prepareInput(id, text, attachments, references);
     if (typeof requestId !== "string" || requestId.length > 100 || !requestId) throw new Error("缺少发送请求 ID");
     const prior = this.sends.get(requestId);
     if (prior) {
@@ -555,7 +573,7 @@ class CodexSessionControls {
     for (const [key, request] of this.requests) if (request.params?.threadId === id) this.requests.delete(key);
     const state = this.state(id);
     Object.assign(state, { historyEpoch, version: before.version + 1, turnVersion: before.turnVersion + 1,
-      turnStateKnown: true, settings: before.settings, cwd: before.cwd, predictionContext: before.predictionContext });
+      inputStopVersion: before.inputStopVersion || 0, turnStateKnown: true, settings: before.settings, cwd: before.cwd, predictionContext: before.predictionContext });
     this.options.changed?.(id);
   }
   resetHistory(id, targetTurnId) {

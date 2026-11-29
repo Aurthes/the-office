@@ -27,6 +27,30 @@ function fixture() {
   return { row, saved, state, store, controls, native, facts, committed, context, options, refresh, input };
 }
 describe("identity-preserving session refresh", () => {
+  it.each(["success", "commit failure", "candidate failure"])("an older employee gets real composer routing only after atomic refresh commit (%s)", async outcome => {
+    const f = fixture(), { CodexSessionComposer, OFFICE_CHAT_TOOLS } = require("../../server/codex-session-composer.js");
+    const target = { ...f.row, id: "target", codexThreadId: "target-old" }; f.store.data.sessions.push(target);
+    const get = f.store.get, call = f.native.call.getMockImplementation()!;
+    Object.assign(f.store, { get: (id: string) => id === target.id ? target : get(id), call: (method: string, params: Record<string, unknown>) => f.native.call(method, { ...params, threadId: params.threadId === target.id ? target.codexThreadId : params.threadId }) });
+    Object.assign(f.context, { tools: OFFICE_CHAT_TOOLS });
+    f.native.call.mockImplementation(async (m, p) => {
+      if (m === "thread/timeline/list" && p.threadId === "target-old") return { data: [{ type: "item", turnId: "target-turn", item: { id: "target-message", type: "userMessage", content: [{ type: "text", text: "Original retained source" }] } }], nextCursor: null };
+      if (outcome === "candidate failure" && m === "thread/inject_items") throw Error("injection failed");
+      return call(m, p);
+    });
+    if (outcome === "commit failure") f.store.save.mockImplementation(() => { if (f.row.codexThreadId === "new") throw Error("atomic save failed"); });
+    expect(f.row).not.toHaveProperty("composerToolsVersion");
+    const result = await f.refresh.refresh(f.input), composer = new CodexSessionComposer(f.store, {});
+    const request = { threadId: "new", namespace: "office", tool: "read_thread", arguments: { threadId: target.id } };
+    if (outcome === "success") {
+      expect(result.status).toBe("completed"); expect(f.row).toHaveProperty("composerToolsVersion", 1);
+      expect(await composer.tool(request)).toMatchObject({ threadId: target.id, messages: [expect.objectContaining({ content: "Original retained source" })] });
+      expect(f.native.call).toHaveBeenCalledWith("thread/start", expect.objectContaining({ dynamicTools: OFFICE_CHAT_TOOLS }));
+    } else {
+      expect(result.status).toBe("failed"); expect(f.row.codexThreadId).toBe("old"); expect(f.row).not.toHaveProperty("composerToolsVersion");
+      await expect(composer.tool(request)).rejects.toThrow("registered Office conversation");
+    }
+  });
   it("separates manual runtime blockers from automatic work eligibility and needs no concluded-work declarations", async () => {
     const f = fixture(); f.facts.mockImplementation((_id, _trigger, mode) => mode === "automatic" ? ["Unfinished assigned phase in T251", "A worker report or independent acceptance is outstanding in T251"] : []);
     const status = await f.refresh.status(f.row.id);
