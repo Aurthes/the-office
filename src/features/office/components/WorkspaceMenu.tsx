@@ -1,6 +1,6 @@
 "use client";
 import { useLayoutEffect, useRef, useState } from "react";
-import { ChevronDown, PanelRight } from "lucide-react";
+import { PanelRight } from "lucide-react";
 import { useUiText } from "@/lib/i18n/ui-language";
 import { workspaceViews, type WorkspaceTab } from "./SessionWorkspace";
 
@@ -47,7 +47,7 @@ export function WorkspaceMenu({ disabled, terminalAvailable, hasTaskProgress, on
   }}>
     <button ref={trigger} type="button" aria-label={t("Workspace")} title={t("Workspace")} aria-haspopup="menu" aria-expanded={open}
       disabled={disabled} className="session-action-back session-workspace-toggle" onClick={() => setOpen(value => !value)}>
-      <PanelRight size={15} aria-hidden="true" /><span>{t("Workspace")}</span><ChevronDown size={12} aria-hidden="true" />
+      <PanelRight size={15} className="shrink-0" aria-hidden="true" /><span>{t("Workspace")}</span>
     </button>
     {open ? <div ref={menu} role="menu" aria-label={t("Workspace views")} className="session-actions-popover session-actions-list">
       {views.map(([key, Icon, label]) => <button key={key} type="button" role="menuitem" className="session-action" onClick={() => { close(); onSelect(key); }}>
