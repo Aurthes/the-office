@@ -69,11 +69,11 @@ it.each([false, true])("actual durable handoff refreshes exactly once before dis
 });
 it.each(["queued", "paused", "owner", "acceptance"])("old %s responsibility keeps context while delivering new task", async kind => {
   const f = await fixture(), old = f.create(kind === "owner" || kind === "acceptance" ? f.manager : f.worker);
-  if (kind === "paused") f.todos.change(f.input(old, { actorId: f.worker }), "pause");
-  if (kind === "owner") f.todos.change(f.input(old, { ownerId: f.worker }), "edit");
-  if (kind === "acceptance") f.todos.change(f.input(old, { phasePatch: { id: old.phases[0].id, acceptanceManagerId: f.worker } }), "edit");
+  if (kind === "paused") { f.todos.change(f.input(old, { actorId: f.worker }), "start"); f.todos.change(f.input(old, { actorId: f.worker }), "pause"); }
+  if (kind === "owner") { f.todos.change(f.input(old, { ownerId: f.worker }), "edit"); f.todos.change(f.input(old), "start"); f.todos.change(f.input(old), "pause"); }
+  if (kind === "acceptance") { f.todos.change(f.input(old, { phasePatch: { id: old.phases[0].id, acceptanceManagerId: f.worker } }), "edit"); f.todos.change(f.input(old), "start"); f.todos.change(f.input(old, { report: "Isolated fixture report", requestId: crypto.randomUUID() }), "submit"); }
   const task = f.create(); await f.delegate(task); await f.delivery.flush();
-  expect(f.count()).toBe(0); expect(f.row.codexThreadId).toBe("old"); expect(f.send).toHaveBeenCalledOnce();
+  expect(f.count()).toBe(kind === "queued" ? 1 : 0); expect(f.row.codexThreadId).toBe(kind === "queued" ? "new-1" : "old"); expect(f.send).toHaveBeenCalled();
 });
 it("direct Run refreshes before starting its phase and duplicate operation never sends twice", async () => {
   const f = await fixture(), task = f.create(f.worker), p = f.input(task);

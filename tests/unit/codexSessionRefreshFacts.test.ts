@@ -35,15 +35,15 @@ it.each(["journal", "unavailable", "inbox", "urgent", "delivery", "batch", "voic
 it("checks all unfinished assignments and manager follow-ups rather than a truncated context page", () => {
   const f = fixture();
   for (let n = 0; n < 30; n++) f.deps.todos.rows.set(String(n), { id: String(n), status: "done", phases: [] });
-  f.deps.todos.rows.set("last", { id: "last", ownerId: "worker", executionMode: "phases", phases: [{ status: "review", assigneeId: "subordinate" }], delegations: [{ managerId: "worker", workerId: "subordinate", state: "review" }] });
-  expect(f.reasons()).toEqual(expect.arrayContaining([expect.stringContaining("Follow-up"), expect.stringContaining("acceptance")]));
+  f.deps.todos.rows.set("last", { id: "last", ownerId: "worker", executionMode: "phases", phases: [{ id: "phase", status: "review", assigneeId: "subordinate" }], delegations: [{ phaseId: "phase", managerId: "worker", workerId: "subordinate", state: "review" }] });
+  expect(f.reasons()).toEqual(["Current task responsibility in last"]);
 });
-it("exempts only one exact unchanged trigger and its queued zero-time phase", () => {
+it("exact trigger exempts its own inbox receipt but does not erase real handoff responsibility", () => {
   const f = fixture(), source = { id: "source", hash: "hash", taskId: "new-task", phaseId: "new-phase", recipient: "worker", state: "pending" };
   f.deps.delivery.sources = () => [source]; f.deps.delivery.inflight.set("worker", true); f.deps.delivery.refreshPreparing.set("worker", source.id);
   f.deps.todos.rows.set("new-task", { id: "new-task", ownerId: "head", executionMode: "phases", phases: [{ id: "new-phase", status: "queued", assigneeId: "worker", elapsedMs: 0 }], delegations: [{ phaseId: "new-phase", managerId: "head", workerId: "worker", state: "working", delivery: { requestId: source.id } }] });
   const intent = { requestId: source.id, sourceHash: source.hash, nextScope: { taskId: source.taskId, phaseId: source.phaseId } };
-  expect(f.reasons(intent)).toEqual([]);
+  expect(f.reasons(intent)).toEqual(["Current task responsibility in new-task"]);
   expect(f.reasons({ ...intent, sourceHash: "changed" }).length).toBeGreaterThan(0);
   f.deps.delivery.data.messages.another = { id: "other", recipient: "worker", state: "pending" };
   expect(f.reasons(intent)).toContain("An inbox message or task report is pending or unconfirmed");
@@ -55,10 +55,10 @@ it("does not call a later phase of the same goal an independent topic", () => {
   expect(f.reasons({ requestId: source.id, sourceHash: source.hash, nextScope: { taskId: "task", phaseId: "new" } })).toContain("The next phase of the same task is not a separate independent topic");
 });
 
-it.each(["queued", "running", "review"])("blocks an independent acceptance manager before any handoff exists (%s)", status => {
+it.each(["queued", "running", "review"])("does not treat a future acceptance reservation as current work (%s)", status => {
   const f = fixture(), phase = { id: "phase", assigneeId: "executor", acceptanceManagerId: "worker", status, completedAt: null as number | null };
   f.deps.todos.rows.set("task", { id: "task", ownerId: "owner", executionMode: "phases", phases: [phase], delegations: [] });
-  expect(f.reasons()).toContain("Independent acceptance responsibility remains open in task");
+  expect(f.reasons()).toEqual([]);
   phase.status = "done"; phase.completedAt = 1; expect(f.reasons()).toEqual([]);
 });
 
@@ -67,7 +67,7 @@ it.each(["queued", "paused", "running", "review"])("manual preserves unfinished 
   const task = { id: "task", code: "T251", executionMode: "phases", ownerId: "worker", phases: [{ id: "phase", status, assigneeId: "worker", acceptanceManagerId: "worker" }], delegations: [{ phaseId: "phase", managerId: "worker", workerId: "subordinate", state: "review" }] };
   f.deps.todos.rows.set("task", task); const before = structuredClone(task);
   expect(f.reasons(undefined, "manual")).toEqual([]);
-  expect(f.reasons()).toEqual(expect.arrayContaining([expect.stringContaining("Unfinished assigned"), expect.stringContaining("Independent acceptance"), expect.stringContaining("Follow-up"), expect.stringContaining("worker report")]));
+  expect(f.reasons()).toEqual(["Current task responsibility in T251"]);
   expect(task).toEqual(before);
   f.deps.delivery.data.messages.report = { recipient: "worker", state: "pending" };
   expect(f.reasons(undefined, "manual")).toContain("An inbox message or task report is pending or unconfirmed");

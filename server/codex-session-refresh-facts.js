@@ -1,5 +1,6 @@
 "use strict";
-const { isPhaseTask, taskOwnerId } = require("./office-todos");
+const { taskOwnerId } = require("./office-todos");
+const { currentTasksByAgent } = require("../src/lib/office/current-task-responsibility");
 // Pure factual gates. Author declarations and explicit new-topic intent are
 // separate; no prose, timer, task-name or question-name classification.
 function refreshFacts({ store, controls, userSends, delivery, delegation, schedules, voice, workspace, todos, reservation, stopping }, id, trigger, mode = "automatic") {
@@ -33,24 +34,8 @@ function refreshFacts({ store, controls, userSends, delivery, delegation, schedu
   return [...new Set(reasons)];
 }
 function taskWorkReasons(todos, id, source, trigger, incomingTaskId) {
-  const reasons = [], add = value => reasons.push(value);
-  const next = source?.taskId && trigger?.nextScope?.taskId === source.taskId && (trigger.nextScope.phaseId || null) === (source.phaseId || null) ? trigger.nextScope : null;
-  for (const task of todos.rows.values()) {
-    if (task.archived || task.status === "done" || task.id === incomingTaskId) continue;
-    const exempt = phase => next && next.taskId === task.id && (next.phaseId || null) === (phase?.id || null)
-      && (phase || task).assigneeId === id && !(phase || task).elapsedMs && !(phase || task).lastStartedAt && !(phase || task).startedAt
-      && (phase || task).status === "queued";
-    if (isPhaseTask(task)) {
-      const unfinished = task.phases.filter(p => p.status !== "done" && !p.completedAt);
-      if (unfinished.some(p => !exempt(p) && p.assigneeId === id)) add(`Unfinished assigned phase in ${task.code || task.id}`);
-      if (unfinished.some(p => p.acceptanceManagerId === id)) add(`Independent acceptance responsibility remains open in ${task.code || task.id}`);
-      if (taskOwnerId(task) === id && unfinished.some(p => !exempt(p))) add(`Follow-up responsibility remains open in ${task.code || task.id}`);
-      for (const handoff of task.delegations || []) if (["working", "review"].includes(handoff.state) && [handoff.workerId, handoff.managerId].includes(id)) {
-        const phase = task.phases.find(p => p.id === handoff.phaseId);
-        if (!(exempt(phase) && handoff.workerId === id && handoff.delivery?.requestId === source?.id && handoff.state === "working")) add(`A worker report or independent acceptance is outstanding in ${task.code || task.id}`);
-      }
-    } else if (!exempt(null) && (task.assigneeId === id || taskOwnerId(task) === id || task.acceptanceManagerId === id || (task.delegations || []).some(h => ["working", "review"].includes(h.state) && [h.workerId,h.managerId].includes(id)))) add(`Unfinished responsibility in ${task.code || task.id}`);
-  }
-  return reasons;
+  const tasks = [...todos.rows.values()].filter(task => task.id !== incomingTaskId)
+    .map(task => ({ ...task, ownerId: taskOwnerId(task) }));
+  return (currentTasksByAgent(tasks).get(id) || []).map(task => `Current task responsibility in ${task.code}`);
 }
 module.exports = { refreshFacts, taskWorkReasons };
