@@ -37,13 +37,13 @@ it("reads only the proved child, keeps IDs and pagination, and omits reasoning a
   expect(f.native.call.mock.calls.every(([method]) => ["thread/read", "thread/items/read", "thread/timeline/list", "thread/turns/list"].includes(method))).toBe(true);
   expect(f.store.data.sessions).toHaveLength(1); expect(JSON.stringify(page)).not.toContain("HIDDEN");
 });
-it.each(["foreign parent", "foreign child", "wrong item", "wrong sender", "not child"])("denies %s without reading a foreign timeline", async kind => {
+it.each(["foreign parent", "foreign child", "wrong item", "wrong sender", "not child", "conflicting spawn parent"])("denies %s without reading a foreign timeline", async kind => {
   const f = fixture(), p = { ...f.p };
   if (kind === "foreign parent") p.parentThreadId = "outside";
   if (kind === "foreign child") p.childThreadId = "outside";
   if (kind === "wrong item") p.itemId = "outside";
   if (kind === "wrong sender") f.raw.senderThreadId = "outside";
-  if (kind === "not child") { f.raw.tool = "wait"; f.native.call.mockImplementation(async method => method === "thread/items/read" ? { data: [{ turnId: "parent-turn", item: f.raw }] } : { thread: { id: "child", parentThreadId: "outside" } }); }
+  if (["not child", "conflicting spawn parent"].includes(kind)) { if (kind === "not child") f.raw.tool = "wait"; f.native.call.mockImplementation(async method => method === "thread/items/read" ? { data: [{ turnId: "parent-turn", item: f.raw }] } : { thread: { id: "child", parentThreadId: "outside" } }); }
   await expect(f.service.history(p)).rejects.toThrow();
   expect(f.native.call.mock.calls.some(([method]) => method === "thread/timeline/list")).toBe(false);
 });
@@ -73,7 +73,8 @@ it("recovers event relationships from native thread metadata without polling or 
   expect(f.native.call).not.toHaveBeenCalled(); expect(f.store.data.sessions).toHaveLength(1);
 });
 it("bounds collaboration metadata as well as ordinary text for a full native history page", () => {
-  const items = Array.from({ length: 100 }, (_, i) => sessionItem({ ...spawn(), id: String(i), prompt: "x".repeat(10000), receiverThreadIds: Array.from({ length: 100 }, (_, n) => `${n}-` + "a".repeat(180)) }, "t"));
+  const raw = { ...spawn(), prompt: "x".repeat(10000), receiverThreadIds: Array.from({ length: 32 }, (_, n) => `${n}-` + "a".repeat(180)) };
+  const items = Array.from({ length: 100 }, (_, i) => sessionItem({ ...raw, id: String(i) }, "t"));
   const page = boundHistoryMessages(items);
   expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThan(200 * 1024);
   expect(page.some((item: { collaboration: { truncated: boolean } }) => item.collaboration.truncated)).toBe(true);

@@ -58,7 +58,8 @@ class CodexSubagents {
     if (!c || c.parentThreadId !== p.parentThreadId || !c.agents.some(a => a.threadId === p.childThreadId)) throw new Error("This subagent is not linked to the selected collaboration");
     const child = await this.native.call("thread/read", { threadId: p.childThreadId, includeTurns: false });
     const metadata = nativeMetadata(child.thread);
-    if (child.thread?.id !== p.childThreadId || metadata?.parentNativeThreadId !== p.parentThreadId && c.tool !== "spawnAgent") throw new Error("This thread is not a child of the selected conversation");
+    if (child.thread?.id !== p.childThreadId || metadata?.parentNativeThreadId && metadata.parentNativeThreadId !== p.parentThreadId
+      || !metadata?.parentNativeThreadId && c.tool !== "spawnAgent") throw new Error("This thread is not a child of the selected conversation");
     let cursor;
     if (p.cursor !== undefined) {
       try {

@@ -13,7 +13,7 @@ const Context = createContext<{ open: (target: Target) => void; observations: Ma
 const key = (parent: string, child: string) => `${parent}:${child}`;
 const labels: Record<string, string> = { pendingInit: "Starting", running: "Running", completed: "Completed", errored: "Failed", interrupted: "Interrupted", shutdown: "Closed", notFound: "Unavailable", unknown: "Unknown" };
 
-export function SessionSubagents({ client, threadId, children }: { client: SessionClient; threadId: string; children: ReactNode }) {
+export function SessionSubagents({ client, threadId, children }: { client: SessionClient; threadId: string; children?: ReactNode }) {
   const t = useUiText();
   const sequence = useRef(0);
   const observationRevision = useRef(0), closeButton = useRef<HTMLButtonElement>(null);
@@ -33,21 +33,21 @@ export function SessionSubagents({ client, threadId, children }: { client: Sessi
   }, [client, threadId]);
   useEffect(() => {
     if (!target) return;
-    const request = ++sequence.current;
+    sequence.current++;
     const observedBeforeRead = observationRevision.current;
-    let cancelled = false; setBusy(true); setError(""); setPage(null);
+    let cancelled = false;
     void client.call("session.subagent.history", { threadId, ...target }).then(value => {
       const result = value as Page;
       if (result.threadId !== threadId || result.parentThreadId !== target.parentThreadId || result.childThreadId !== target.childThreadId || !result.readOnly) throw new Error("Subagent source changed");
       if (!cancelled) { setPage(result); if (observationRevision.current === observedBeforeRead) setObservations(previous => new Map(previous).set(key(result.parentThreadId, result.childThreadId), result)); }
     }).catch(cause => { if (!cancelled) setError(cause instanceof Error ? cause.message : "Could not load subagent history"); }).finally(() => { if (!cancelled) setBusy(false); });
-    return () => { cancelled = true; if (sequence.current === request) sequence.current++; };
+    return () => { cancelled = true; };
   }, [client, threadId, target, revision]);
   useEffect(() => {
     if (!target) return;
     const previous = document.activeElement;
     closeButton.current?.focus();
-    const close = (e: KeyboardEvent) => { if (e.key === "Escape") { e.stopPropagation(); setTarget(null); } };
+    const close = (e: KeyboardEvent) => { if (e.key === "Escape") { e.stopPropagation(); sequence.current++; setTarget(null); } };
     window.addEventListener("keydown", close); return () => { window.removeEventListener("keydown", close); if (previous instanceof HTMLElement && previous.isConnected) previous.focus(); };
   }, [target]);
   const more = async () => {
@@ -60,11 +60,11 @@ export function SessionSubagents({ client, threadId, children }: { client: Sessi
     } catch (cause) { if (sequence.current === request) setError(cause instanceof Error ? cause.message : "Could not load subagent history"); }
     finally { if (sequence.current === request) setBusy(false); }
   };
-  const context = useMemo(() => ({ open: (selected: Target) => { setPage(null); setError(""); setTarget(selected); }, observations }), [observations]);
+  const context = useMemo(() => ({ open: (selected: Target) => { sequence.current++; setBusy(true); setPage(null); setError(""); setTarget(selected); }, observations }), [observations]);
   return <Context.Provider value={context}><div className="relative flex min-h-0 min-w-0 flex-1">{children}{target ? <aside role="dialog" aria-modal="false" aria-label={t("Subagent details")} className="absolute inset-y-0 right-0 z-50 flex w-full min-w-0 flex-col border-l border-white/15 bg-[#111b27] text-slate-100 shadow-2xl sm:max-w-lg">
     <header className="flex items-start gap-2 border-b border-white/10 p-3"><div className="min-w-0 flex-1"><strong className="block break-words text-sm">{target.title || t("Subagent")}</strong><p className="text-xs text-slate-400">{t("Read only")} · {t("Last known status")}: {t(labels[observations.get(key(target.parentThreadId, target.childThreadId))?.status || "unknown"] || "Unknown")}</p></div>
-      <button type="button" aria-label={t("Refresh subagent details")} disabled={busy} onClick={() => setRevision(n => n + 1)} className="min-h-10 min-w-10 rounded hover:bg-white/10 disabled:opacity-40"><RefreshCw size={16} className="mx-auto" /></button>
-      <button ref={closeButton} type="button" aria-label={t("Close subagent details")} onClick={() => setTarget(null)} className="min-h-11 min-w-11 rounded hover:bg-white/10"><X size={18} className="mx-auto" /></button></header>
+      <button type="button" aria-label={t("Refresh subagent details")} disabled={busy} onClick={() => { sequence.current++; setBusy(true); setPage(null); setError(""); setRevision(n => n + 1); }} className="min-h-11 min-w-11 rounded hover:bg-white/10 disabled:opacity-40"><RefreshCw size={16} className="mx-auto" /></button>
+      <button ref={closeButton} type="button" aria-label={t("Close subagent details")} onClick={() => { sequence.current++; setTarget(null); }} className="min-h-11 min-w-11 rounded hover:bg-white/10"><X size={18} className="mx-auto" /></button></header>
     <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overflow-x-hidden p-3 [overflow-wrap:anywhere]">
       {busy ? <p role="status" className="text-xs text-slate-400">{t("Loading subagent history…")}</p> : null}
       {error ? <p role="alert" className="text-xs text-amber-200">{t("Could not load subagent history")} · {error}</p> : null}
