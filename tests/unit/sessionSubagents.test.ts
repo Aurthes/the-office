@@ -47,7 +47,7 @@ it("loads details only after selection, shows read-only results and ignores anot
   expect(call).not.toHaveBeenCalled(); expand();
   await act(async () => { fireEvent.click(screen.getByText("Review child")); });
   expect(call).toHaveBeenCalledExactlyOnceWith("session.subagent.history", expect.objectContaining({ threadId: "employee", parentThreadId: "parent", childThreadId: "child", turnId: "t", itemId: "child:spawnAgent" }));
-  expect(document.querySelector('[role="dialog"]')).toHaveTextContent("Read only"); expect(screen.getByText("Child result")).toBeInTheDocument();
+  expect(document.querySelector('[role="dialog"]')).toHaveTextContent("Read only"); expect(document.querySelector('[role="dialog"]')).toHaveTextContent("Native thread ID: child"); expect(screen.getByText("Child result")).toBeInTheDocument();
   act(() => { event?.({ event: "session.subagent.status", payload: { threadId: "another", parentThreadId: "parent", childThreadId: "child", status: "running", observedAt: 2 } }); });
   expect(screen.getByLabelText("Subagent collaboration")).toHaveTextContent("0 running · 1 completed");
   fireEvent.click(screen.getByLabelText("Close subagent details")); expect(document.querySelector('[role="dialog"]')).toBeNull();
@@ -62,4 +62,14 @@ it("keeps late detail responses with their selected child instead of replacing a
   const page = (child: string) => ({ threadId: "employee", parentThreadId: "parent", childThreadId: child, readOnly: true, status: "completed", observedAt: 1, messages: [{ id: child, role: "assistant", content: "Result " + child }], nextCursor: null });
   await act(async () => { pending[1](page("two")); pending[0](page("one")); });
   expect(document.querySelector('[role="dialog"]')).toHaveTextContent("Result two"); expect(screen.queryByText("Result one")).toBeNull();
+});
+
+it("uses icons and readable path labels, with stable disambiguation and no raw path or ID on cards", () => {
+  const a = message("native-id-one"), b = message("native-id-two"), c = message("native-id-three");
+  a.collaboration!.prompt = "/root/review_worker"; b.collaboration!.prompt = "/root/review_worker"; c.collaboration!.prompt = "";
+  const element = React.createElement(SubagentCard, { items: [a,b,c] });
+  const html = renderToStaticMarkup(element);
+  expect(html).toContain("Review worker · 1"); expect(html).toContain("Review worker · 2"); expect(html).toContain("Subagent 3");
+  expect(html).toContain("lucide-bot"); expect(html).not.toContain("/root/"); expect(html).not.toContain("native-id-");
+  expect(renderToStaticMarkup(element)).toBe(html);
 });

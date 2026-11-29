@@ -1,16 +1,25 @@
 "use client";
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { X, Users, RefreshCw } from "lucide-react";
+import { X, Users, Bot, RefreshCw } from "lucide-react";
 import type { LiveSessionItem, SessionClient } from "./SessionControls";
 import { SessionMarkdown } from "./SessionMarkdown";
 import { useUiText } from "@/lib/i18n/ui-language";
 
 export type Collaboration = { parentThreadId: string; itemId: string; tool: string; callStatus?: string; prompt: string; agents: { threadId: string; status: string }[]; truncated?: boolean };
-type Target = { parentThreadId: string; turnId: string; itemId: string; childThreadId: string; title: string };
+type Target = { parentThreadId: string; turnId: string; itemId: string; childThreadId: string; title: string; sourceLabel?: string };
 type Observation = { parentThreadId: string; childThreadId: string; status: string; observedAt: number };
 type Page = Observation & { threadId: string; readOnly: boolean; messages: LiveSessionItem[]; nextCursor: string | null };
 const Context = createContext<{ open: (target: Target) => void; observations: Map<string, Observation> } | null>(null);
 const key = (parent: string, child: string) => `${parent}:${child}`;
+const displayLabel = (value: string) => {
+  const text = value.replace(/[\u0000-\u001f\u007f]/g, " ").trim();
+  if (/^(?:\/|[A-Za-z]:[\\/])/.test(text)) {
+    const leaf = text.split(/[\\/]/).filter(Boolean).at(-1) || "";
+    // A readable path-derived label, not an invented native nickname.
+    return leaf.replace(/[_-]+/g, " ").replace(/([a-z])([A-Z])/g, "$1 $2").replace(/^./, c => c.toUpperCase()).slice(0, 80);
+  }
+  return text.replace(/(?:\/|[A-Za-z]:[\\/])[^\s]+/g, "…").replace(/\s+/g, " ").slice(0, 120);
+};
 const labels: Record<string, string> = { pendingInit: "Starting", running: "Running", completed: "Completed", errored: "Failed", interrupted: "Interrupted", shutdown: "Closed", notFound: "Unavailable", unknown: "Unknown" };
 
 export function SessionSubagents({ client, threadId, children }: { client: SessionClient; threadId: string; children?: ReactNode }) {
@@ -70,6 +79,7 @@ export function SessionSubagents({ client, threadId, children }: { client: Sessi
       <button type="button" aria-label={t("Refresh subagent details")} disabled={busy} onClick={() => { sequence.current++; setBusy(true); setPage(null); setError(""); setRevision(n => n + 1); }} className="min-h-11 min-w-11 rounded hover:bg-white/10 disabled:opacity-40"><RefreshCw size={16} className="mx-auto" /></button>
       <button ref={closeButton} type="button" aria-label={t("Close subagent details")} onClick={() => { sequence.current++; setTarget(null); }} className="min-h-11 min-w-11 rounded hover:bg-white/10"><X size={18} className="mx-auto" /></button></header>
     <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overflow-x-hidden p-3 [overflow-wrap:anywhere]">
+      <details className="rounded border border-white/10 p-2 text-xs text-slate-400"><summary className="cursor-pointer">{t("Source identity")}</summary>{target.sourceLabel ? <p className="mt-2 whitespace-pre-wrap break-all">{target.sourceLabel}</p> : null}<p className="mt-1 break-all">{t("Native thread ID")}: {target.childThreadId}</p></details>
       {busy ? <p role="status" className="text-xs text-slate-400">{t("Loading subagent history…")}</p> : null}
       {error ? <p role="alert" className="text-xs text-amber-200">{t("Could not load subagent history")} · {error}</p> : null}
       {page?.nextCursor ? <button type="button" disabled={busy} className="min-h-10 text-xs text-cyan-200" onClick={() => void more()}>{t("Load earlier messages")}</button> : null}
@@ -87,7 +97,7 @@ export function SubagentCard({ items }: { items: LiveSessionItem[] }) {
     const c = item.collaboration!;
     for (const agent of c.agents) {
       const id = key(c.parentThreadId, agent.threadId);
-      if (!agents.has(id)) agents.set(id, { target: { parentThreadId: c.parentThreadId, turnId: item.turnId!, itemId: c.itemId, childThreadId: agent.threadId, title: c.prompt.replace(/\s+/g, " ").slice(0, 120) }, status: agent.status });
+      if (!agents.has(id)) agents.set(id, { target: { parentThreadId: c.parentThreadId, turnId: item.turnId!, itemId: c.itemId, childThreadId: agent.threadId, title: displayLabel(c.prompt), sourceLabel: c.prompt }, status: agent.status });
     }
   }
   for (const item of calls) for (const agent of item.collaboration!.agents) {
@@ -97,10 +107,17 @@ export function SubagentCard({ items }: { items: LiveSessionItem[] }) {
   for (const [id, row] of agents) row.status = context?.observations.get(id)?.status || row.status;
   if (!calls.some(item => item.collaboration!.tool === "spawnAgent")) return null;
   const rows = [...agents.values()];
+  const names = rows.map(({ target }, i) => target.title || `${t("Subagent")} ${i + 1}`);
+  const occurrences = new Map<string, number>();
+  rows.forEach((row, i) => {
+    const name = names[i], ordinal = (occurrences.get(name) || 0) + 1;
+    occurrences.set(name, ordinal);
+    row.target.title = names.filter(other => other === name).length > 1 ? `${name} · ${ordinal}` : name;
+  });
   const count = (states: string[]) => rows.filter(row => states.includes(row.status)).length;
   return <details className="mt-2 min-w-0 rounded-lg border border-cyan-400/20 bg-cyan-400/[0.035] px-3 py-2" aria-label={t("Subagent collaboration")}>
     <summary className="cursor-pointer text-xs text-cyan-100"><span className="inline-flex items-center gap-2"><Users size={14} />{t("Subagents · {count}", { count: rows.length })}</span><span className="mt-1 block text-[10px] text-slate-400">{t("{running} running · {completed} completed · {failed} failed", { running: count(["running", "pendingInit"]), completed: count(["completed"]), failed: count(["errored"]) })} · {t("Last known status")}</span></summary>
-    <div className="mt-2 space-y-1">{rows.map(({ target, status }, i) => <button key={key(target.parentThreadId, target.childThreadId)} type="button" disabled={!context || !target.turnId} onClick={() => context?.open(target)} className="flex min-h-11 w-full min-w-0 items-start gap-2 rounded px-2 py-2 text-left hover:bg-white/5 disabled:opacity-50"><span className="min-w-0 flex-1 truncate text-xs" title={target.title}>{target.title || `${t("Subagent")} ${i + 1}`}</span><span className={`shrink-0 text-[10px] ${status === "errored" ? "text-rose-300" : "text-slate-400"}`}>{t(labels[status] || "Unknown")}</span></button>)}</div>
+    <div className="mt-2 space-y-1">{rows.map(({ target, status }) => <button key={key(target.parentThreadId, target.childThreadId)} type="button" disabled={!context || !target.turnId} onClick={() => context?.open(target)} className="flex min-h-11 w-full min-w-0 items-start gap-2 rounded px-2 py-2 text-left hover:bg-white/5 disabled:opacity-50"><span aria-hidden="true" className="flex size-7 shrink-0 items-center justify-center rounded-md border border-cyan-300/15 bg-cyan-300/10 text-cyan-200"><Bot size={16} /></span><span className="min-w-0 flex-1 truncate pt-1 text-xs" title={target.title}>{target.title}</span><span className={`shrink-0 text-[10px] ${status === "errored" ? "text-rose-300" : "text-slate-400"}`}>{t(labels[status] || "Unknown")}</span></button>)}</div>
     {calls.some(item => item.collaboration?.truncated) ? <p className="mt-1 text-xs text-amber-200">{t("More subagents omitted from this page")}</p> : null}
     {calls.some(item => item.collaboration?.tool === "spawnAgent" && item.collaboration.callStatus === "failed") ? <p className="mt-1 text-xs text-rose-300">{t("Subagent launch failed")}</p> : null}
     {!rows.length ? <p className="mt-2 text-xs text-slate-400">{t("No child identity available yet")}</p> : null}

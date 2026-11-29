@@ -1,5 +1,7 @@
 // App-owned interface text only. Never pass names, messages, or question content here.
 export const ZH_CN: Record<string, string> = {
+  "Source identity": "来源身份",
+  "Native thread ID": "原生线程 ID",
   "Subagent launch failed": "子 Agent 启动失败",
   "Subagent details": "子 Agent 详情",
   "Subagent": "子 Agent",
