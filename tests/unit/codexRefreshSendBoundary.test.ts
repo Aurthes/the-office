@@ -103,3 +103,38 @@ it("a retry delayed in account lookup returns the first receipt after the conver
   const receipt = await first; expect(f.row.conversationVersion).toBe(2); release();
   expect(await second).toEqual(receipt); expect(f.createCount()).toBe(1); expect(f.automatic).toHaveBeenCalledOnce();
 });
+it.each(["pending", "bytes"])("known global journal %s capacity rejects before refresh with no lease, claim or writes", async kind => {
+  const f = fixture(); f.journal.admit("other", "other-input", payload("retained other input"), { epoch: "0" });
+  if (kind === "pending") f.journal.maxPending = 1;
+  else f.journal.maxBytes = Buffer.byteLength(JSON.stringify(f.journal.data)) + 50;
+  const before = fs.readFileSync(f.journal.file, "utf8"), revision = f.journal.data.revision;
+  await expect(f.rpc(f.input, f.input.message)).rejects.toThrow("capacity is full");
+  expect(f.automatic).not.toHaveBeenCalled(); expect(f.createCount()).toBe(0); expect(f.row.conversationVersion).toBe(1);
+  expect(f.row).not.toHaveProperty("refreshNextRequest"); expect(f.controls.userSending.size).toBe(0);
+  expect(f.journal.data.revision).toBe(revision); expect(fs.readFileSync(f.journal.file, "utf8")).toBe(before);
+});
+it("admission preflight is nonmutating and shares confirmed-receipt pruning with final commit", () => {
+  const f = fixture(); f.journal.admit("other", "old", payload(), { epoch: "0", nativeThreadId: "other-native" });
+  f.journal.accepted("other", "old", { status: "started", turnId: "other-turn" }, "other-native");
+  f.journal.observe("other", [{ role: "user", clientId: "old", turnId: "other-turn" }], "0", "other-native");
+  f.journal.admit("other", "old-two", payload(), { epoch: "0", nativeThreadId: "other-native" });
+  f.journal.accepted("other", "old-two", { status: "started", turnId: "other-turn-two" }, "other-native");
+  f.journal.observe("other", [{ role: "user", clientId: "old-two", turnId: "other-turn-two" }], "0", "other-native");
+  f.journal.maxReceipts = 1;
+  const before = fs.readFileSync(f.journal.file, "utf8"), revision = f.journal.data.revision;
+  const prepared = f.journal.preflight(f.row.id, "new", payload(), { epoch: "0" });
+  expect(f.journal.data.rows.filter((r: {state: string}) => r.state === "confirmed")).toHaveLength(2);
+  expect(prepared.created).toBe(true); expect(f.journal.data.revision).toBe(revision); expect(fs.readFileSync(f.journal.file, "utf8")).toBe(before);
+  f.journal.admit(f.row.id, "new", payload(), { epoch: "0" });
+  expect(f.journal.get(f.row.id, "new")).toBeDefined();
+  expect(f.journal.data.rows.filter((r: {state: string}) => r.state === "confirmed")).toHaveLength(1);
+});
+it("a cross-employee capacity race after valid preflight rejects final admit and releases only its exact reservation", async () => {
+  const f = fixture(), automatic = f.automatic.getMockImplementation()!; f.journal.maxPending = 1;
+  f.automatic.mockImplementation(async (...args) => { const result = await automatic(...args); f.journal.admit("other", "racing-input", payload(), { epoch: "0" }); return result; });
+  await expect(f.rpc(f.input, f.input.message)).rejects.toThrow("capacity is full");
+  expect(f.createCount()).toBe(1); expect(f.row.conversationVersion).toBe(2);
+  expect(f.row).toHaveProperty("refreshNextRequest", null); expect(f.controls.userSending.size).toBe(0);
+  expect(f.native.call.mock.calls.some(([m]) => m === "turn/start")).toBe(false);
+  expect(f.journal.get("other", "racing-input").payload.message).toBe("new task");
+});

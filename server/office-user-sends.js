@@ -11,13 +11,17 @@ class OfficeUserSends {
     try { if (fs.existsSync(this.file)) { if (fs.statSync(this.file).size > maxBytes) throw new Error('Journal exceeds its bound'); const d = JSON.parse(fs.readFileSync(this.file, 'utf8')); if (d.version !== 1 || !Number.isSafeInteger(d.revision) || d.revision < 0 || !Array.isArray(d.rows) || d.rows.some(r => typeof r.id !== 'string' || typeof r.threadId !== 'string' || !/^[a-f0-9]{64}$/.test(r.hash || '') || !['saved','dispatching','accepted','unknown','confirmed','skipped'].includes(r.state) || (r.state !== 'confirmed' && (!r.payload || typeof r.payload.message !== 'string' || !Array.isArray(r.payload.attachments) || !Array.isArray(r.payload.references))))) throw new Error('Invalid user send journal'); this.data = d; } }
     catch { this.unavailable = true; }
   }
-  commit(rows, threadId) {
+  candidate(rows) {
     if (this.unavailable) throw fail('Message was not saved: user message storage needs recovery. Keep your draft.');
     const receipts = rows.filter(r => r.state === 'confirmed');
     const keep = new Set(receipts.slice(-this.maxReceipts).map(r => r.id));
     rows = rows.filter(r => r.state !== 'confirmed' || keep.has(r.id));
     const next = { version: 1, revision: this.data.revision + 1, rows }, bytes = JSON.stringify(next);
     if (rows.filter(r => r.state !== 'confirmed').length > this.maxPending || Buffer.byteLength(bytes) > this.maxBytes) throw fail('Message was not saved: saved-message capacity is full. Keep your draft and recover earlier messages.');
+    return { next, bytes };
+  }
+  commit(rows, threadId) {
+    const { next, bytes } = this.candidate(rows);
     const temp = this.file + '.tmp';
     try { fs.mkdirSync(path.dirname(this.file), { recursive: true, mode: 0o700 }); fs.writeFileSync(temp, bytes, { mode: 0o600, flush: true }); fs.renameSync(temp, this.file); }
     catch { try { fs.rmSync(temp, { force: true }); } catch {} throw fail('Message was not saved: writing user message storage failed. Keep your draft.'); }
@@ -36,14 +40,21 @@ class OfficeUserSends {
     if (Buffer.byteLength(JSON.stringify(payload)) > 128 * 1024) throw fail('Message was not saved: recovery payload exceeds 128 KiB. Keep your draft.');
     const r = this.get(threadId, id); if (r && r.hash !== digest(payload)) throw fail('Send request ID has different content', 'USER_SEND_CONFLICT'); return r;
   }
-  admit(threadId, id, payload, { epoch, nativeThreadId, acknowledgeUnconfirmed, recoveryOf } = {}) {
+  preflight(threadId, id, payload, { epoch, nativeThreadId, acknowledgeUnconfirmed, recoveryOf } = {}) {
     if (this.unavailable) throw fail('Message was not saved: user message storage needs recovery. Keep your draft.');
     const previous = this.check(threadId, id, payload); if (previous) { if ((previous.recoveryOf || null) !== (recoveryOf || null)) throw fail('Send request ID has a different recovery intent', 'USER_SEND_CONFLICT'); return { row: previous, created: false }; }
     if (this.reviewPending(threadId).length && !acknowledgeUnconfirmed && !recoveryOf) throw fail('Earlier input is not confirmed in history. Review saved messages or explicitly acknowledge sending new input.', 'USER_INPUT_UNCONFIRMED');
     const origin = recoveryOf && this.get(threadId, recoveryOf);
     if (recoveryOf && (!origin || origin.state === 'confirmed' || origin.replacedBy || origin.hash !== digest(payload))) throw fail('The original recovery item changed. Reload saved messages.', 'USER_SEND_CONFLICT');
     const row = { id, threadId, nativeThreadId: nativeThreadId || null, epoch, hash: digest(payload), payload: structuredClone(payload), state: 'saved', createdAt: Date.now(), generation: this.generation(), ...(origin ? { recoveryOf } : {}) };
-    this.commit([...this.data.rows.map(r => r === origin ? { ...r, replacedBy: id } : r), row], threadId); return { row, created: true };
+    const rows = [...this.data.rows.map(r => r === origin ? { ...r, replacedBy: id } : r), row];
+    this.candidate(rows);
+    return { row, rows, created: true };
+  }
+  admit(threadId, id, payload, options) {
+    const prepared = this.preflight(threadId, id, payload, options);
+    if (prepared.created) this.commit(prepared.rows, threadId);
+    return { row: prepared.row, created: prepared.created };
   }
   update(threadId, id, patch) { const r = this.get(threadId, id); if (!r || r.state === 'confirmed' || r.state === 'skipped') return; this.commit(this.data.rows.map(row => row === r ? { ...row, ...patch } : row), threadId); }
   dispatch(threadId, id, turnId, nativeThreadId) { this.update(threadId, id, { state: 'dispatching', turnId: turnId || null, nativeThreadId: nativeThreadId || null, generation: this.generation(), dispatchedAt: Date.now() }); }

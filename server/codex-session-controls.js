@@ -422,6 +422,7 @@ class CodexSessionControls {
       this.requireReady();
       const boundary = { generation: this.generation(), stop: this.state(id).inputStopVersion || 0 };
       const preparedInput = await this.prepareInput(id, text, attachments, options.references || []);
+      journal.preflight(id, requestId, payload, { epoch: this.state(id).historyEpoch, nativeThreadId: this.options.nativeThread?.(id), acknowledgeUnconfirmed: options.userSend.acknowledgeUnconfirmed === true, recoveryOf: options.userSend.recoveryOf });
       const refresh = await options.beforeUserSend();
       if (this.generation() !== boundary.generation || (this.state(id).inputStopVersion || 0) !== boundary.stop) throw Object.assign(new Error("Stop or native restart cancelled this pending input. Nothing was sent; keep your draft."), { code: "SESSION_REFRESH_CANCELLED" });
       const blocked = this.options.refreshBlocked?.(id, requestId);
@@ -435,7 +436,7 @@ class CodexSessionControls {
       if (state.turnStateKnown && state.lastTurnId === result.turnId && !state.activeTurnId && ['completed','failed','interrupted'].includes(state.turnStatus)) journal.terminal(id,result.turnId);
       return result;
     }).catch(error => {
-      const saved = journal.get(id, requestId); if (!saved) throw error;
+      const saved = journal.get(id, requestId); if (!saved) { this.options.refreshSettled?.(id, requestId); throw error; }
       if (saved.state === 'confirmed') return journal.receipt(saved);
       try { journal.unknown(id, requestId); this.options.refreshSettled?.(id, requestId); } catch { journal.unavailable = true; }
       this.options.changed?.(id);
