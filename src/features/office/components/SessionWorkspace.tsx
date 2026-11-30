@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import dynamic from "next/dynamic";
 import { ArrowUp, BookOpen, CalendarClock, ExternalLink, File, Files, Folder, Globe, Image, ListChecks, NotebookPen, RefreshCw, Terminal, Wrench, X } from "lucide-react";
+import type { TerminalCommandRequest } from "./SessionTerminal";
 import type { SessionAsset, SessionClient } from "./SessionControls";
 import { SaveToLibrary } from "./SaveToLibrary";
 import { SessionNotes } from "./SessionNotes";
@@ -21,7 +22,8 @@ export function workspaceViews(terminalAvailable = true, hasTaskProgress = false
 }
 export type WorkspaceViewRequest = { tab: WorkspaceTab; sequence: number };
 
-export function SessionWorkspace({ client, threadId, active = true, asset, assets, onSelectAsset, onClose, onRefreshSession, onAgentStateSaved, stateRequest = 0, terminalAvailable = true, taskProgress, toolbox, library, libraryRequest = 0, progressRequest = 0, viewRequest, noteAgents, gateway = "", connected = true }: {
+export function SessionWorkspace({ client, threadId, active = true, asset, assets, onSelectAsset, onClose, onRefreshSession, onAgentStateSaved, stateRequest = 0, terminalAvailable = true, taskProgress, toolbox, library, libraryRequest = 0, progressRequest = 0, viewRequest, noteAgents, gateway = "", connected = true, commandRequest }: {
+  commandRequest?: TerminalCommandRequest | null;
   client: SessionClient; threadId: string; asset: SessionAsset | null; assets: SessionAsset[];
   viewRequest?: WorkspaceViewRequest | null;
   active?: boolean; noteAgents?: readonly InterfaceAgent[]; gateway?: string; connected?: boolean; taskProgress?: ReactNode; toolbox?: ReactNode; library?: ReactNode; libraryRequest?: number; progressRequest?: number;
@@ -101,7 +103,7 @@ export function SessionWorkspace({ client, threadId, active = true, asset, asset
           {!busy && listing?.entries.length === 0 ? <p className="p-3 text-xs text-white/50">{t("This folder is empty.")}</p> : null}
           {listing?.truncated ? <p className="p-3 text-xs text-white/45">{t("Showing the first 300 entries.")}</p> : null}
         </div>
-      </> : tab === "schedules" ? <SessionSchedules key={threadId} client={client} threadId={threadId} active={active} /> : tab === "terminal" ? <SessionTerminal active={active} client={client} threadId={threadId} /> : tab === "browser" ? <div className="flex flex-1 flex-col items-start justify-center gap-4 p-6">
+      </> : tab === "schedules" ? <SessionSchedules key={threadId} client={client} threadId={threadId} active={active} /> : tab === "terminal" ? <SessionTerminal commandRequest={commandRequest} active={active} client={client} threadId={threadId} /> : tab === "browser" ? <div className="flex flex-1 flex-col items-start justify-center gap-4 p-6">
         <Globe size={28} className="text-[#c9b58e]" />
         <h3 className="text-sm font-medium">{t("Use the original Codex browser")}</h3>
         <p className="text-sm leading-6 text-white/55">{t("Open this chat in Codex, then use its browser tabs. Your existing pages and sign-ins stay there.")}</p>

@@ -1255,6 +1255,7 @@ export const ZH_CN: Record<string, string> = {
   "Code": "代码",
   "Diagram": "流程图",
   "Could not render diagram. Source shown.": "流程图暂时无法显示，已保留源码。",
+  "Run in terminal": "在终端运行",
   "Copy code": "复制代码",
   "Copy": "复制",
   "Copied": "已复制",

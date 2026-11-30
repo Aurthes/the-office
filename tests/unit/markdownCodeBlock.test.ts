@@ -92,3 +92,17 @@ it("localizes the shared renderer used by agent chat", async () => {
   await waitFor(() => expect(screen.getByText("已复制")).toBeInTheDocument());
   expect(clipboard).toHaveBeenCalledWith("const answer = 42;");
 });
+
+it("offers shell actions only with explicit authority and language, preserving original bytes", () => {
+  const run = vi.fn();
+  const source = "  printf '你好'\nprintf '%s' '$prompt'  \n";
+  const content = ['sh', 'BASH', 'zsh', 'shell', 'text', ''].map(lang => '```' + lang + '\n' + source + '\n```').join('\n\n') + '\n`echo inline`';
+  const view = render(createElement(SessionMarkdown, { content, onRunShell: run }));
+  expect(run).not.toHaveBeenCalled();
+  expect(screen.getAllByRole('button', { name: 'Run in terminal' })).toHaveLength(4);
+  fireEvent.click(screen.getAllByRole('button', { name: 'Run in terminal' })[0]);
+  expect(run).toHaveBeenCalledExactlyOnceWith(source);
+  expect(screen.getAllByRole('button', { name: 'Copy code' })).toHaveLength(6);
+  view.rerender(createElement(SessionMarkdown, { content }));
+  expect(screen.queryByRole('button', { name: 'Run in terminal' })).toBeNull();
+});

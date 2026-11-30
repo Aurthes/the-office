@@ -10,8 +10,12 @@ type TerminalEvent = TerminalState & { threadId: string; reset?: boolean };
 const decode = (text: string) => Uint8Array.from(atob(text), character => character.charCodeAt(0));
 const encode = (bytes: Uint8Array) => btoa(Array.from(bytes, byte => String.fromCharCode(byte)).join(""));
 
-export function SessionTerminal({ client, threadId, active = true, label = "Codex", autoFocus = false }: { client: SessionClient; threadId: string; active?: boolean; label?: string; autoFocus?: boolean }) {
+export type TerminalCommandRequest = { threadId: string; command: string; claim: () => boolean; cancel: () => void };
+
+export function SessionTerminal({ client, threadId, active = true, label = "Codex", autoFocus = false, commandRequest }: { commandRequest?: TerminalCommandRequest | null; client: SessionClient; threadId: string; active?: boolean; label?: string; autoFocus?: boolean }) {
   const t = useUiText();
+  const command = useRef(commandRequest);
+  const consume = useRef<(() => boolean) | null>(null);
   const host = useRef<HTMLDivElement>(null);
   const write = useRef<((value: string) => void) | null>(null);
   const resync = useRef<(() => Promise<void>) | null>(null);
@@ -24,6 +28,13 @@ export function SessionTerminal({ client, threadId, active = true, label = "Code
     activeRef.current = active;
     opening.current = { generation: opening.current.generation + 1, pending: active };
   }, [active, client, threadId]);
+  useLayoutEffect(() => {
+    command.current = commandRequest;
+    if (commandRequest && active && consume.current && !consume.current()) {
+      opening.current.pending = true;
+      void resync.current?.();
+    }
+  }, [commandRequest, active]);
   const [state, setState] = useState<TerminalState | null>(null);
   const [error, setError] = useState("");
   const [reloadRequired, setReloadRequired] = useState(false);
@@ -51,8 +62,8 @@ export function SessionTerminal({ client, threadId, active = true, label = "Code
       const fit = new FitAddon(); terminal.loadAddon(fit); terminal.open(host.current);
       focus.current = () => terminal.focus();
       terminal.textarea?.setAttribute("aria-label", "Terminal input");
-      let current: TerminalState | null = null, syncing = false, retry = false, acting = false;
-      const failed = (cause: unknown) => { if (!disposed) setError(cause instanceof Error ? cause.message : String(cause)); };
+      let current: TerminalState | null = null, syncing = false, retry = false, acting = false, ready = false;
+      const failed = (cause: unknown) => { command.current?.cancel(); if (!disposed) setError(cause instanceof Error ? cause.message : String(cause)); };
       const resize = () => {
         if (!activeRef.current || !host.current?.clientWidth || !host.current?.clientHeight) return;
         fit.fit();
@@ -63,7 +74,7 @@ export function SessionTerminal({ client, threadId, active = true, label = "Code
         if (syncing) { if (queue) retry = true; return; }
         syncing = true;
         const generation = opening.current.generation;
-        setConnected(false);
+        ready = false; setConnected(false);
         try {
           subscribed.current = true;
           const snapshot = await client.call("session.terminal.subscribe", { threadId }) as TerminalState | null;
@@ -78,7 +89,7 @@ export function SessionTerminal({ client, threadId, active = true, label = "Code
           } else if (snapshot.offset > current.offset) terminal.write(bytes.subarray(Math.max(0, current.offset - start)));
           current = snapshot;
           terminal.options.disableStdin = false;
-          setState(snapshot); setError(""); setConnected(true); resize();
+          setState(snapshot); setError(""); setConnected(true); ready = true; resize(); consume.current?.();
           if (autoStart && !snapshot?.running) await performAction("start");
         } catch (cause) {
           if (generation === opening.current.generation) opening.current.pending = false;
@@ -116,7 +127,7 @@ export function SessionTerminal({ client, threadId, active = true, label = "Code
       });
       const unStatus = client.onStatus?.(status => {
         terminal.options.disableStdin = !activeRef.current || status !== "connected";
-        if (status !== "connected") setConnected(false);
+        if (status !== "connected") { ready = false; command.current?.cancel(); setConnected(false); }
         if (status === "connected") void synchronize();
         else if (status === "disconnected") failed("Terminal disconnected. Reconnecting…");
       });
@@ -124,6 +135,15 @@ export function SessionTerminal({ client, threadId, active = true, label = "Code
         if (!activeRef.current || !current?.running) return;
         for (let start = 0; start < bytes.length; start += 12 * 1024)
           void client.call("session.terminal.write", { threadId, handle: current.handle, dataBase64: encode(bytes.subarray(start, start + 12 * 1024)) }).catch(failed);
+      };
+      consume.current = () => {
+        const request = command.current;
+        if (disposed || !activeRef.current || !ready || !current?.running || !request || request.threadId !== threadId) return false;
+        // Claim before the first RPC: unknown outcomes must never replay.
+        if (!request.claim()) return true;
+        send(new TextEncoder().encode(request.command + "\r"));
+        terminal.focus();
+        return true;
       };
       write.current = value => send(new TextEncoder().encode(value));
       const input = terminal.onData(value => send(new TextEncoder().encode(value)));
@@ -139,11 +159,12 @@ export function SessionTerminal({ client, threadId, active = true, label = "Code
       if (autoFocus && !disposed && activeRef.current) terminal.focus();
     })().catch(cause => {
       if (disposed) return;
+      command.current?.cancel();
       console.warn("Terminal initialization failed", cause);
       setError("The terminal could not load. Reload this page and try again.");
       setReloadRequired(true);
     });
-    return () => { disposed = true; write.current = null; resync.current = null; action.current = null; focus.current = null; cleanup(); };
+    return () => { disposed = true; command.current?.cancel(); consume.current = null; write.current = null; resync.current = null; action.current = null; focus.current = null; cleanup(); };
   }, [client, threadId, autoFocus]);
   return <div className="session-terminal flex min-h-0 flex-1 flex-col" onKeyDown={event => event.stopPropagation()}>
     <div className="session-workspace-toolbar">

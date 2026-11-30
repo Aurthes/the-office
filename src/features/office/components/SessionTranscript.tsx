@@ -31,10 +31,10 @@ function ReplyHeading({ context, onOpenSource }: { context?: ReplyContext; onOpe
   </div>;
 }
 
-const MessageBody = memo(function MessageBody({ message, truncatedLabel }: { message: LiveSessionItem; truncatedLabel: string }) {
+const MessageBody = memo(function MessageBody({ message, truncatedLabel, onRunShell }: { onRunShell?: (command: string) => void; message: LiveSessionItem; truncatedLabel: string }) {
   const t = useUiText();
   return <>
-    <SessionMarkdown content={message.content} assets={message.assets} user={message.role === "user"} />
+    <SessionMarkdown onRunShell={message.role === "assistant" ? onRunShell : undefined} content={message.content} assets={message.assets} user={message.role === "user"} />
     {message.attachmentNames?.length ? <div className="mt-1 flex flex-wrap gap-2 text-xs text-white/65">{message.attachmentNames.map((name, index) => <span key={index}>{name}</span>)}</div> : null}
     {message.delivery ? <p role={message.delivery === "failed" || message.delivery === "unknown" ? "alert" : "status"} className={`mt-1 text-xs ${message.delivery === "failed" || message.delivery === "unknown" ? "text-amber-200" : "text-white/55"}`}>
       {t(({ sending: "Waiting for receipt…", queued: "Queued", accepted: "Native accepted · History not confirmed", failed: "Message rejected · Draft and attachments kept", unknown: "Delivery not confirmed · Check the conversation before sending again" })[message.delivery])}{message.deliveryError ? ` · ${message.deliveryError}` : ""}
@@ -89,7 +89,7 @@ const completedAction: Record<string, string> = {
   "Updating question context": "Updated question context", "Using a tool": "Used tools", "Using an Office tool": "Used Office tools", "Running Office tool": "Ran Office tools",
 };
 
-function WorkProcess({ items, defaultOpen, highlightedMessageId, onOpenQuestion, recoveryStatus, activity, isCurrent }: { isCurrent: boolean; activity?: WorkActivity | null; items: LiveSessionItem[]; defaultOpen: boolean; recoveryStatus?: string | null; highlightedMessageId?: string; onOpenQuestion?: (source: ReplySource) => void }) {
+function WorkProcess({ items, defaultOpen, highlightedMessageId, onOpenQuestion, recoveryStatus, activity, isCurrent, onRunShell }: { onRunShell?: (command: string) => void; isCurrent: boolean; activity?: WorkActivity | null; items: LiveSessionItem[]; defaultOpen: boolean; recoveryStatus?: string | null; highlightedMessageId?: string; onOpenQuestion?: (source: ReplySource) => void }) {
   const t = useUiText();
   const [open, setOpen] = useState(defaultOpen);
   const finished = [...new Set(items.filter(item => item.status === "completed" && item.workSummary).map(item => {
@@ -122,13 +122,13 @@ function WorkProcess({ items, defaultOpen, highlightedMessageId, onOpenQuestion,
     {/* Hidden work logs can contain hundreds of Markdown blocks and images. */}
     {open ? <div className="mt-2 space-y-2 border-l border-white/15 pl-3">{blocks.map(block => "tools" in block ? <ToolCalls key={block.tools[0].id} items={block.tools} /> : <div key={block.message.id} data-message-id={block.message.id} data-search-match={block.message.id === highlightedMessageId || undefined} tabIndex={block.message.id === highlightedMessageId ? -1 : undefined}>
       {block.showOrigin ? <>{block.separator ? <hr className="my-3 border-white/15" /> : null}<ReplyHeading context={block.message.replyContext} onOpenSource={onOpenQuestion} /></> : null}
-      <MessageBody message={block.message} truncatedLabel={t("This message is long. View the rest in the desktop app.")} />
+      <MessageBody onRunShell={onRunShell} message={block.message} truncatedLabel={t("This message is long. View the rest in the desktop app.")} />
       <MessageTime timestamp={block.message.timestamp} />
     </div>)}</div> : null}
   </details>;
 }
 
-export const SessionTranscript = memo(function SessionTranscript({ messages, activeTurnId = null, recoveryStatus, workActivity, onForkFrom, forkDisabled = false, highlightedMessageId, onOpenQuestion }: { messages: LiveSessionItem[]; activeTurnId?: string | null; recoveryStatus?: string | null; workActivity?: WorkActivity | null; onForkFrom?: (lastTurnId: string) => void; forkDisabled?: boolean; highlightedMessageId?: string; onOpenQuestion?: (source: ReplySource) => void }) {
+export const SessionTranscript = memo(function SessionTranscript({ messages, activeTurnId = null, recoveryStatus, workActivity, onForkFrom, forkDisabled = false, highlightedMessageId, onOpenQuestion, onRunShell }: { onRunShell?: (command: string) => void; messages: LiveSessionItem[]; activeTurnId?: string | null; recoveryStatus?: string | null; workActivity?: WorkActivity | null; onForkFrom?: (lastTurnId: string) => void; forkDisabled?: boolean; highlightedMessageId?: string; onOpenQuestion?: (source: ReplySource) => void }) {
   const t = useUiText();
   const visible = messages.filter(message => message.source !== "voice" && message.source !== "voice-delegation" && !message.collaboration);
   const answeredTurns = new Set(visible.filter(message => message.role === "assistant" && message.phase === "final_answer").map(message => message.turnId));
@@ -156,12 +156,12 @@ export const SessionTranscript = memo(function SessionTranscript({ messages, act
       const working = block === blocks.at(-1) && block.group.turnId === activeTurnId && !answeredTurns.has(block.group.turnId);
       // Reset the default only when work starts or the official answer begins.
       const highlight = block.group.items.some(item => item.id === highlightedMessageId) ? highlightedMessageId : undefined;
-      return <WorkProcess key={`process:${block.group.id}:${working}:${highlight || ""}`} items={block.group.items} isCurrent={working} recoveryStatus={block === blocks.at(-1) ? recoveryStatus : null} activity={working && workActivity?.turnId === activeTurnId ? workActivity : null} defaultOpen={Boolean(highlight)} highlightedMessageId={highlight} onOpenQuestion={onOpenQuestion} />;
+      return <WorkProcess onRunShell={onRunShell} key={`process:${block.group.id}:${working}:${highlight || ""}`} items={block.group.items} isCurrent={working} recoveryStatus={block === blocks.at(-1) ? recoveryStatus : null} activity={working && workActivity?.turnId === activeTurnId ? workActivity : null} defaultOpen={Boolean(highlight)} highlightedMessageId={highlight} onOpenQuestion={onOpenQuestion} />;
     }
     return <article key={block.message.id} data-message-id={block.message.id} data-search-match={block.message.id === highlightedMessageId || undefined} tabIndex={block.message.id === highlightedMessageId ? -1 : undefined} aria-label={block.message.role === "user" ? t("You") : "Codex"} className={block.message.role === "user" ? "session-user-message" : "mr-2 rounded-lg border border-slate-500/40 bg-[#242932] px-3 py-2.5 text-slate-100"}>
     {block.message.role !== "user" || block.message.source === "voice" ? <div className="mb-1 text-[10px] font-semibold text-slate-300">{block.message.role === "user" ? t("You") : "Codex"}{block.message.source === "voice" ? ` · ${t("Voice")}` : ""}</div> : null}
     {block.message.role === "assistant" ? <ReplyHeading context={block.message.replyContext} onOpenSource={onOpenQuestion} /> : null}
-    <MessageBody message={block.message} truncatedLabel={t("This message is long. View the rest in the desktop app.")} />
+    <MessageBody onRunShell={onRunShell} message={block.message} truncatedLabel={t("This message is long. View the rest in the desktop app.")} />
     <div className="session-message-footer">
       {onForkFrom && block.message.turnId && forkPoints.get(block.message.turnId) === block.message.id ? <button type="button" disabled={forkDisabled} onClick={() => onForkFrom(block.message.turnId!)} className="inline-flex min-h-8 min-w-0 items-center gap-1.5 rounded-md px-2 text-[11px] whitespace-nowrap text-slate-400 hover:bg-white/5 hover:text-teal-200 disabled:opacity-40" title={t("Keep this turn and earlier context; later messages are excluded.")}><GitFork size={13} className="shrink-0" aria-hidden="true" /><span className="truncate">{t("Fork from here")}</span></button> : null}
       <MessageTime timestamp={block.message.timestamp} />

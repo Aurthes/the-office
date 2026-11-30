@@ -1,7 +1,7 @@
 "use client";
 
 import { Children, isValidElement, useEffect, useRef, useState, useSyncExternalStore, type ComponentPropsWithoutRef, type ReactNode } from "react";
-import { Check, CircleAlert, Copy } from "lucide-react";
+import { Check, CircleAlert, Copy, Terminal } from "lucide-react";
 import type { Components } from "react-markdown";
 import { renderMermaidSvg } from "@/lib/text/render-mermaid";
 import { safeMermaidSource } from "@/lib/text/mermaid-markdown";
@@ -39,12 +39,13 @@ function observeTheme(changed: () => void) {
   return () => observer.disconnect();
 }
 
-function MarkdownCodeBlock({ children, className }: ComponentPropsWithoutRef<"pre">) {
+export function MarkdownCodeBlock({ children, className, onRunShell }: ComponentPropsWithoutRef<"pre"> & { onRunShell?: (command: string) => void }) {
   const t = useUiText();
   const code = Children.toArray(children).find(child => isValidElement(child) && child.type === "code");
   const props = isValidElement<{ className?: string; children?: ReactNode; "data-mermaid-closed"?: string }>(code) ? code.props : null;
   const source = typeof props?.children === "string" ? props.children.replace(/\n$/, "") : "";
   const diagram = Boolean(props?.className?.split(/\s+/).some(name => name.toLowerCase() === "language-mermaid"));
+  const shell = Boolean(onRunShell && props?.className?.split(/\s+/).some(name => /^language-(sh|bash|zsh|shell)$/i.test(name)));
   const eligible = diagram && props?.["data-mermaid-closed"] === "true" && safeMermaidSource(source);
   const dark = useSyncExternalStore(eligible ? observeTheme : noSubscription, rootDark, serverDark);
   const key = eligible ? `${dark}:${source}` : "";
@@ -78,7 +79,8 @@ function MarkdownCodeBlock({ children, className }: ComponentPropsWithoutRef<"pr
     timer.current = setTimeout(() => setStatus("idle"), 2500);
   };
 
-  return <div className="markdown-code-block">
+  return <div className="markdown-code-block" data-shell-action={shell || undefined}>
+    {shell ? <button type="button" className="markdown-code-copy markdown-code-run" aria-label={t("Run in terminal")} title={t("Run in terminal")} onClick={() => onRunShell?.(source)}><Terminal size={14} aria-hidden="true" /></button> : null}
     <button type="button" className="markdown-code-copy" data-status={status} aria-label={t("Copy code")} title={label} onClick={() => void copy()}>
       {status === "copied" ? <Check size={14} aria-hidden="true" /> : status === "failed" ? <CircleAlert size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
       <span className="sr-only" role="status">{t(status === "copied" ? "Copied" : status === "failed" ? "Copy failed" : "Copy")}</span>

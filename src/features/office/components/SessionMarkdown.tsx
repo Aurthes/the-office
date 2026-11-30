@@ -9,7 +9,7 @@ import { visibleUserText } from "@/lib/text/codex-visible-text";
 import { useUiText } from "@/lib/i18n/ui-language";
 import { SessionPreviewContext } from "./SessionPreviewContext";
 import { SessionTaskContext } from "./SessionTaskContext";
-import { markdownCodeComponents } from "@/components/markdown-code-block";
+import { markdownCodeComponents, MarkdownCodeBlock } from "@/components/markdown-code-block";
 import { SaveToLibrary, LibraryContext } from "./SaveToLibrary";
 export { visibleUserText };
 
@@ -117,7 +117,7 @@ export function SessionAssetPreview({ asset, onClose, embedded = false }: { asse
 
 const NO_ASSETS: SessionAsset[] = [];
 const taskLink = /^task:\/\/([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/i;
-export const SessionMarkdown = memo(function SessionMarkdown({ content, assets = NO_ASSETS, user = false }: { content: string; assets?: SessionAsset[]; user?: boolean }) {
+export const SessionMarkdown = memo(function SessionMarkdown({ content, assets = NO_ASSETS, user = false, onRunShell }: { onRunShell?: (command: string) => void; content: string; assets?: SessionAsset[]; user?: boolean }) {
   const t = useUiText();
   const [preview, setPreview] = useState<SessionAsset | null>(null);
   const [expanded, setExpanded] = useState(false);
@@ -132,6 +132,7 @@ export const SessionMarkdown = memo(function SessionMarkdown({ content, assets =
   const transform = useCallback((url: string) => taskLink.test(url) ? url : find(url)?.url || defaultUrlTransform(url), [find]);
   const components = useMemo<Components>(() => ({
         ...markdownCodeComponents,
+        ...(onRunShell ? { pre: (props => <MarkdownCodeBlock {...props} onRunShell={onRunShell} />) as Components["pre"] } : {}),
         a: ({ href, children }) => {
           const taskId = href?.match(taskLink)?.[1];
           if (taskId) return <button type="button" disabled={!openTask} onClick={() => openTask?.(taskId)} className="text-sky-200 underline disabled:text-white/50" title={t("Open task details")}>{children}</button>;
@@ -145,7 +146,7 @@ export const SessionMarkdown = memo(function SessionMarkdown({ content, assets =
           return asset ? <AssetImage key={asset.url} src={asset.url} name={alt || asset.name} onOpen={() => openPreview(asset)} />
             : source && /^https?:\/\//.test(source) ? <AssetImage src={source} name={alt || t("Image")} onOpen={() => openPreview({ source, url: source, name: alt || "Image", kind: "image" })} /> : <span className="text-xs text-white/50">{alt || t("Image")}{t(" (preview unavailable; reload the session)")}</span>;
         },
-  }), [find, t, openPreview, openTask]);
+  }), [find, t, openPreview, openTask, onRunShell]);
   const text = user ? visibleUserText(content) : content;
   const collapsible = user && (text.length > 400 || text.split("\n", 9).length > 8);
   const excerpt = collapsible && !expanded ? text.trimStart().slice(0, 180).split(/\r?\n/, 4).join("\n").trimEnd() + "…" : text;

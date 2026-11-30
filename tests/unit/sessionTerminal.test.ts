@@ -221,3 +221,99 @@ it("ignores an old empty response after reopening and starts once from the fresh
   expect(methods.filter(method => method === "session.terminal.start")).toHaveLength(1);
   expect(screen.getByRole("button", { name: "Close terminal" })).toBeEnabled();
 });
+
+it.each([false, true])("consumes a clicked command once after running readiness, existing=%s", async existing => {
+  let snapshot = existing ? { handle: 'existing', running: true, exitCode: null, offset: 0, dataBase64: '' } : null;
+  let finish!: () => void;
+  let status!: (value: 'connected' | 'disconnected') => void;
+  const call = vi.fn(async (method: string) => {
+    if (method === 'session.terminal.start') {
+      await new Promise<void>(resolve => { finish = resolve; });
+      snapshot = { handle: 'created', running: true, exitCode: null, offset: 0, dataBase64: '' };
+    }
+    return snapshot;
+  });
+  let pending = true;
+  const request = { threadId: 'A', command: "  printf '你好'\nprintf '%s' '$x'  ", claim: vi.fn(() => { const value = pending; pending = false; return value; }), cancel: () => { pending = false; } };
+  render(createElement(SessionTerminal, { client: { call, onStatus: handler => { status = handler; return () => {}; } }, threadId: 'A', commandRequest: request }));
+  await act(async () => {});
+  if (!existing) {
+    expect(call.mock.calls.filter(([m]) => m === 'session.terminal.write')).toHaveLength(0);
+    await act(async () => finish());
+  }
+  const writes = call.mock.calls.filter(([m]) => m === 'session.terminal.write');
+  expect(writes).toHaveLength(1);
+  const params = (writes[0] as unknown as [string, { threadId: string; handle: string; dataBase64: string }])[1];
+  expect(params.threadId).toBe('A'); expect(params.handle).toBe(existing ? 'existing' : 'created');
+  expect(new TextDecoder().decode(Uint8Array.from(atob(params.dataBase64), c => c.charCodeAt(0)))).toBe(request.command + '\r');
+  await act(async () => { status('connected'); status('connected'); });
+  expect(call.mock.calls.filter(([m]) => m === 'session.terminal.write')).toHaveLength(1);
+  expect(call.mock.calls.filter(([m]) => m === 'session.terminal.start')).toHaveLength(existing ? 0 : 1);
+});
+
+it.each(['switch', 'disconnect'])("cancels pending command on %s without reconnect replay", async mode => {
+  let finish!: (value: { handle: string; running: boolean; exitCode: null; offset: number; dataBase64: string }) => void;
+  let status!: (value: 'connected' | 'disconnected') => void;
+  let pending = true;
+  const snapshot = { handle: 'running', running: true, exitCode: null, offset: 0, dataBase64: '' };
+  const call = vi.fn(async () => snapshot).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  const client = { call, onStatus: (handler: typeof status) => { status = handler; return () => {}; } };
+  const request = { threadId: 'A', command: 'echo never', claim: () => { const result = pending; pending = false; return result; }, cancel: () => { pending = false; } };
+  const view = render(createElement(SessionTerminal, { client, threadId: 'A', commandRequest: request }));
+  await act(async () => {});
+  if (mode === 'switch') view.rerender(createElement(SessionTerminal, { client, threadId: 'B', commandRequest: request }));
+  if (mode === 'disconnect') await act(async () => status('disconnected'));
+  await act(async () => finish(snapshot));
+  await act(async () => status('connected'));
+  expect(call.mock.calls.filter(args => (args as unknown[])[0] === 'session.terminal.write')).toHaveLength(0);
+});
+
+it("reopens an already visible exited terminal for a new click and never replays rejected writes", async () => {
+  let snapshot = { handle: 'old', running: false, exitCode: 0 as number | null, offset: 0, dataBase64: '' };
+  let status!: (value: 'connected' | 'disconnected') => void;
+  const call = vi.fn(async (method: string) => {
+    if (method === 'session.terminal.start') snapshot = { ...snapshot, handle: 'new', running: true, exitCode: null };
+    if (method === 'session.terminal.write') throw new Error('Write outcome unknown');
+    return snapshot;
+  });
+  const client = { call, onStatus: (handler: typeof status) => { status = handler; return () => {}; } };
+  const view = render(createElement(SessionTerminal, { client, threadId: 'A' }));
+  await act(async () => {});
+  snapshot = { ...snapshot, running: false, exitCode: 0 };
+  await act(async () => status('connected'));
+  const before = call.mock.calls.filter(([m]) => m === 'session.terminal.start').length;
+  let pending = true;
+  const request = { threadId: 'A', command: 'printf ok', claim: () => { const value = pending; pending = false; return value; }, cancel: () => { pending = false; } };
+  view.rerender(createElement(SessionTerminal, { client, threadId: 'A', commandRequest: request }));
+  await act(async () => {});
+  expect(call.mock.calls.filter(([m]) => m === 'session.terminal.start')).toHaveLength(before + 1);
+  expect(screen.getByRole('alert')).toHaveTextContent('Write outcome unknown');
+  await act(async () => status('connected'));
+  expect(call.mock.calls.filter(([m]) => m === 'session.terminal.write')).toHaveLength(1);
+});
+
+it("opens the current Workspace Terminal from the assistant fence without granting user or tool output authority", async () => {
+  const { ExistingSessionPanel } = await import('@/features/office/components/ExistingSessionPanel');
+  const content = "```sh\nprintf '你好'\n```";
+  const call = vi.fn(async (method: string) => {
+    if (method === 'session.inspect') return { id: 'A', name: 'Fixture', workspace: '/tmp', project: 'Fixture', status: 'idle', controlsAvailable: true, terminalAvailable: true };
+    if (method === 'session.history') return { threadId: 'A', nextCursor: null, messages: [
+      { id: 'u', role: 'user', content }, { id: 'a', role: 'assistant', phase: 'final_answer', content }, { id: 't', role: 'tool', content },
+    ] };
+    if (method === 'session.terminal.subscribe') return { handle: 'owned', running: true, exitCode: null, offset: 0, dataBase64: '' };
+    return {};
+  });
+  const onOpenWorkspace = vi.fn();
+  render(createElement(ExistingSessionPanel, { client: { call }, threadId: 'A', connected: true, onOpenWorkspace }));
+  const button = await screen.findByRole('button', { name: 'Run in terminal' });
+  expect(screen.getAllByRole('button', { name: 'Run in terminal' })).toHaveLength(1);
+  expect(call.mock.calls.filter(([m]) => m.startsWith('session.terminal.'))).toHaveLength(0);
+  fireEvent.click(button);
+  expect(onOpenWorkspace).toHaveBeenCalledOnce();
+  await waitFor(() => expect(screen.getByRole('tab', { name: 'Terminal' })).toHaveAttribute('aria-selected', 'true'));
+  await waitFor(() => expect(call.mock.calls.filter(([m]) => m === 'session.terminal.write')).toHaveLength(1));
+  const params = (call.mock.calls.find(([m]) => m === 'session.terminal.write') as unknown as [string, { threadId: string; handle: string; dataBase64: string }])[1];
+  expect(params.threadId).toBe('A'); expect(params.handle).toBe('owned');
+  expect(new TextDecoder().decode(Uint8Array.from(atob(params.dataBase64), c => c.charCodeAt(0)))).toBe("printf '你好'\r");
+  expect(call.mock.calls.filter(([m]) => m === 'session.terminal.start')).toHaveLength(0);
+});

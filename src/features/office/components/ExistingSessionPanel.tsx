@@ -14,6 +14,7 @@ import { SessionLibrary, sessionDepartment } from "./SessionLibrary";
 import { SessionRefresh, type RefreshIntent } from "./SessionRefresh";
 import { SessionToolbox } from "./SessionToolbox";
 import { WorkspaceMenu } from "./WorkspaceMenu";
+import type { TerminalCommandRequest } from "./SessionTerminal";
 import { SessionWorkspace, type WorkspaceViewRequest } from "./SessionWorkspace";
 import { SessionListDivider } from "./SessionListDivider";
 import type { SessionAsset } from "./SessionControls";
@@ -97,6 +98,8 @@ export function ExistingSessionPanel({ client, threadId, active = true, onReturn
   const nextIntent = nextTopic?.ownerId === threadId ? nextTopic.intent : undefined;
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
   const [workspaceView, setWorkspaceView] = useState<WorkspaceViewRequest | null>(null);
+  const [commandRequest, setCommandRequest] = useState<TerminalCommandRequest | null>(null);
+  const pendingCommand = useRef<TerminalCommandRequest | null>(null);
   const [libraryInFlight] = useState(() => new Map<string, Promise<string | null>>());
   const [librarySaved] = useState(() => new Set<string>());
   const [libraryRequest, setLibraryRequest] = useState(0);
@@ -126,6 +129,25 @@ export function ExistingSessionPanel({ client, threadId, active = true, onReturn
   const [showLatest, setShowLatest] = useState(false);
   const [error, setError] = useState("");
   const [metadataError, setMetadataError] = useState("");
+  useLayoutEffect(() => {
+    pendingCommand.current = null;
+  }, [client, threadId, active, connected, shownMessageTarget, visibleVersion, data?.controlsAvailable, data?.terminalAvailable]);
+  const runShell = useCallback((command: string) => {
+    if (!active || !connected || shownMessageTarget || data?.id !== threadId || !data.controlsAvailable || !data.terminalAvailable) {
+      setError(t("Terminal unavailable")); return;
+    }
+    if (pendingCommand.current) return;
+    const request: TerminalCommandRequest = { threadId, command,
+      claim: () => {
+        if (pendingCommand.current !== request) return false;
+        pendingCommand.current = null; setCommandRequest(null); return true;
+      },
+      cancel: () => { if (pendingCommand.current === request) { pendingCommand.current = null; setCommandRequest(null); } },
+    };
+    pendingCommand.current = request; setCommandRequest(request);
+    setWorkspaceView(previous => ({ tab: "terminal", sequence: (previous?.sequence || 0) + 1 }));
+    setWorkspaceOpen(true); onOpenWorkspace?.();
+  }, [active, connected, shownMessageTarget, data, threadId, t, onOpenWorkspace]);
   const scroll = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
   const lastTop = useRef(0);
@@ -443,7 +465,7 @@ export function ExistingSessionPanel({ client, threadId, active = true, onReturn
         </p>
       </div>)}
       <SessionVoiceHistory messages={messages} currentBoundaryId={voice?.threadId === threadId && voice.visible ? voice.boundaryId : null} currentCallId={voice?.threadId === threadId && voice.visible ? voice.nativeCallId : null} />
-      <SessionTranscript messages={messages} activeTurnId={activeTurnId} recoveryStatus={recoveryStatus} workActivity={workActivity} onForkFrom={onFork ? lastTurnId => onFork(undefined, lastTurnId) : undefined} forkDisabled={forkDisabled || !data?.controlsAvailable} onOpenQuestion={openQuestion} />
+      <SessionTranscript onRunShell={active && connected && data?.id === threadId && data.controlsAvailable && data.terminalAvailable ? runShell : undefined} messages={messages} activeTurnId={activeTurnId} recoveryStatus={recoveryStatus} workActivity={workActivity} onForkFrom={onFork ? lastTurnId => onFork(undefined, lastTurnId) : undefined} forkDisabled={forkDisabled || !data?.controlsAvailable} onOpenQuestion={openQuestion} />
       </div>
     </div>
     {showLatest ? <button aria-label={t("Go to latest message")} onClick={() => {
@@ -457,9 +479,9 @@ export function ExistingSessionPanel({ client, threadId, active = true, onReturn
     {data?.id === threadId && data.controlsAvailable ? <SessionControls key={threadId} active={active && !shownMessageTarget} client={client} threadId={threadId} onItems={onLiveItems} onHistorySync={onHistorySync} onHistoryReset={onHistoryReset} onActiveTurnChange={setActiveTurnId} onRecoveryChange={setRecoveryStatus} onWorkActivityChange={setWorkActivity} onSendState={onSendState} refreshIntent={nextIntent} onRefreshIntentConsumed={() => setNextTopic(null)} voice={voice} onOpenThread={onOpenThread} onFork={onFork} onRenamed={name => { setData(previous => previous ? { ...previous, name } : previous); onSessionRenamed?.(name); }} /> : null}
     </div>
     {workspaceOpen ? <SessionListDivider pane="workspace" /> : null}
-    {workspaceOpen ? <SessionWorkspace viewRequest={workspaceView} stateRequest={stateRequest} onAgentStateSaved={() => { if (owner.current === threadId && refreshReturn.current === threadId) { refreshReturn.current = null; setRefreshOpen(true); } }} libraryRequest={libraryRequest} key={`${gateway}:${threadId}`} noteAgents={noteAgents} gateway={gateway} connected={connected} library={<SessionLibrary threadId={threadId} organization={organization} gateway={gateway} />} toolbox={<SessionToolbox gateway={gateway} threadId={threadId} organization={organization} />} taskProgress={taskProgress} progressRequest={progressRequest} active={active && !shownMessageTarget} client={client} threadId={threadId} asset={previewAsset} terminalAvailable={data?.terminalAvailable}
+    {workspaceOpen ? <SessionWorkspace commandRequest={commandRequest} viewRequest={workspaceView} stateRequest={stateRequest} onAgentStateSaved={() => { if (owner.current === threadId && refreshReturn.current === threadId) { refreshReturn.current = null; setRefreshOpen(true); } }} libraryRequest={libraryRequest} key={`${gateway}:${threadId}`} noteAgents={noteAgents} gateway={gateway} connected={connected} library={<SessionLibrary threadId={threadId} organization={organization} gateway={gateway} />} toolbox={<SessionToolbox gateway={gateway} threadId={threadId} organization={organization} />} taskProgress={taskProgress} progressRequest={progressRequest} active={active && !shownMessageTarget} client={client} threadId={threadId} asset={previewAsset} terminalAvailable={data?.terminalAvailable}
       assets={[...new Map(messages.flatMap(message => message.assets || []).map(asset => [asset.url, asset])).values()].slice(-40)}
-      onSelectAsset={setPreviewAsset} onRefreshSession={() => setRefreshOpen(true)} onClose={() => { refreshReturn.current = null; setWorkspaceOpen(false); setWorkspaceView(null); }} /> : null}
+      onSelectAsset={setPreviewAsset} onRefreshSession={() => setRefreshOpen(true)} onClose={() => { pendingCommand.current?.cancel(); refreshReturn.current = null; setWorkspaceOpen(false); setWorkspaceView(null); }} /> : null}
     </div>
     </div>
     {refreshOpen ? <SessionRefresh onOpenAgentState={openRefreshState} key={threadId} client={client} threadId={threadId} intent={nextIntent} onIntent={intent => setNextTopic(intent ? { ownerId: threadId, intent } : null)} onClose={() => setRefreshOpen(false)} /> : null}
