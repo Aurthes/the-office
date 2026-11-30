@@ -18,7 +18,12 @@ export function SessionTerminal({ client, threadId, active = true, label = "Code
   const focus = useRef<(() => void) | null>(null);
   const activeRef = useRef(active);
   const subscribed = useRef(false);
-  useLayoutEffect(() => { activeRef.current = active; }, [active]);
+  const opening = useRef({ generation: 0, pending: false });
+  const action = useRef<((method: "start" | "stop") => Promise<void>) | null>(null);
+  useLayoutEffect(() => {
+    activeRef.current = active;
+    opening.current = { generation: opening.current.generation + 1, pending: active };
+  }, [active, client, threadId]);
   const [state, setState] = useState<TerminalState | null>(null);
   const [error, setError] = useState("");
   const [reloadRequired, setReloadRequired] = useState(false);
@@ -46,7 +51,7 @@ export function SessionTerminal({ client, threadId, active = true, label = "Code
       const fit = new FitAddon(); terminal.loadAddon(fit); terminal.open(host.current);
       focus.current = () => terminal.focus();
       terminal.textarea?.setAttribute("aria-label", "Terminal input");
-      let current: TerminalState | null = null, syncing = false, retry = false;
+      let current: TerminalState | null = null, syncing = false, retry = false, acting = false;
       const failed = (cause: unknown) => { if (!disposed) setError(cause instanceof Error ? cause.message : String(cause)); };
       const resize = () => {
         if (!activeRef.current || !host.current?.clientWidth || !host.current?.clientHeight) return;
@@ -57,11 +62,16 @@ export function SessionTerminal({ client, threadId, active = true, label = "Code
         if (disposed || !activeRef.current) return;
         if (syncing) { if (queue) retry = true; return; }
         syncing = true;
+        const generation = opening.current.generation;
         setConnected(false);
         try {
           subscribed.current = true;
           const snapshot = await client.call("session.terminal.subscribe", { threadId }) as TerminalState | null;
           if (disposed || !activeRef.current) return;
+          // A response from an earlier opening cannot decide whether this one starts.
+          if (generation !== opening.current.generation) { retry = true; return; }
+          const autoStart = opening.current.pending && !acting;
+          if (!acting) opening.current.pending = false;
           const bytes = snapshot ? decode(snapshot.dataBase64) : new Uint8Array(), start = (snapshot?.offset ?? 0) - bytes.length;
           if (!snapshot || !current || snapshot.handle !== current.handle || snapshot.offset < current.offset || start > current.offset) {
             terminal.reset(); if (bytes.length) terminal.write(bytes);
@@ -69,9 +79,28 @@ export function SessionTerminal({ client, threadId, active = true, label = "Code
           current = snapshot;
           terminal.options.disableStdin = false;
           setState(snapshot); setError(""); setConnected(true); resize();
-        } catch (cause) { failed(cause); }
+          if (autoStart && !snapshot?.running) await performAction("start");
+        } catch (cause) {
+          if (generation === opening.current.generation) opening.current.pending = false;
+          failed(cause);
+        }
         finally { syncing = false; if (retry) { retry = false; void synchronize(); } }
       };
+      const performAction = async (method: "start" | "stop") => {
+        if (acting || disposed || !activeRef.current) return;
+        acting = true; setBusy(true); setError("");
+        try {
+          await client.call(`session.terminal.${method}`, { threadId, handle: current?.handle });
+          await synchronize(true);
+          if (method === "start" && !disposed && activeRef.current) terminal.focus();
+        } catch (cause) { failed(cause); }
+        finally {
+          acting = false;
+          if (!disposed) setBusy(false);
+          if (opening.current.pending) void synchronize(true);
+        }
+      };
+      action.current = performAction;
       resync.current = () => synchronize(true);
       const unEvent = client.onEvent?.(event => {
         if (event.event !== "session.terminal" || disposed || !activeRef.current) return;
@@ -114,20 +143,13 @@ export function SessionTerminal({ client, threadId, active = true, label = "Code
       setError("The terminal could not load. Reload this page and try again.");
       setReloadRequired(true);
     });
-    return () => { disposed = true; write.current = null; resync.current = null; focus.current = null; cleanup(); };
+    return () => { disposed = true; write.current = null; resync.current = null; action.current = null; focus.current = null; cleanup(); };
   }, [client, threadId, autoFocus]);
-  const action = async (method: "start" | "stop") => {
-    if (busy) return;
-    setBusy(true); setError("");
-    try { await client.call(`session.terminal.${method}`, { threadId, handle: state?.handle }); await resync.current?.(); if (method === "start") focus.current?.(); }
-    catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
-    finally { setBusy(false); }
-  };
   return <div className="session-terminal flex min-h-0 flex-1 flex-col" onKeyDown={event => event.stopPropagation()}>
     <div className="session-workspace-toolbar">
       <span className="mr-auto text-xs text-white/50">{label} · {state?.running ? t("Running") : state ? t("Exited · {code}", { code: state.exitCode ?? "?" }) : t("No terminal")}</span>
       {[['Tab', '\t'], ['Esc', '\x1b'], ['Ctrl C', '\x03']].map(([label, value]) => <button key={label} disabled={!state?.running || !connected} onClick={() => { write.current?.(value); focus.current?.(); }}>{label}</button>)}
-      <button disabled={busy || !connected} onClick={() => void action(state?.running ? "stop" : "start")} aria-label={t(state?.running ? "Close terminal" : "Start terminal")}>{state?.running ? <Square size={14} /> : <Play size={14} />}{t(state?.running ? "Close" : "Start terminal")}</button>
+      <button disabled={busy || !connected} onClick={() => void action.current?.(state?.running ? "stop" : "start")} aria-label={t(state?.running ? "Close terminal" : "Start terminal")}>{state?.running ? <Square size={14} /> : <Play size={14} />}{t(state?.running ? "Close" : "Start terminal")}</button>
     </div>
     {error ? <p role="alert" className="px-3 py-2 text-xs text-amber-200">{t(error)} <button className="underline" onClick={() => { if (reloadRequired) window.location.reload(); else void resync.current?.(); }}>{t(reloadRequired ? "Reload page" : "Retry")}</button></p> : null}
     <div ref={host} className="min-h-0 flex-1 p-2" />

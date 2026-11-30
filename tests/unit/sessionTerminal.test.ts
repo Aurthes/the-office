@@ -116,3 +116,107 @@ it("retries the connection without reloading when the terminal code loaded succe
   expect(client.call).toHaveBeenCalledTimes(2);
   expect(screen.queryByRole("alert")).toBeNull();
 });
+
+it("starts once on an empty opening, leaves stop/exit closed, and starts again only after reopening", async () => {
+  let snapshot: { handle: string; running: boolean; exitCode: number | null; offset: number; dataBase64: string } | null = null;
+  const statuses = new Set<(status: "connected" | "disconnected") => void>();
+  let event!: NonNullable<SessionClient["onEvent"]> extends (handler: infer H) => unknown ? H : never;
+  const call = vi.fn(async (method: string) => {
+    if (method === "session.terminal.start") snapshot = { handle: `shell-${call.mock.calls.length}`, running: true, exitCode: null, offset: 0, dataBase64: "" };
+    if (method === "session.terminal.stop" && snapshot) snapshot = { ...snapshot, running: false, exitCode: 0 };
+    return snapshot;
+  });
+  const client: SessionClient = { call, onEvent: handler => { event = handler; return () => {}; }, onStatus: handler => { statuses.add(handler); return () => { statuses.delete(handler); }; } };
+  const panel = (active: boolean) => createElement(SessionTerminal, { client, threadId: "probe", active });
+  const view = render(panel(false));
+  await act(async () => {}); expect(call).not.toHaveBeenCalled();
+  view.rerender(panel(true));
+  await act(async () => {});
+  expect(screen.getByRole("button", { name: "Close terminal" })).toBeEnabled();
+  const starts = () => call.mock.calls.filter(([method]) => method === "session.terminal.start").length;
+  expect(starts()).toBe(1);
+  fireEvent.click(screen.getByRole("button", { name: "Close terminal" }));
+  await act(async () => {});
+  expect(screen.getByRole("button", { name: "Start terminal" })).toBeEnabled();
+  await act(async () => { statuses.forEach(handler => handler("connected")); });
+  expect(starts()).toBe(1);
+  view.rerender(panel(false)); view.rerender(panel(true)); await act(async () => {});
+  expect(starts()).toBe(2);
+  snapshot = { ...snapshot!, running: false, exitCode: 0 };
+  await act(async () => event({ event: "session.terminal", payload: { ...snapshot, threadId: "probe" } }));
+  expect(screen.getByRole("button", { name: "Start terminal" })).toBeEnabled();
+  await act(async () => { statuses.forEach(handler => handler("connected")); });
+  expect(starts()).toBe(2);
+});
+
+it("does not interpret a failed query as empty or retry auto-start after reconnect", async () => {
+  let status!: (status: "connected" | "disconnected") => void;
+  const call = vi.fn(async (method: string) => {
+    if (method === "session.terminal.subscribe" && call.mock.calls.length === 1) throw new Error("Query failed");
+    return null;
+  });
+  render(createElement(SessionTerminal, { client: { call, onStatus: handler => { status = handler; return () => {}; } }, threadId: "probe" }));
+  await act(async () => {});
+  expect(screen.getByRole("alert")).toHaveTextContent("Query failed");
+  await act(async () => status("connected"));
+  expect(call.mock.calls.filter(([method]) => method === "session.terminal.start")).toHaveLength(0);
+});
+
+it("uses a fresh query after hiding/reopening during subscription, and does not spawn while hidden", async () => {
+  let finish!: (value: null) => void;
+  const call = vi.fn().mockImplementation(async (method: string) => method === "session.terminal.subscribe" ? null : {});
+  call.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  const client = { call };
+  const panel = (active: boolean) => createElement(SessionTerminal, { client, threadId: "probe", active });
+  const view = render(panel(true)); await act(async () => {});
+  view.rerender(panel(false)); await act(async () => finish(null));
+  expect(call.mock.calls.filter(([method]) => method === "session.terminal.start")).toHaveLength(0);
+  // Keep the server running after start, as the real start contract does.
+  call.mockImplementation(async (method: string) => method === "session.terminal.subscribe" ? { handle: "existing", running: true, exitCode: null, offset: 0, dataBase64: "" } : {});
+  view.rerender(panel(true)); await act(async () => {});
+  expect(screen.getByRole("button", { name: "Close terminal" })).toBeEnabled();
+  expect(call.mock.calls.filter(([method]) => method === "session.terminal.start")).toHaveLength(0);
+});
+
+
+it("waits for a pending Close before deciding an empty reopening needs a new terminal", async () => {
+  let snapshot = { handle: "first", running: true, exitCode: null as number | null, offset: 0, dataBase64: "" };
+  let finish!: () => void;
+  const call = vi.fn(async (method: string) => {
+    if (method === "session.terminal.stop") {
+      snapshot = { ...snapshot, running: false, exitCode: 0 };
+      await new Promise<void>(resolve => { finish = resolve; });
+    }
+    if (method === "session.terminal.start") snapshot = { ...snapshot, handle: "second", running: true, exitCode: null };
+    return snapshot;
+  });
+  const client = { call };
+  const panel = (active: boolean) => createElement(SessionTerminal, { client, threadId: "probe", active });
+  const view = render(panel(true)); await act(async () => {});
+  fireEvent.click(screen.getByRole("button", { name: "Close terminal" }));
+  view.rerender(panel(false)); view.rerender(panel(true)); await act(async () => {});
+  expect(call.mock.calls.filter(([method]) => method === "session.terminal.start")).toHaveLength(0);
+  await act(async () => finish());
+  expect(call.mock.calls.filter(([method]) => method === "session.terminal.start")).toHaveLength(1);
+  expect(screen.getByRole("button", { name: "Close terminal" })).toBeEnabled();
+});
+
+it("ignores an old empty response after reopening and starts once from the fresh empty query", async () => {
+  let finish!: (value: null) => void;
+  let snapshot: { handle: string; running: boolean; exitCode: null; offset: number; dataBase64: string } | null = null;
+  const call = vi.fn(async (method: string) => {
+    if (method === "session.terminal.start") snapshot = { handle: "fresh", running: true, exitCode: null, offset: 0, dataBase64: "" };
+    return snapshot;
+  });
+  call.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  const client = { call };
+  const panel = (active: boolean) => createElement(SessionTerminal, { client, threadId: "probe", active });
+  const view = render(panel(true)); await act(async () => {});
+  view.rerender(panel(false)); view.rerender(panel(true));
+  await act(async () => finish(null));
+  const methods = call.mock.calls.map(([method]) => method);
+  const start = methods.indexOf("session.terminal.start");
+  expect(methods.slice(0, start).filter(method => method === "session.terminal.subscribe")).toHaveLength(2);
+  expect(methods.filter(method => method === "session.terminal.start")).toHaveLength(1);
+  expect(screen.getByRole("button", { name: "Close terminal" })).toBeEnabled();
+});
