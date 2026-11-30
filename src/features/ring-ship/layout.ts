@@ -288,5 +288,5 @@ export const PUBLIC_DESCRIPTIONS: Record<CabinKind, string> = {
   garden: "A rainforest habitat with layered tree canopies, broad leaves, ferns, and vines around water and paths.", hydroponics: "Hydroponic beds, grow lights, and circulating water for growing food.",
   canteen: "Crew dining tables, kitchen, and coffee area.", gym: "A shared cabin for running, strength training, and exercise.", servers: "Rows of server racks, overhead cooling fans, cooling pipes, and maintenance terminals with a central service aisle.",
   maintenance: "Tools, spare parts, and ship repairs.", lounge: "A shared space for stargazing, rest, and conversation.",
-  cargo: "Storage for ship supplies and spare equipment.", observatory: "A shared observation cabin for stars and distant routes.", quarters: "Compact sleeping capsules. Idle crew rest here after one hour and wake when assigned a task.",
+  cargo: "Storage for ship supplies and spare equipment.", observatory: "A shared observation cabin for stars and distant routes.", quarters: "Compact sleeping capsules. Idle crew rest here after 24 hours and wake when assigned a task.",
 };
