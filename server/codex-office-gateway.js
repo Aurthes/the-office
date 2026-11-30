@@ -261,7 +261,7 @@ delivery = new OfficeDelivery({ directory,
   canSend: id => bufferRefresh?.active.get(id)?.deliveryUID ? true : delegation.canSend(id),
   send: (id, message, requestId, context, urgent, originalInputs) => controls.send(id, message, requestId, [], {
     onlyIfIdle: !urgent && !bufferRefresh?.active.get(id)?.deliveryUID, replyContext: context,
-    ...(bufferRefresh?.active.get(id)?.deliveryUID ? { dispatchGuard: () => { const fence = bufferRefresh.active.get(id); if (!fence) throw new Error("Continuation operation ended before dispatch"); bufferRefresh.dispatchGuard(fence); } } : {}),
+    ...(bufferRefresh?.active.get(id)?.deliveryUID ? { bufferContinuation: true, dispatchGuard: () => { const fence = bufferRefresh.active.get(id); if (!fence) throw new Error("Continuation operation ended before dispatch"); bufferRefresh.dispatchGuard(fence); } } : {}),
     originalInputs,
     usage: { purpose: "collaboration_mixed", trigger: "agentMessage", deliveryId: requestId },
   }),

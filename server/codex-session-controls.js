@@ -489,7 +489,7 @@ class CodexSessionControls {
     if (inFlight) { if (inFlight.threadId !== id || (inFlight.recoveryOf || null) !== (options.userSend.recoveryOf || null) || inFlight.hash !== crypto.createHash('sha256').update(JSON.stringify(payload)).digest('hex')) throw new Error('Send request ID has different content'); return inFlight.promise; }
     const continuingQueue = previous && options.userSend.queuedFor && previous.queuedFor === options.userSend.queuedFor && previous.state === 'saved' && !previous.dispatchedAt && !journal.needsReview(previous);
     if (previous && !continuingQueue) { this.options.refreshSettled?.(id, requestId); if ((previous.recoveryOf || null) !== (options.userSend.recoveryOf || null)) throw Object.assign(new Error('Send request ID has a different recovery intent'), { code: 'USER_SEND_CONFLICT' }); return journal.receipt(previous); }
-    if (this.sends.has(requestId)) throw Object.assign(new Error('Send request ID already belongs to another dispatch'), { code: 'USER_SEND_CONFLICT' });
+    if (!options.bufferContinuation && this.sends.has(requestId)) throw Object.assign(new Error('Send request ID already belongs to another dispatch'), { code: 'USER_SEND_CONFLICT' });
     if (refreshBlock) throw Object.assign(new Error(typeof refreshBlock === "string" ? refreshBlock : "Session refresh is preparing. Nothing was sent; keep your draft."), { code: "SESSION_REFRESHING" });
     if (continuingQueue) journal.bindQueued(id, requestId, options.userSend.queuedFor, { epoch: this.state(id).historyEpoch, nativeThreadId: this.options.nativeThread?.(id) });
     // Claim this exact request before lifecycle preparation can yield. No journal
@@ -538,7 +538,7 @@ class CodexSessionControls {
     const prepared = this.options.composer ? await this.options.composer.prepare(id, text, references) : { text, items: [] };
     return [...await messageInput(prepared.text, attachments, id), ...prepared.items];
   }
-  async sendInput(id, text, requestId, attachments = [], { resumeInterrupted = false, onlyIfIdle = false, automaticRetry = null, references = [], replyContext = null, usage = null, editTransaction = null, userSend = null, journalPayload = null, preparedInput = null, originalInputs = null, continuation = false, dispatchGuard = null } = {}) {
+  async sendInput(id, text, requestId, attachments = [], { resumeInterrupted = false, onlyIfIdle = false, automaticRetry = null, references = [], replyContext = null, usage = null, editTransaction = null, userSend = null, journalPayload = null, preparedInput = null, originalInputs = null, continuation = false, dispatchGuard = null, bufferContinuation = false } = {}) {
     this.requireReady();
     const assertDispatch = () => {
       try { dispatchGuard?.(); }
@@ -551,7 +551,9 @@ class CodexSessionControls {
     const input = preparedInput || await this.prepareInput(id, text, attachments, references);
     if (typeof requestId !== "string" || requestId.length > 100 || !requestId) throw new Error("缺少发送请求 ID");
     assertDispatch();
-    const prior = this.sends.get(requestId);
+    // Buffered continuation accepts repeated messages. Keep the shared cache
+    // for its normal consumers (including Edit), but never read it to dedupe this path.
+    const prior = bufferContinuation ? null : this.sends.get(requestId);
     if (prior) {
       if (userSend) throw Object.assign(new Error('Send request ID already belongs to another dispatch'), { code: 'USER_SEND_CONFLICT' });
       if (prior.id !== id || prior.resumeInterrupted !== resumeInterrupted || prior.hash !== crypto.createHash("sha256").update(JSON.stringify(input)).digest("hex")) throw new Error("发送请求 ID 冲突");

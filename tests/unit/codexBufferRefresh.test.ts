@@ -176,7 +176,7 @@ function nativeHarness(f: ReturnType<typeof fixture>, firstACK = Promise.resolve
   };
   const delivery = new OfficeDelivery({ directory: f.root, sources: () => [], update: () => {}, canSend: async (id: string) => !real.state(id).recovery.stopped || Boolean(f.buffer.active.get(id)?.deliveryUID),
     send: (id: string, message: string, requestId: string, context: object, _urgent: boolean, originalInputs: object[]) => real.send(id, message, requestId, [], {
-      originalInputs, replyContext: context, ...(f.buffer.active.get(id)?.deliveryUID ? { dispatchGuard: () => f.buffer.dispatchGuard(f.buffer.active.get(id)) } : {}),
+      originalInputs, replyContext: context, ...(f.buffer.active.get(id)?.deliveryUID ? { bufferContinuation: true, dispatchGuard: () => f.buffer.dispatchGuard(f.buffer.active.get(id)) } : {}),
     }), receipt: async () => null,
   });
   f.buffer.delivery = delivery;
@@ -374,4 +374,31 @@ it.each([false, true])("lost ACK stays honestly unknown when the bounded send en
   expect(f.row.refreshOperations[f.input.requestId]).toMatchObject({ status: "uncertain", oldConversationUsable: false });
   expect(f.journal.recent(f.row.id).some((input: { uid: string }) => input.uid === "original")).toBe(true);
   h.delivery.close(); h.real.close();
+});
+
+it("T273 continuation never reads the shared sends cache for dispatch or outcome", async () => {
+  const f = fixture(), h = nativeHarness(f);
+  vi.spyOn(h.real.sends, "get").mockImplementation(() => { throw Error("T273 must not consult sends cache"); });
+  vi.spyOn(h.real.sends, "has").mockImplementation(() => { throw Error("T273 must not dedupe through sends cache"); });
+  await f.buffer.request(f.input); h.mail("cache-independent");
+  await f.buffer.queueUser(f.row.id, "human fragment", "cache-independent-human", [], { userSend: {} });
+  await f.complete();
+  expect(f.row.refreshOperations[f.input.requestId].status).toBe("completed");
+  expect(h.requests.map(request => request.uids)).toEqual([["cache-independent"], ["cache-independent-human"]]);
+  h.delivery.close(); h.real.close();
+});
+it("the scoped continuation sender permits repeat payloads while normal send dedup remains in place", async () => {
+  const { CodexSessionControls } = require("../../server/codex-session-controls");
+  const calls: string[] = [], client = { ready: true, call: vi.fn(async (method: string) => {
+    if (method === "thread/turns/list") return { data: [] };
+    if (["turn/start", "turn/steer"].includes(method)) { calls.push(method); return { turn: { id: "turn" }, turnId: "turn" }; }
+    return {};
+  }) };
+  const controls = new CodexSessionControls(client);
+  await controls.send("employee", "selected payload", "same-message", [], { bufferContinuation: true });
+  await controls.send("employee", "selected payload", "same-message", [], { bufferContinuation: true });
+  expect(calls).toHaveLength(2);
+  await controls.send("employee", "normal", "normal-message"); await controls.send("employee", "normal", "normal-message");
+  expect(calls).toHaveLength(3);
+  controls.close();
 });

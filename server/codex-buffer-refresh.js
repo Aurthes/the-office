@@ -179,7 +179,7 @@ class CodexBufferRefresh {
       fence.dispatchRequestId = dispatchRequestId;
       receipt = await this.refresh.controls.send(id,
         "Continue from the original buffered messages supplied in this context, starting at the selected UID. Preserve their original source and question links.", dispatchRequestId, [], {
-          dispatchGuard: () => this.dispatchGuard(fence), continuation: true, replyContext: fence.originContext, usage: { purpose: "chat_work", trigger: "refreshFrom", originId: fence.id },
+          bufferContinuation: true, dispatchGuard: () => this.dispatchGuard(fence), continuation: true, replyContext: fence.originContext, usage: { purpose: "chat_work", trigger: "refreshFrom", originId: fence.id },
         });
     }
     const actualDispatchRequestId = fence.dispatchRequestId || dispatchRequestId;
@@ -245,7 +245,7 @@ class CodexBufferRefresh {
   }
   sendQueued(fence, queued) {
     return this.refresh.controls.send(fence.employeeId, queued.payload.message, queued.id, queued.payload.attachments, {
-      dispatchGuard: () => this.dispatchGuard(fence), references: queued.payload.references, userSend: { sourcePurpose: queued.payload.sourcePurpose, queuedFor: fence.id },
+      bufferContinuation: true, dispatchGuard: () => this.dispatchGuard(fence), references: queued.payload.references, userSend: { sourcePurpose: queued.payload.sourcePurpose, queuedFor: fence.id },
     });
   }
   fail(fence, failure) {
