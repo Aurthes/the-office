@@ -348,3 +348,7 @@
 .session-toolbox h2 { font-weight: 600; }
 .session-toolbox .department-asset > p { overflow-wrap: anywhere; }
 .session-toolbox [role=alert] { color: #f2b8b5; }
+
+.session-action-back.session-subagent-toggle { background: #173c63; color: #c7e5ff; border-color: #409df080; }
+.session-action-back.session-subagent-toggle svg { color: #8fcfff; }
+.session-action-back.session-subagent-toggle:hover { background: #205184; border-color: #69b9ff; color: #eef8ff; }

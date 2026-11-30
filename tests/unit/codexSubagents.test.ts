@@ -124,7 +124,7 @@ it("lists direct children from owned parents using DB-only current runtime state
   expect(f.publish.mock.calls.at(-1)?.[1]).toMatchObject({ status: "shutdown" });
 });
 it("does not let a delayed list overwrite a newer completion and rejects owner changes", async () => {
-  const f = fixture(); let resolve!: (v: unknown) => void;
+  const f = fixture(); let resolve!: (v: Record<string, unknown>) => void;
   f.native.call.mockImplementation(() => new Promise(r => { resolve = r; }));
   const pending = f.service.list({ threadId: "employee" });
   f.service.observe({ method: "thread/status/changed", params: { threadId: "child", status: { type: "idle" } } });
@@ -156,7 +156,7 @@ it("rejects foreign list rows and a native gap during a snapshot", async () => {
 });
 
 it("retains authoritative turn completion during first pending snapshot before any edge is known", async () => {
-  const f = fixture(); let resolve!: (v: unknown) => void;
+  const f = fixture(); let resolve!: (v: Record<string, unknown>) => void;
   f.native.call.mockImplementation(() => new Promise(r => { resolve = r; }));
   const page = f.service.list({ threadId: "employee" });
   f.service.observe({ method: "turn/completed", params: { threadId: "child", turn: { id: "ct", status: "completed" } } });

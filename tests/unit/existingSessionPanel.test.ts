@@ -505,3 +505,11 @@ it("chooses Workspace views before mounting a panel, keeps drafts and supports r
   expect(input).toHaveValue("Keep this draft");
   expect(call.mock.calls.some(([method]) => method.startsWith("session.workspace.") || method === "session.send")).toBe(false);
 });
+
+it("places the active subagent menu beside Workspace, removes only Focus entry and retains header content", async () => {
+  const call = vi.fn(async (method: string) => method === "session.inspect" ? { ...metadata(), controlsAvailable: true } : method === "session.subagent.list" ? { threadId: "original", agents: [{ parentThreadId: "parent", childThreadId: "child", title: "Ada", status: "running" }] } : method === "session.history" ? page("History", null) : { connected: true, items: [], approvals: [], activeTurnId: null });
+  await act(async () => { render(React.createElement(ExistingSessionPanel, { client: { call }, threadId: "original", focusMode: true, onToggleFocus: vi.fn(), headerEnd: React.createElement("span", null, "Extra header") })); });
+  const workspace = screen.getByRole("button", { name: "Workspace" }), subagents = screen.getByRole("button", { name: "Active subagents" });
+  expect(workspace.compareDocumentPosition(subagents) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Focus mode" })).toBeNull(); expect(screen.getByText("Extra header")).toBeTruthy();
+});

@@ -1,7 +1,7 @@
 "use client";
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
-import { ArrowRightLeft, ArrowLeft, ChevronRight, CopyPlus, ExternalLink, Focus, LogOut, MoreHorizontal, SlidersHorizontal, PencilLine, UserRound } from "lucide-react";
+import { ArrowRightLeft, ArrowLeft, ChevronRight, CopyPlus, ExternalLink, LogOut, MoreHorizontal, SlidersHorizontal, PencilLine, UserRound } from "lucide-react";
 import type { OrganizationView } from "@/lib/office/organization";
 import type { CharacterMode } from "@/features/ring-ship/DuckCharacterPanel";
 import type { AgentAvatarProfile } from "@/lib/avatars/profile";
@@ -18,7 +18,7 @@ import { SessionWorkspace, type WorkspaceViewRequest } from "./SessionWorkspace"
 import { SessionListDivider } from "./SessionListDivider";
 import type { SessionAsset } from "./SessionControls";
 import { SessionVoiceHistory } from "./SessionVoice";
-import { SessionSubagents } from "./SessionSubagents";
+import { SessionSubagents, SubagentMenu } from "./SessionSubagents";
 import { SessionTranscript } from "./SessionTranscript";
 import { useUiText } from "@/lib/i18n/ui-language";
 import { OfficeCodexAccount } from "./OfficeCodexAccount";
@@ -45,7 +45,7 @@ function reconcileLocalSends(messages: Message[]) {
   return messages.filter(message => !message.delivery || !received.has(message.clientId));
 }
 
-export function ExistingSessionPanel({ client, threadId, active = true, focusMode = false, onToggleFocus, onReturnToEarth, returnDisabled, avatarProfile, agentStatus, agentModel, onSaveCharacter, agentName, onSessionRenamed, onOpenWorkspace, onOpenThread, onFork, forkDisabled, headerStart, headerEnd, projects = [], voice, organization, messageTarget, onCloseMessage, interfacePreset = "standard", onSaveInterfacePreset, onOpenTeaserBoard, taskProgress, externalSends, onExternalReceipt, noteAgents, gateway, connected }: {
+export function ExistingSessionPanel({ client, threadId, active = true, onReturnToEarth, returnDisabled, avatarProfile, agentStatus, agentModel, onSaveCharacter, agentName, onSessionRenamed, onOpenWorkspace, onOpenThread, onFork, forkDisabled, headerStart, headerEnd, projects = [], voice, organization, messageTarget, onCloseMessage, interfacePreset = "standard", onSaveInterfacePreset, onOpenTeaserBoard, taskProgress, externalSends, onExternalReceipt, noteAgents, gateway, connected }: {
   client: SessionClient;
   active?: boolean;
   focusMode?: boolean;
@@ -375,15 +375,13 @@ export function ExistingSessionPanel({ client, threadId, active = true, focusMod
         {data?.id === threadId ? <p className="mt-1 truncate text-xs text-white/45">{data.project}</p> : null}
       </div>
       <div className="flex shrink-0 items-center gap-1">
-        {onToggleFocus ? <button type="button" aria-label={t("Focus mode")} aria-pressed={focusMode} onClick={onToggleFocus}
-          title={t(focusMode ? "Focus on: keep this session until switched off" : "Keep this session open beyond the 15-minute cache")}
-          className="session-action-back session-focus-toggle"><Focus size={15} /><span className="hidden sm:inline">{t("Focus")}</span></button> : null}
         <AgentInterfaceActions preset={interfacePreset} onOpenBoard={onOpenTeaserBoard} placement="inline" />
         {characterOpen ? <button type="button" onClick={() => setCharacterMode("chat")} className="session-action-back"><ArrowLeft size={14} />{t("Back to chat")}</button> : null}
         {!characterOpen ? <WorkspaceMenu key={threadId} disabled={!data?.controlsAvailable} terminalAvailable={data?.terminalAvailable} hasTaskProgress={!!taskProgress} onSelect={tab => {
           setWorkspaceView(previous => ({ tab, sequence: (previous?.sequence || 0) + 1 }));
           setWorkspaceOpen(true); onOpenWorkspace?.();
         }} /> : null}
+        {!characterOpen ? <SubagentMenu /> : null}
         <details className="session-actions relative" aria-label={t("Session information")}>
           <summary aria-label={t("Session information")} className="session-actions-trigger"><MoreHorizontal size={18} aria-hidden="true" /></summary>
           <div className="session-actions-popover">

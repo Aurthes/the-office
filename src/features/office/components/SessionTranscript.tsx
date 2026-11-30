@@ -1,6 +1,5 @@
 "use client";
 import { memo, useState } from "react";
-import { SubagentCard } from "./SessionSubagents";
 import { GitFork } from "lucide-react";
 import type { LiveSessionItem, ReplySource, ReplyContext, WorkActivity } from "./SessionControls";
 import { SessionMarkdown } from "./SessionMarkdown";
@@ -131,18 +130,14 @@ function WorkProcess({ items, defaultOpen, highlightedMessageId, onOpenQuestion,
 
 export const SessionTranscript = memo(function SessionTranscript({ messages, activeTurnId = null, recoveryStatus, workActivity, onForkFrom, forkDisabled = false, highlightedMessageId, onOpenQuestion }: { messages: LiveSessionItem[]; activeTurnId?: string | null; recoveryStatus?: string | null; workActivity?: WorkActivity | null; onForkFrom?: (lastTurnId: string) => void; forkDisabled?: boolean; highlightedMessageId?: string; onOpenQuestion?: (source: ReplySource) => void }) {
   const t = useUiText();
-  const visible = messages.filter(message => message.source !== "voice" && message.source !== "voice-delegation");
+  const visible = messages.filter(message => message.source !== "voice" && message.source !== "voice-delegation" && !message.collaboration);
   const answeredTurns = new Set(visible.filter(message => message.role === "assistant" && message.phase === "final_answer").map(message => message.turnId));
   const forkPoints = new Map<string, string>();
   for (const message of visible) {
     if (message.turnId && message.turnId !== activeTurnId && message.role === "assistant" && message.source !== "voice" && message.phase !== "commentary" && message.phase !== "partial_answer") forkPoints.set(message.turnId, message.id);
   }
-  const blocks: ({ message: LiveSessionItem } | { group: { id: string; turnId?: string; items: LiveSessionItem[] } } | { collaboration: LiveSessionItem[] })[] = [];
+  const blocks: ({ message: LiveSessionItem } | { group: { id: string; turnId?: string; items: LiveSessionItem[] } })[] = [];
   for (const message of visible) {
-    if (message.collaboration) {
-      blocks.push({ collaboration: [message] });
-      continue;
-    }
     if (message.role === "user" && !visibleUserText(message.content).trim() && !message.assets?.some(asset => asset.inline || asset.attached) && !message.attachmentNames?.length) continue;
     if (message.role === "tool" || message.phase === "commentary") {
       // Steers share a turn ID. Only adjacent work belongs in the same box,
@@ -157,7 +152,6 @@ export const SessionTranscript = memo(function SessionTranscript({ messages, act
   const tail = blocks.at(-1);
   if (activeTurnId && !answeredTurns.has(activeTurnId) && !(tail && "group" in tail && tail.group.turnId === activeTurnId)) blocks.push({ group: { id: `active:${activeTurnId}`, turnId: activeTurnId, items: [] } });
   return <>{blocks.map(block => {
-    if ("collaboration" in block) return <div key={`subagents:${block.collaboration[0].id}`} data-message-id={block.collaboration[0].id} data-search-match={block.collaboration[0].id === highlightedMessageId || undefined}><SubagentCard items={block.collaboration} /><MessageTime timestamp={block.collaboration[0].timestamp} /></div>;
     if ("group" in block) {
       const working = block === blocks.at(-1) && block.group.turnId === activeTurnId && !answeredTurns.has(block.group.turnId);
       // Reset the default only when work starts or the official answer begins.

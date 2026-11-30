@@ -2,103 +2,100 @@ import React from "react";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
-import { SessionSubagents, SubagentCard } from "@/features/office/components/SessionSubagents";
+import { SessionSubagents, SubagentMenu } from "@/features/office/components/SessionSubagents";
 import { SessionTranscript } from "@/features/office/components/SessionTranscript";
 import type { LiveSessionItem, SessionClient } from "@/features/office/components/SessionControls";
 vi.mock("@/features/office/components/SessionMarkdown", () => ({ SessionMarkdown: ({ content }: { content: string }) => React.createElement("div", null, content) }));
 afterEach(cleanup);
-const message = (child = "child", status = "running", tool = "spawnAgent"): LiveSessionItem => ({ id: `t:${child}:${tool}`, turnId: "t", role: "tool", content: "", status: "completed", collaboration: { parentThreadId: "parent", itemId: `${child}:${tool}`, tool, callStatus: "completed", prompt: "Review " + child, agents: [{ threadId: child, status }] } });
-const expand = () => { const node = screen.getByLabelText("Subagent collaboration") as HTMLDetailsElement; node.open = true; fireEvent(node, new Event("toggle")); };
-it("shows children independently of collapsed tool logs and retains the parent's final answer", () => {
-  const html = renderToStaticMarkup(React.createElement(SessionTranscript, { messages: [message(), message("other", "errored"), message("child", "completed", "wait"), { id: "final", turnId: "t", role: "assistant", phase: "final_answer", content: "Parent summary" }] }));
-  expect(html.match(/aria-label="Subagent collaboration"/g)).toHaveLength(3);
-  expect(html).toContain(" open"); expect(html).toContain("Parent summary");
-  expect(html).toContain("Call received"); expect(html).toContain("Completed");
-});
-it("shows activity without an earlier spawn and does not invent a child for empty calls", () => {
-  const activity = message("peer", "unknown", "activity");
-  const html = renderToStaticMarkup(React.createElement(SessionTranscript, { messages: [activity] }));
-  expect(html).toContain("Review peer"); expect(html).toContain("Unknown"); expect(html).not.toContain("Work process");
-  activity.collaboration!.agents = [];
-  expect(renderToStaticMarkup(React.createElement(SubagentCard, { items: [activity] }))).toContain("No child identity available yet");
-});
-it("separates failed receipts and completion notifications from child execution", () => {
-  const activity = message("peer", "unknown", "activity");
-  activity.collaboration!.source = "activity";
-  activity.collaboration!.activityKind = "completed";
-  const html = renderToStaticMarkup(React.createElement(SubagentCard, { items: [activity] }));
-  expect(html).toContain("Subagent status update"); expect(html).not.toContain("Call received"); expect(html).toContain("Unknown");
-  activity.collaboration!.source = undefined; activity.collaboration!.activityKind = undefined; activity.collaboration!.callStatus = "failed";
-  expect(renderToStaticMarkup(React.createElement(SubagentCard, { items: [activity] }))).toContain("Call failed");
-  expect(html).not.toContain("Subagent call"); expect(html).not.toContain(">Completed<");
-});
-
-it("keeps collaboration with its originating turn instead of moving it before a later user request", () => {
-  const a = message("one"), b = { ...message("two"), turnId: "next" };
-  const html = renderToStaticMarkup(React.createElement(SessionTranscript, { messages: [{ id: "first", role: "user", content: "First request" }, a, { id: "second", role: "user", content: "Second request" }, b] }));
-  expect(html.indexOf("First request")).toBeLessThan(html.indexOf("Review one"));
-  expect(html.indexOf("Review one")).toBeLessThan(html.indexOf("Second request"));
-  expect(html.indexOf("Second request")).toBeLessThan(html.indexOf("Review two"));
-});
-it("does not let a sibling event suppress the selected child's read status or discard it on reconnect", async () => {
-  let event: ((e: { event: string; payload?: unknown }) => void) | undefined, connection: ((s: "connected" | "connecting" | "disconnected") => void) | undefined;
-  let resolve!: (v: unknown) => void;
-  const client: SessionClient = { call: () => new Promise(r => { resolve = r; }), onEvent: fn => { event = fn; return () => {}; }, onStatus: fn => { connection = fn; return () => {}; } };
-  render(React.createElement(SessionSubagents, { client, threadId: "employee" }, React.createElement(SubagentCard, { items: [message("one"), message("two")] })));
-  expand(); await act(async () => { fireEvent.click(screen.getByText("Review two")); });
-  await act(async () => {
-    event?.({ event: "session.subagent.status", payload: { threadId: "employee", parentThreadId: "parent", childThreadId: "one", status: "completed", observedAt: 1 } });
-    resolve({ threadId: "employee", parentThreadId: "parent", childThreadId: "two", readOnly: true, status: "completed", observedAt: 2, messages: [], nextCursor: null });
-  });
-  expect(screen.getByLabelText("Subagent collaboration")).toHaveTextContent("0 running · 2 completed");
-  act(() => { connection?.("disconnected"); connection?.("connected"); });
-  expect(screen.getByLabelText("Subagent collaboration")).toHaveTextContent("0 running · 2 completed");
-});
-it("loads details only after selection, shows read-only results and ignores another parent's events", async () => {
+const member = (status = "running", childThreadId = "child") => ({ parentThreadId: "parent", childThreadId, title: "Ada", status, observedAt: 1 });
+function fixture(agents = [member()]) {
   let event: ((e: { event: string; payload?: unknown }) => void) | undefined;
-  const call = vi.fn(async () => ({ threadId: "employee", parentThreadId: "parent", childThreadId: "child", readOnly: true, status: "completed", observedAt: 1, messages: [{ id: "result", role: "assistant", phase: "final_answer", content: "Child result" }], nextCursor: null }));
-  const client: SessionClient = { call, onEvent: fn => { event = fn; return () => {}; } };
-  render(React.createElement(SessionSubagents, { client, threadId: "employee" }, React.createElement(SubagentCard, { items: [message()] })));
-  expect(call).not.toHaveBeenCalled(); expand();
-  await act(async () => { fireEvent.click(screen.getByText("Review child")); });
-  expect(call).toHaveBeenCalledExactlyOnceWith("session.subagent.history", expect.objectContaining({ threadId: "employee", parentThreadId: "parent", childThreadId: "child", turnId: "t", itemId: "child:spawnAgent" }));
-  expect(document.querySelector('[role="dialog"]')).toHaveTextContent("Read only"); expect(document.querySelector('[role="dialog"]')).toHaveTextContent("Native thread ID: child"); expect(screen.getByText("Child result")).toBeInTheDocument();
-  act(() => { event?.({ event: "session.subagent.status", payload: { threadId: "another", parentThreadId: "parent", childThreadId: "child", status: "running", observedAt: 2 } }); });
-  expect(screen.getByLabelText("Subagent collaboration")).toHaveTextContent("0 running · 1 completed");
-  fireEvent.click(screen.getByLabelText("Close subagent details")); expect(document.querySelector('[role="dialog"]')).toBeNull();
+  let status: ((s: "connected" | "connecting" | "disconnected") => void) | undefined;
+  let gap: ((g: { expected: number; received: number }) => void) | undefined;
+  const call = vi.fn(async (method: string, params: unknown): Promise<unknown> => {
+    const p = params as Record<string, unknown>;
+    return method === "session.subagent.list" ? { threadId: p.threadId, agents } : { threadId: p.threadId, parentThreadId: "parent", childThreadId: p.childThreadId, readOnly: true, status: "completed", observedAt: 2, messages: [{ id: "result", role: "assistant", content: "Child result" }], nextCursor: null };
+  });
+  const client: SessionClient = { call, onEvent: fn => { event = fn; return () => {}; }, onStatus: fn => { status = fn; return () => {}; }, onGap: fn => { gap = fn; return () => {}; } };
+  const view = () => React.createElement(SessionSubagents, { client, threadId: "employee" }, React.createElement(SubagentMenu));
+  return { call, client, view, event: (payload: unknown, name = "session.subagent.status") => event?.({ event: name, payload }), status: (s: "connected" | "connecting" | "disconnected") => status?.(s), gap: () => gap?.({ expected: 1, received: 3 }) };
+}
+it("removes all collaboration from chat rather than putting it into Work process", () => {
+  const messages: LiveSessionItem[] = ["spawnAgent", "activity", "wait"].map(tool => ({ id: tool, role: "tool", content: "PRIVATE CALL ROW", collaboration: { parentThreadId: "parent", itemId: tool, tool, prompt: "subagent task", agents: [{ threadId: "child", status: "running" }] } }));
+  messages.push({ id: "final", role: "assistant", phase: "final_answer", content: "Parent summary" });
+  const html = renderToStaticMarkup(React.createElement(SessionTranscript, { messages }));
+  expect(html).toContain("Parent summary"); expect(html).not.toContain("PRIVATE CALL ROW"); expect(html).not.toContain("Work process"); expect(html).not.toContain("Subagent collaboration");
 });
-it("keeps late detail responses with their selected child instead of replacing a newer selection", async () => {
-  const pending: ((v: unknown) => void)[] = [];
-  const client: SessionClient = { call: () => new Promise(resolve => { pending.push(resolve); }) };
-  render(React.createElement(SessionSubagents, { client, threadId: "employee" }, React.createElement(SubagentCard, { items: [message("one"), message("two")] })));
-  expand();
-  await act(async () => { fireEvent.click(screen.getByText("Review one")); });
-  await act(async () => { fireEvent.click(screen.getByLabelText("Close subagent details")); fireEvent.click(screen.getByText("Review two")); });
-  const page = (child: string) => ({ threadId: "employee", parentThreadId: "parent", childThreadId: child, readOnly: true, status: "completed", observedAt: 1, messages: [{ id: child, role: "assistant", content: "Result " + child }], nextCursor: null });
-  await act(async () => { pending[1](page("two")); pending[0](page("one")); });
-  expect(document.querySelector('[role="dialog"]')).toHaveTextContent("Result two"); expect(screen.queryByText("Result one")).toBeNull();
+it.each([{ agents: [] }, { agents: [member("unknown")] }, { agents: [member("idle")] }, { agents: [member("notLoaded")] }])("hides the button without confirmed active members %j", async ({ agents }) => {
+  const f = fixture(agents); await act(async () => { render(f.view()); });
+  expect(screen.queryByRole("button", { name: "Active subagents" })).toBeNull();
+});
+it("first-loads active children without spawn history and reads details only on selection using native proof", async () => {
+  const f = fixture(); await act(async () => { render(f.view()); });
+  expect(f.call).toHaveBeenCalledExactlyOnceWith("session.subagent.list", { threadId: "employee" });
+  fireEvent.click(screen.getByRole("button", { name: "Active subagents" }));
+  await act(async () => { fireEvent.click(screen.getByRole("menuitem")); });
+  expect(f.call).toHaveBeenLastCalledWith("session.subagent.history", { threadId: "employee", parentThreadId: "parent", childThreadId: "child", proof: "native-parent", title: "Ada" });
+  expect(screen.getByRole("dialog")).toHaveTextContent("Read only"); expect(screen.getByRole("dialog")).toHaveTextContent("Child result");
+});
+it("removes terminal children and re-adds confirmed reuse while ignoring history and foreign events", async () => {
+  const f = fixture(); await act(async () => { render(f.view()); });
+  act(() => f.event({ threadId: "foreign", ...member("completed") }));
+  expect(screen.getByRole("button", { name: "Active subagents" })).toBeTruthy();
+  act(() => f.event({ threadId: "employee", ...member("completed") }));
+  expect(screen.queryByRole("button", { name: "Active subagents" })).toBeNull();
+  act(() => f.event({ threadId: "employee", ...member(), historicalCall: true }));
+  expect(screen.queryByRole("button", { name: "Active subagents" })).toBeNull();
+  act(() => f.event({ threadId: "employee", ...member() }));
+  expect(screen.getByRole("button", { name: "Active subagents" })).toBeTruthy();
+  act(() => f.event({ threadId: "employee", ...member("interrupted") }));
+  expect(screen.queryByRole("button", { name: "Active subagents" })).toBeNull();
+});
+it("invalidates active certainty on disconnect, restores on reconnect, and newer completion beats pending snapshot", async () => {
+  const f = fixture(); await act(async () => { render(f.view()); });
+  act(() => f.status("disconnected")); expect(screen.queryByRole("button", { name: "Active subagents" })).toBeNull();
+  let resolve!: (v: unknown) => void; f.call.mockImplementationOnce(() => new Promise(r => { resolve = r; }));
+  act(() => f.status("connected"));
+  act(() => f.event({ threadId: "employee", ...member("completed") }));
+  await act(async () => { resolve({ threadId: "employee", agents: [member()] }); });
+  expect(screen.queryByRole("button", { name: "Active subagents" })).toBeNull();
+  await act(async () => { f.gap(); });
+  expect(screen.getByRole("button", { name: "Active subagents" })).toBeTruthy();
+});
+it("preserves a new reuse during delayed idle snapshot and drops an old employee response", async () => {
+  const f = fixture([]); let resolve!: (v: unknown) => void;
+  f.call.mockImplementationOnce(() => new Promise(r => { resolve = r; }));
+  let view!: ReturnType<typeof render>; act(() => { view = render(f.view()); });
+  act(() => f.event({ threadId: "employee", ...member() }));
+  await act(async () => { resolve({ threadId: "employee", agents: [member("idle")] }); });
+  expect(screen.getByRole("button", { name: "Active subagents" })).toBeTruthy();
+  f.call.mockImplementationOnce(() => new Promise(r => { resolve = r; })); act(() => f.gap());
+  await act(async () => { view.rerender(React.createElement(SessionSubagents, { key: "other", client: f.client, threadId: "other" }, React.createElement(SubagentMenu))); });
+  await act(async () => { resolve({ threadId: "employee", agents: [member()] }); });
+  expect(screen.queryByRole("button", { name: "Active subagents" })).toBeNull();
+});
+it("supports Escape, keyboard focus, outside close, and keeps details failures read only", async () => {
+  const f = fixture(); await act(async () => { render(f.view()); });
+  const button = screen.getByRole("button", { name: "Active subagents" }); fireEvent.keyDown(button, { key: "ArrowDown" });
+  expect(screen.getByRole("menuitem")).toHaveFocus(); fireEvent.keyDown(screen.getByRole("menuitem"), { key: "Escape" });
+  expect(screen.queryByRole("menu")).toBeNull(); expect(button).toHaveFocus();
+  fireEvent.click(button); fireEvent.pointerDown(document.body); expect(screen.queryByRole("menu")).toBeNull();
+  f.call.mockRejectedValueOnce(Error("Native parent changed")); fireEvent.click(button);
+  await act(async () => { fireEvent.click(screen.getByRole("menuitem")); });
+  expect(screen.getByRole("dialog")).toHaveTextContent("Read only"); expect(screen.getByRole("alert")).toHaveTextContent("Native parent changed");
 });
 
-it("uses icons and readable path labels, with stable disambiguation and no raw path or ID on cards", () => {
-  const a = message("native-id-one"), b = message("native-id-two"), c = message("native-id-three");
-  a.collaboration!.prompt = "/root/review_worker"; b.collaboration!.prompt = "/root/review_worker"; c.collaboration!.prompt = "";
-  const element = React.createElement(SubagentCard, { items: [a,b,c] });
-  const html = renderToStaticMarkup(element);
-  expect(html).toContain("Review worker · 1"); expect(html).toContain("Review worker · 2"); expect(html).toContain("Subagent 3");
-  expect(html).toContain("lucide-bot"); expect(html).not.toContain("/root/"); expect(html).not.toContain("native-id-");
-  expect(renderToStaticMarkup(element)).toBe(html);
+it("reloads on conversation reset and rejects a late snapshot from before the reset", async () => {
+  const f = fixture([]); let resolve!: (v: unknown) => void;
+  f.call.mockImplementationOnce(() => new Promise(r => { resolve = r; }));
+  act(() => { render(f.view()); });
+  await act(async () => { f.event({ threadId: "employee", historyEpoch: "new" }, "session.historyReset"); });
+  await act(async () => { resolve({ threadId: "employee", agents: [member()] }); });
+  expect(screen.queryByRole("button", { name: "Active subagents" })).toBeNull();
 });
-
-it("shows reuse at its own position and opens details with that event's proof", async () => {
-  const reuse = message("child", "unknown", "activity");
-  reuse.id = "reuse-item"; reuse.turnId = "reuse-turn"; reuse.collaboration!.itemId = "reuse-proof";
-  const call = vi.fn(async () => ({ threadId: "employee", parentThreadId: "parent", childThreadId: "child", readOnly: true, status: "unknown", observedAt: 1, messages: [], nextCursor: null }));
-  const { container } = render(React.createElement(SessionSubagents, { client: { call }, threadId: "employee" }, React.createElement(SessionTranscript, { messages: [{ id: "before", role: "user", content: "Before reuse" }, reuse, { id: "after", role: "user", content: "After reuse" }] })));
-  const html = container.innerHTML;
-  expect(html.indexOf("Before reuse")).toBeLessThan(html.indexOf("reuse-item"));
-  expect(html.indexOf("reuse-item")).toBeLessThan(html.indexOf("After reuse"));
-  expect(container.querySelector('details[aria-label="Subagent collaboration"]')).toHaveAttribute("open");
-  expect(call).not.toHaveBeenCalled();
-  await act(async () => { fireEvent.click(screen.getByText("Review child")); });
-  expect(call).toHaveBeenCalledExactlyOnceWith("session.subagent.history", expect.objectContaining({ itemId: "reuse-proof", turnId: "reuse-turn", childThreadId: "child" }));
+it("does not retain stale active certainty after a failed reconnect snapshot", async () => {
+  const f = fixture(); await act(async () => { render(f.view()); });
+  f.call.mockRejectedValueOnce(Error("snapshot unavailable"));
+  await act(async () => { f.gap(); });
+  expect(screen.queryByRole("button", { name: "Active subagents" })).toBeNull();
 });
