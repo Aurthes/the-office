@@ -186,7 +186,10 @@ class OfficeDelivery {
     const message = members.map(row => row.message).join("\n\n---\n\n") + (remaining ? "\n\nOffice inbox: " + remaining + " additional message(s) remain queued." : "");
     let result;
     try {
-      result = await this.send(recipient, message, id, context, Boolean(urgent));
+      result = await this.send(recipient, message, id, context, Boolean(urgent), members.map(row => ({
+        uid: row.id, sourceKind: row.sender?.source === "agent" ? "agent" : row.sender?.source === "user" ? "human" : "office", ...(row.sender?.id ? { senderId: row.sender.id } : {}),
+        payload: { message: row.message, attachments: [], references: [] },
+      })));
     } catch (error) {
       // A transport failure is not evidence that native did not receive it.
       batch.state = "uncertain"; batch.error = String(error.message).slice(0, 500);

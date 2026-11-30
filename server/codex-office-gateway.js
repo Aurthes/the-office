@@ -245,7 +245,9 @@ delegation = new OfficeDelegation({ store, todos, company, stopping: () => stopp
     return !store.isBusy(id) && !store.starting.has(id) && !controls.state(id).retry && !controls.state(id).recovery.stopped
       && !store.pendingQuestions(id).length && !controls.approvalCount(id) && !controls.questions(id).some(q => !q.submitted) && (await account()).loggedIn;
   },
-  send: (id, message, requestId, context, usage) => controls.send(id, message, requestId, [], { onlyIfIdle: true, replyContext: context, usage }),
+  send: (id, message, requestId, context, usage) => controls.send(id, message, requestId, [], { onlyIfIdle: true, replyContext: context, usage,
+    originalInputs: [{ uid: requestId, sourceKind: usage?.senderId ? "agent" : "office", ...(usage?.senderId ? { senderId: usage.senderId } : {}), payload: { message, attachments: [], references: [] } }],
+  }),
 });
 controls.options.idleDispatchAllowed = id => !userSends.blocked(id) && !reservation.held && !stopping && !store.isBusy(id) && !store.starting.has(id)
   && voice.active?.threadId !== id && !workspace.snapshot(id)?.running
@@ -255,8 +257,9 @@ delivery = new OfficeDelivery({ directory,
   update: (member, state, error) => todos.delivery(member.taskId, member.id, state, error),
   stopping: () => stopping || reservation.held,
   canSend: id => delegation.canSend(id),
-  send: (id, message, requestId, context, urgent) => controls.send(id, message, requestId, [], {
+  send: (id, message, requestId, context, urgent, originalInputs) => controls.send(id, message, requestId, [], {
     onlyIfIdle: !urgent, replyContext: context,
+    originalInputs,
     usage: { purpose: "collaboration_mixed", trigger: "agentMessage", deliveryId: requestId },
   }),
   receipt: async (id, requestId) => {

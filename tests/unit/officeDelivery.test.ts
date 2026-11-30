@@ -12,7 +12,7 @@ function fixture() {
   let idle = false;
   type Source = { id: string; recipient: string; sender?: { id: string; name?: string }; message?: string; context?: Record<string, unknown>; taskId?: string; phaseId?: string; handoffId?: string; createdAt?: number; state: string; hash: string; error?: string };
   const sources: Source[] = [];
-  const send = vi.fn<(recipient: string, message: string, requestId: string, context: { taskId?: string; deliveries: Array<Record<string, unknown>> }, urgent: boolean) => Promise<{ status: string; turnId: string }>>(async () => ({ status: "started", turnId: "turn" }));
+  const send = vi.fn<(recipient: string, message: string, requestId: string, context: { taskId?: string; deliveries: Array<Record<string, unknown>> }, urgent: boolean, originalInputs: Array<Record<string, unknown>>) => Promise<{ status: string; turnId: string }>>(async () => ({ status: "started", turnId: "turn" }));
   const update = vi.fn((member, state, error) => { const source = sources.find(row => row.id === member.id); if (source) Object.assign(source, { state, error }); });
   const options = { directory, sources: () => sources, update, canSend: async () => idle, send, receipt: vi.fn<(recipient: string, requestId: string) => Promise<{ status: string; turnId: string } | null>>(async () => null) };
   const queue = new OfficeDelivery(options);
@@ -32,6 +32,10 @@ it("persists normal active mail and merges senders and task contexts once, with 
   expect(args[1]).toContain("Second report");
   expect(args[3].taskId).toBeUndefined();
   expect(args[3].deliveries).toHaveLength(2);
+  expect(args[5]).toEqual([
+    expect.objectContaining({ uid: "handoff-mail", sourceKind: "office", senderId: "other", payload: { message: "Second report", attachments: [], references: [] } }),
+    expect.objectContaining({ uid: "one", sourceKind: "agent", senderId: "worker" }),
+  ]);
   expect(args[3].deliveries.find(row => row.deliveryId === "handoff-mail")).toMatchObject({ taskId: "b", phaseId: "b-phase", handoffId: "handoff-b" });
   expect(f.sources[0].state).toBe("sent");
   expect(f.queue.status("worker")[0].status).toBe("sent");

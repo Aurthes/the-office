@@ -532,7 +532,7 @@ class CodexSessionControls {
     const prepared = this.options.composer ? await this.options.composer.prepare(id, text, references) : { text, items: [] };
     return [...await messageInput(prepared.text, attachments, id), ...prepared.items];
   }
-  async sendInput(id, text, requestId, attachments = [], { resumeInterrupted = false, onlyIfIdle = false, automaticRetry = null, references = [], replyContext = null, usage = null, editTransaction = null, userSend = null, journalPayload = null, preparedInput = null } = {}) {
+  async sendInput(id, text, requestId, attachments = [], { resumeInterrupted = false, onlyIfIdle = false, automaticRetry = null, references = [], replyContext = null, usage = null, editTransaction = null, userSend = null, journalPayload = null, preparedInput = null, originalInputs = null } = {}) {
     this.requireReady();
     const userBoundary = userSend ? { epoch: this.state(id).historyEpoch, generation: this.generation(), stop: this.state(id).inputStopVersion || 0 } : null;
     if (editTransaction && this.state(id).editCommit !== editTransaction) throw new Error("This edit transaction is no longer current");
@@ -594,6 +594,14 @@ class CodexSessionControls {
     if (userSend?.recoveryOf && (active || !dispatch.turnStateKnown || dispatch.pendingSends > 1 || dispatch.editCommit || dispatch.editUncertain)) throw new Error('Execution changed before recovery dispatch. Input remains saved; inspect it before resending.');
     if (userBoundary && (this.closed || userBoundary.epoch !== dispatch.historyEpoch || userBoundary.generation !== this.generation() || userBoundary.stop !== (dispatch.inputStopVersion || 0) || this.options.userJournal.unavailable || this.options.userJournal.get(id, requestId)?.state === 'unknown' || (!userSend.recoveryOf && !userSend.acknowledgeUnconfirmed && this.options.userJournal.reviewPending(id, requestId).length))) throw new Error('Delivery state changed before dispatch. Input remains saved; review it before sending.');
     const submittedAt = Date.now();
+    const originals = userSend ? [{ uid: requestId, sourceKind: "human", payload: journalPayload }]: originalInputs;
+    if (originals?.length && this.options.userJournal) {
+      this.options.userJournal.remember(id, requestId, originals, { epoch: dispatch.historyEpoch, nativeThreadId: this.options.nativeThread?.(id) });
+    }
+    // Keep native clientUserMessageId unchanged. The model also needs the original
+    // identities as text: native user role includes human, agent and control input.
+    const dispatchInput = originals?.length ? [...input, { type: "text", text: "<office_message_identity>" + JSON.stringify({ dispatchUID: requestId,
+      messages: originals.map(({ uid, sourceKind, senderId }) => ({ uid, sourceKind, ...(senderId ? { senderId } : {}) })) }) + "</office_message_identity>" }] : input;
     this.options.replyContext?.prepare(id, requestId, replyContext || ((automaticRetry || resumeInterrupted) ? this.options.replyContext.current(id) : null), (automaticRetry || resumeInterrupted) ? "continue" : replyContext ? "handoff" : "user");
     const current = this.state(id);
     const previousTurnId = current.lastTurnId;
@@ -606,7 +614,7 @@ class CodexSessionControls {
       if (userSend) this.options.userJournal?.dispatch(id, requestId, active, this.options.nativeThread?.(id));
       entry.dispatched = true;
       const metadata = automaticRetry || resumeInterrupted ? { trigger: automaticRetry ? "automaticRetry" : "continue", inheritTurnId: automaticRetry?.turnId || previousTurnId, entryId: requestId, entryAt: submittedAt } : usageEntry;
-      const params = { threadId: id, input, clientUserMessageId: requestId, ...(active ? { expectedTurnId: active } : this.options.settings?.overrides(id) || {}) };
+      const params = { threadId: id, input: dispatchInput, clientUserMessageId: requestId, ...(active ? { expectedTurnId: active } : this.options.settings?.overrides(id) || {}) };
       // The third argument belongs only to the local Office store. It is never
       // a native RPC parameter (or native client's timeout argument).
       result = await this.client.call(active ? "turn/steer" : "turn/start", params, ...(this.options.usageMetadata && metadata ? [metadata] : []));

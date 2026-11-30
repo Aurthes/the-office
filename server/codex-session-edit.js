@@ -1,5 +1,6 @@
 "use strict";
 const crypto = require("node:crypto");
+const { stripMessageIdentity } = require("../src/lib/text/codex-visible-text");
 
 // Read raw native input, never the clipped display text. A cursor page is
 // ascending; walk backwards until this turn's actual start boundary is found.
@@ -24,7 +25,7 @@ async function interruptedInput(client, id) {
   if (!messages.length) throw new Error("No ordinary text input was found in the interrupted turn.");
   const texts = messages.map(({ item }) => {
     if (!item.content?.length || item.content.some(part => !["text", "inputText", "input_text"].includes(part.type) || typeof part.text !== "string" || part.text_elements?.length || part.textElements?.length)) throw new Error("This turn contains attachments or references. Only ordinary text can be edited.");
-    const text = item.content.map(part => part.text).join("\n");
+    const text = stripMessageIdentity(item.content.map(part => part.text).join("\n"));
     if (/^\s*(?:# (?:Files|Applications) mentioned by the user:|<(?:realtime_delegation|in-app-browser-context|send_user_message_question_reply)\b)/.test(text)
       || /(?:thread|task|app):\/\/|@(?:"(?:\/|[A-Za-z]:)|\/)/.test(text)) throw new Error("This turn contains attachments, references or voice input. Only ordinary text can be edited.");
     return text;

@@ -2,6 +2,7 @@
 const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
 const fail = (message, code = 'USER_SEND_NOT_SAVED') => Object.assign(new Error(message), { code });
 const digest = value => crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const RECENT_LIMIT = 10, RECENT_TTL = 15 * 60 * 1000;
 // One bounded, flushed atomic journal. Unconfirmed payloads are never evicted.
 class OfficeUserSends {
   constructor(directory, { changed = () => {}, generation = () => null, maxBytes = 8 * 1024 * 1024, maxPending = 512, maxReceipts = 2048 } = {}) {
@@ -10,22 +11,57 @@ class OfficeUserSends {
     this.data = { version: 1, revision: 0, rows: [] };
     try { if (fs.existsSync(this.file)) { if (fs.statSync(this.file).size > maxBytes) throw new Error('Journal exceeds its bound'); const d = JSON.parse(fs.readFileSync(this.file, 'utf8')); if (d.version !== 1 || !Number.isSafeInteger(d.revision) || d.revision < 0 || !Array.isArray(d.rows) || d.rows.some(r => typeof r.id !== 'string' || typeof r.threadId !== 'string' || !/^[a-f0-9]{64}$/.test(r.hash || '') || !['saved','dispatching','accepted','unknown','confirmed','skipped'].includes(r.state) || (r.state !== 'confirmed' && (!r.payload || typeof r.payload.message !== 'string' || !Array.isArray(r.payload.attachments) || !Array.isArray(r.payload.references))))) throw new Error('Invalid user send journal'); this.data = d; } }
     catch { this.unavailable = true; }
+    if (!this.unavailable) this.expireRecent();
   }
-  candidate(rows) {
+  // A short view of original inputs, independent of the never-evicted recovery rows.
+  // Array order is the existing native dispatch order; no cross-channel sequence is invented.
+  retainedInputs(inputs, now = Date.now()) {
+    const counts = new Map();
+    return inputs.filter(input => now - input.retainedAt < RECENT_TTL).reverse().filter(input => {
+      const count = (counts.get(input.threadId) || 0) + 1; counts.set(input.threadId, count);
+      return count <= RECENT_LIMIT;
+    }).reverse();
+  }
+  scheduleRecent() {
+    clearTimeout(this.recentTimer);
+    const next = Math.min(...(this.data.recentInputs || []).map(input => input.retainedAt + RECENT_TTL));
+    if (Number.isFinite(next)) {
+      this.recentTimer = setTimeout(() => this.expireRecent(), Math.max(1, next - Date.now()));
+      this.recentTimer.unref?.();
+    }
+  }
+  expireRecent() {
+    const recent = this.data.recentInputs || [];
+    if (this.retainedInputs(recent).length !== recent.length) { this.safeCommit(this.data.rows); return; }
+    this.scheduleRecent();
+  }
+  recent(threadId) { return structuredClone(this.retainedInputs(this.data.recentInputs || []).filter(input => input.threadId === threadId)); }
+  remember(threadId, dispatchId, inputs, { epoch, nativeThreadId } = {}) {
+    const recent = this.data.recentInputs || [];
+    // Retries keep the original receipt and retention window.
+    const added = inputs.filter(input => !recent.some(old => old.threadId === threadId && old.sourceKind === input.sourceKind && old.uid === input.uid))
+      .map(input => ({ ...structuredClone(input), threadId, dispatchId, epoch, nativeThreadId: nativeThreadId || null, retainedAt: Date.now() }));
+    if (added.length) this.commit(this.data.rows, undefined, [...recent, ...added]);
+  }
+  close() { clearTimeout(this.recentTimer); }
+  candidate(rows, recentInputs = this.data.recentInputs || []) {
     if (this.unavailable) throw fail('Message was not saved: user message storage needs recovery. Keep your draft.');
     const receipts = rows.filter(r => r.state === 'confirmed');
     const keep = new Set(receipts.slice(-this.maxReceipts).map(r => r.id));
     rows = rows.filter(r => r.state !== 'confirmed' || keep.has(r.id));
-    const next = { version: 1, revision: this.data.revision + 1, rows }, bytes = JSON.stringify(next);
+    const next = { version: 1, revision: this.data.revision + 1, rows, recentInputs: this.retainedInputs(recentInputs) };
+    let bytes = JSON.stringify(next);
+    // Only the disposable short view yields space. Recovery rows and receipts keep their existing rules.
+    while (next.recentInputs.length && Buffer.byteLength(bytes) > this.maxBytes) { next.recentInputs.shift(); bytes = JSON.stringify(next); }
     if (rows.filter(r => r.state !== 'confirmed').length > this.maxPending || Buffer.byteLength(bytes) > this.maxBytes) throw fail('Message was not saved: saved-message capacity is full. Keep your draft and recover earlier messages.');
     return { next, bytes };
   }
-  commit(rows, threadId) {
-    const { next, bytes } = this.candidate(rows);
+  commit(rows, threadId, recentInputs) {
+    const { next, bytes } = this.candidate(rows, recentInputs);
     const temp = this.file + '.tmp';
     try { fs.mkdirSync(path.dirname(this.file), { recursive: true, mode: 0o700 }); fs.writeFileSync(temp, bytes, { mode: 0o600, flush: true }); fs.renameSync(temp, this.file); }
     catch { try { fs.rmSync(temp, { force: true }); } catch {} throw fail('Message was not saved: writing user message storage failed. Keep your draft.'); }
-    this.data = next; this.notify(threadId);
+    this.data = next; this.scheduleRecent(); this.notify(threadId);
   }
   notify(id) { try { this.changed(id); } catch { /* Durability must not depend on UI notifications. */ } }
   get(threadId, id) { const row = this.data.rows.find(r => r.id === id); if (row && row.threadId !== threadId) throw fail('Send request ID belongs to another session', 'USER_SEND_CONFLICT'); return row; }

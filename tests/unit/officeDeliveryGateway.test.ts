@@ -8,6 +8,7 @@ import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import { expect, it, vi } from "vitest";
 const { createGatewayClient } = createRequire(import.meta.url)("../../server/office-todo-mcp");
+const { saveUpload } = createRequire(import.meta.url)("../../server/codex-session-uploads");
 
 const nativeFixture = `#!/usr/bin/env node
 const fs=require('node:fs');if(process.argv.includes('--version')){console.log('codex-cli 0.166.0');process.exit(0);}let serial=0, active=null;const seen=[],history=[];function input(p){const item={id:'user-'+p.clientUserMessageId,type:'userMessage',clientId:p.clientUserMessageId,content:p.input};const row={threadId:p.threadId,turnId:active.id,item};seen.push(row);if(process.env.FIXTURE_ECHO!=='0')emit(row);}function emit(row){if(row.sent)return;row.sent=true;history.push({type:'item',turnId:row.turnId,item:row.item});event('item/completed',row);}process.on('SIGUSR2',()=>seen.forEach(emit));
@@ -34,7 +35,7 @@ it("routes actual Gateway Agent input through the durable inbox while user input
   const token = "synthetic-local-token", gateway = spawn(process.execPath, [path.resolve("server/codex-office-gateway.js")], { env: {
     ...process.env, HOME: root, NODE_ENV: "test", OPENAI_API_KEY: "", CODEX_API_KEY: "", CLAW3D_DATA_DIR: root,
     OPENCLAW_STATE_DIR: path.join(root, "studio"), CODEX_HOME: path.join(root, "source"), CLAW3D_CODEX_CONFIG_HOME: path.join(root, "source"),
-    CLAW3D_OFFICE_DATA_DIR: path.join(root, "office"), CLAW3D_OFFICE_CODEX_HOME: path.join(root, "office/codex"),
+    CLAW3D_OFFICE_DATA_DIR: path.join(root, "office"), CLAW3D_OFFICE_CODEX_HOME: path.join(root, "office/codex"), CLAW3D_UPLOAD_DIR: path.join(root, "uploads"),
     CLAW3D_GATEWAY_TOKEN: token, CLAW3D_CODEX_BIN: native, CODEX_ADAPTER_PORT: String(port), FIXTURE_CALLS: calls, FIXTURE_PID: pid,
   }, stdio: ["ignore", "pipe", "pipe"] });
   let errors = ""; gateway.stderr.on("data", data => { errors += data; });
@@ -44,7 +45,11 @@ it("routes actual Gateway Agent input through the durable inbox while user input
     await vi.waitFor(async () => expect((await fetch(`http://127.0.0.1:${port}/health`)).ok, errors).toBe(true), { timeout: 8000 });
     const create = async (name: string) => (await client.call("session.create", { name, workspace: root, requestId: name })).threadId;
     const target = await create("Head"), a = await create("Contributor A"), b = await create("Contributor B");
-    await client.call("session.send", { threadId: target, message: "user work", requestId: "user-first" });
+    const image = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aRfkAAAAASUVORK5CYII=", "base64");
+    const attachment = await saveUpload(new Request("http://local", { method: "POST", body: image }), target, "pixel.png", {
+      root: path.join(root, "uploads"), key: token,
+    });
+    await client.call("session.send", { threadId: target, message: "user work", requestId: "user-first", attachments: [attachment.ref] });
     await client.call("session.send", { actorId: a, threadId: target, message: "result A", requestId: "mail-a" });
     await client.call("session.send", { actorId: b, threadId: target, message: "result B", requestId: "mail-b" });
     expect((await client.call("session.delivery", { actorId: target })).inbox.pending).toBe(2);
@@ -61,6 +66,20 @@ it("routes actual Gateway Agent input through the durable inbox while user input
     expect(body).toContain("From agent: Contributor A"); expect(body).toContain("result A");
     expect(body).toContain("From agent: Contributor B"); expect(body).toContain("result B");
     await vi.waitFor(async () => expect((await client.call("session.delivery", { actorId: target })).inbox.pending).toBe(0));
+    const saved = JSON.parse(fs.readFileSync(path.join(root, "office/user-sends.json"), "utf8"));
+    const recent = saved.recentInputs.filter((input: { threadId: string }) => input.threadId === target);
+    expect(recent.map((input: { uid: string }) => input.uid)).toEqual(["user-first", "urgent", "user-correction", "mail-a", "mail-b"]);
+    expect(recent[0].payload).toMatchObject({ message: "user work", attachments: [attachment.ref] });
+    expect(recent[1]).toMatchObject({ sourceKind: "agent", senderId: a });
+    expect(saved.rows.find((row: { id: string }) => row.id === "user-first")).toMatchObject({ state: "confirmed" });
+    expect(saved.rows.find((row: { id: string }) => row.id === "user-first").payload).toBeUndefined();
+    const initial = rows().find(row => row.method === "turn/start");
+    expect(initial.params.clientUserMessageId).toBe("user-first");
+    expect(initial.params.input.some((input: { type: string }) => input.type === "localImage")).toBe(true);
+    expect(initial.params.input.at(-1).text).toContain('"sourceKind":"human"');
+    expect(batch.params.input.at(-1).text).toContain('"uid":"mail-a","sourceKind":"agent"');
+    const history = await client.call("session.history", { threadId: target });
+    expect(JSON.stringify(history)).not.toContain("office_message_identity");
     expect(rows().some(row => ["thread/sample", "thread/realtime/start"].includes(row.method))).toBe(false);
   } finally {
     client.close(); gateway.kill("SIGTERM"); await exited; fs.rmSync(root, { recursive: true, force: true });

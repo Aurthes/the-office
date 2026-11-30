@@ -13,7 +13,12 @@ function realtimeDelegation(content) {
   }
   return null;
 }
+function stripMessageIdentity(content) {
+  // Transport identity is model-visible but is not part of the user's prose.
+  return content.replace(/\n?<office_message_identity>[^\n]*<\/office_message_identity>$/, "");
+}
 function visibleUserText(content) {
+  content = stripMessageIdentity(content);
   const wrapped = /^\s*# (?:Applications|Files) mentioned by the user:/.test(content) || /^\s*<in-app-browser-context\b/.test(content);
   const marker = wrapped ? [...content.matchAll(/^## My request(?: for Codex)?:[ \t]*\r?$/gm)].at(-1) : undefined;
   if (marker) content = content.slice(marker.index + marker[0].length).trim();
@@ -25,4 +30,4 @@ function visibleUserText(content) {
   }
   return content;
 }
-module.exports = { visibleUserText, realtimeDelegation };
+module.exports = { visibleUserText, realtimeDelegation, stripMessageIdentity };
