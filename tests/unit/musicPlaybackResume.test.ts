@@ -28,8 +28,8 @@ it.each(["local","netease"] as const)("%s resumes the exact track once, records 
  const f=setup(provider),view=render(React.createElement(MusicPlayerDialog,f.props));await waitFor(()=>expect(HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(1));const audio=document.querySelector("audio")!;expect(audio.src).toContain("id=1");expect(audio.volume).toBe(.37);expect(sessionStorage.getItem(KEY)).toBeNull();fireEvent.play(audio);expect(sessionStorage.getItem(KEY)).toBeNull();fireEvent.playing(audio);expect(JSON.parse(sessionStorage.getItem(KEY)!)).toEqual({provider,id:"1"});
  window.dispatchEvent(new Event("pagehide"));fireEvent.pause(audio);expect(sessionStorage.getItem(KEY)).not.toBeNull();window.dispatchEvent(new Event("pageshow"));fireEvent.pause(audio);expect(sessionStorage.getItem(KEY)).toBeNull();fireEvent.play(audio);fireEvent.playing(audio);view.unmount();expect(JSON.parse(sessionStorage.getItem(KEY)!)).toEqual({provider,id:"1"});expect(f.preference.patch).not.toHaveBeenCalledWith(expect.objectContaining({playing:expect.anything()}));
 });
-it.each(["local","netease"] as const)("%s leaves autoplay denial paused with explicit continue; unrelated clicks do not retry",async provider=>{
- const f=setup(provider);vi.mocked(HTMLMediaElement.prototype.play).mockRejectedValueOnce(new DOMException("Denied","NotAllowedError"));render(React.createElement(MusicPlayerDialog,f.props));await screen.findByRole("button",{name:"Resume music"});expect(sessionStorage.getItem(KEY)).toBeNull();expect(HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(1);fireEvent.click(document.body);fireEvent.keyDown(document.body,{key:"a"});expect(HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(1);fireEvent.click(screen.getByRole("button",{name:"Resume music"}));expect(HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(2);expect(sessionStorage.getItem(KEY)).toBeNull();fireEvent.play(document.querySelector("audio")!);fireEvent.playing(document.querySelector("audio")!);expect(JSON.parse(sessionStorage.getItem(KEY)!)).toEqual({provider,id:"1"});
+it.each(["local","netease"] as const)("%s retains playback intent after denial and retries on a subsequent page interaction",async provider=>{
+ const f=setup(provider);vi.mocked(HTMLMediaElement.prototype.play).mockRejectedValueOnce(new DOMException("Denied","NotAllowedError"));render(React.createElement(MusicPlayerDialog,f.props));await screen.findByRole("button",{name:"Resume music"});expect(sessionStorage.getItem(KEY)).toBeNull();expect(HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(1);fireEvent.click(document.body);expect(HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(2);expect(sessionStorage.getItem(KEY)).toBeNull();fireEvent.play(document.querySelector("audio")!);fireEvent.playing(document.querySelector("audio")!);expect(JSON.parse(sessionStorage.getItem(KEY)!)).toEqual({provider,id:"1"});
 });
 it.each(["local","netease"] as const)("%s waits for a successful profile and does not auto-play when that profile failed",async provider=>{
  const f=setup(provider);const view=render(React.createElement(MusicPlayerDialog,{...f.props,preferences:{...f.preference,ready:false}}));expect(f.fetch).not.toHaveBeenCalled();view.rerender(React.createElement(MusicPlayerDialog,{...f.props,preferences:{...f.preference,error:"Offline"}}));await waitFor(()=>expect(f.fetch).toHaveBeenCalled());expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled();view.rerender(React.createElement(MusicPlayerDialog,f.props));await waitFor(()=>expect(HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(1));expect(document.querySelector("audio")!.src).toContain("id=1");
@@ -58,4 +58,22 @@ it("NetEase play without actual playing still cannot turn an audio failure into 
 
 it("a normal navigation consumes stale intent so a later paused refresh cannot revive it",async()=>{
  const f=setup("local");nav="navigate";const view=render(React.createElement(MusicPlayerDialog,f.props));await screen.findByRole("button",{name:"Play One"});expect(sessionStorage.getItem(KEY)).toBeNull();expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled();view.unmount();nav="reload";render(React.createElement(MusicPlayerDialog,f.props));await screen.findByRole("button",{name:"Play One"});expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled();
+});
+
+it.each(["local","netease"] as const)("%s cancels denied recovery on Stop and stays off after another refresh",async provider=>{
+ const f=setup(provider);vi.mocked(HTMLMediaElement.prototype.play).mockRejectedValue(new DOMException("Denied","NotAllowedError"));
+ const props={...f.props,open:false};const view=render(React.createElement(MusicPlayerDialog,props));
+ await screen.findByText("Tap to start music");fireEvent.click(screen.getByRole("button",{name:"Stop music"}));
+ fireEvent.click(document.body);fireEvent.keyDown(document.body,{key:"Enter"});expect(HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(1);
+ view.unmount();render(React.createElement(MusicPlayerDialog,props));await waitFor(()=>expect(document.querySelector("audio")).not.toBeNull());
+ expect(HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(1);expect(sessionStorage.getItem(KEY)).toBeNull();
+});
+it.each(["local","netease"] as const)("%s cancels interaction recovery after user Pause",async provider=>{
+ const f=setup(provider);vi.mocked(HTMLMediaElement.prototype.play).mockRejectedValueOnce(new DOMException("Denied","NotAllowedError"));
+ render(React.createElement(MusicPlayerDialog,{...f.props,open:false}));await screen.findByText("Tap to start music");
+ fireEvent.keyDown(document.body,{key:"Enter"});expect(HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(2);
+ const audio=document.querySelector("audio")!;fireEvent.play(audio);fireEvent.playing(audio);
+ vi.spyOn(audio,"paused","get").mockReturnValue(false);fireEvent.click(screen.getByRole("button",{name:"Pause music"}));
+ vi.spyOn(audio,"paused","get").mockReturnValue(true);fireEvent.click(document.body);fireEvent.keyDown(document.body,{key:"Enter"});
+ expect(HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(2);expect(sessionStorage.getItem(KEY)).toBeNull();expect(audio.volume).toBe(.37);
 });

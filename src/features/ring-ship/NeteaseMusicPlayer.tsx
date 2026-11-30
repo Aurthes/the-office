@@ -79,14 +79,15 @@ export function NeteaseMusicPlayer({ autoPlay, resumeTrackId, rememberPlayback, 
     void audio.current.play().catch(cause => { if (cause.name !== "AbortError" && wantsPlayback.current) setPlayHint(true); });
   }, [track]);
   useEffect(() => {
-    if (!playHint || resumeTrackId) return;
+    // A reload retains the same playback intent while waiting for permission.
+    if (!playHint) return;
     const retry = (event: Event) => {
       if (event.target instanceof Element && event.target.closest(".music-mini, .music-dialog")) return;
       if (wantsPlayback.current && audio.current?.paused) void audio.current.play().catch(() => {});
     };
     document.addEventListener("click", retry); document.addEventListener("keydown", retry);
     return () => { document.removeEventListener("click", retry); document.removeEventListener("keydown", retry); };
-  }, [playHint, resumeTrackId]);
+  }, [playHint]);
   useEffect(() => {
     if (!login || !["waiting", "confirm"].includes(login.state)) return;
     const controller = new AbortController();

@@ -62,7 +62,7 @@ export function LocalMusicPlayer({ autoPlay, resumeTrackId, rememberPlayback, pr
     let timer: ReturnType<typeof setTimeout> | undefined;
     const start = () => {
       if (!wantsPlayback.current || !element.paused || timer !== undefined) return;
-      const play = () => { if (wantsPlayback.current && element.paused) void element.play().catch(cause => { if (cause.name !== "AbortError" && wantsPlayback.current) { if (resumeTrackId && cause.name === "NotAllowedError") wantsPlayback.current = false; setPlayHint(true); } }); };
+      const play = () => { if (wantsPlayback.current && element.paused) void element.play().catch(cause => { if (cause.name !== "AbortError" && wantsPlayback.current) { setPlayHint(true); } }); };
       // Demuxers read ahead of audible sound. Give incomplete streams a short
       // download reserve; waiting on buffered alone can deadlock limited preload.
       const ahead = element.buffered.length ? element.buffered.end(0) - element.currentTime : 0;
@@ -74,14 +74,15 @@ export function LocalMusicPlayer({ autoPlay, resumeTrackId, rememberPlayback, pr
     return () => { clearTimeout(timer); element.removeEventListener("canplay", start); };
   }, [selected, resumeTrackId]);
   useEffect(() => {
-    if (!playHint || resumeTrackId) return;
+    // A reload retains the same playback intent while waiting for permission.
+    if (!playHint) return;
     const retry = (event: Event) => {
       if (event.target instanceof Element && event.target.closest(".music-mini, .music-dialog")) return;
       if (wantsPlayback.current && audio.current?.paused) void audio.current.play().catch(() => {});
     };
     document.addEventListener("click", retry); document.addEventListener("keydown", retry);
     return () => { document.removeEventListener("click", retry); document.removeEventListener("keydown", retry); };
-  }, [playHint, resumeTrackId]);
+  }, [playHint]);
   const play = (song: Song) => {
     resumeAttempted.current = true;
     wantsPlayback.current = true; switching.current = true; setBuffering(true); setError(""); setPlayHint(false);
