@@ -106,10 +106,11 @@ class CodexSessionRefresh {
     const row = this.store.get(id);
     const blockers = await this.blockers(id, null, !this.held(id), "manual");
     const automaticBlockers = await this.blockers(id, null, false, "task");
+    const messageBlockers = await this.blockers(id, null, false, "message");
     return { threadId: id, conversationVersion: version(row), nativeThreadId: row.codexThreadId || null,
       stateRevision: this.states.context(id).revision ?? null, lastTurnId: this.controls.state(id).lastTurnId || row.lastTurnId || null,
       checkpoint: row.refreshCheckpoint || null, operation: requestId ? row.refreshOperations?.[requestId] || null : Object.values(row.refreshOperations || {}).at(-1) || null,
-      preparing: this.held(id), nextRequest: row.refreshNextRequest || null, blockers, automaticBlockers,
+      preparing: this.held(id), nextRequest: row.refreshNextRequest || null, blockers, automaticBlockers, messageBlockers,
       conversations: conversations(row).map(({ turnIds, ...entry }) => ({ ...entry, turnCount: turnIds?.length ?? null })) };
   }
   put(row, op) {
@@ -203,9 +204,9 @@ class CodexSessionRefresh {
       if (continuation) { await continuation.inject(created.thread.id); guard(); }
       const empty = await this.native.call("thread/turns/list", { threadId: created.thread.id, limit: 1, itemsView: "notLoaded" }); guard();
       if (!Array.isArray(empty.data) || empty.data.length || empty.nextCursor) throw error("Candidate is not a clean conversation");
+      if (continuation) { await continuation.beforeCommit(); guard(); }
       const final = await this.blockers(row.id, trigger, false, p.mode); guard();
       if (final.length) throw error(final.join("; "), "SESSION_REFRESH_CANCELLED");
-      if (continuation) { await continuation.beforeCommit(); guard(); }
       const before = { ...row };
       const epoch = crypto.randomUUID(), nextVersion = snap.version + 1;
       const done = { ...op, status: continuation ? "committed" : "completed", finishedAt: this.now(), conversationVersion: nextVersion, nativeThreadId: created.thread.id, historyEpoch: epoch, oldConversationUsable: false, oldHistoryReadable: true };

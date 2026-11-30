@@ -5,6 +5,7 @@ import path from "node:path";
 import { createRequire } from "node:module";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 const require = createRequire(import.meta.url);
+const { refreshFacts } = require("../../server/codex-session-refresh-facts");
 const { OfficeUserSends } = require("../../server/office-user-sends");
 const { CodexSessionRefresh } = require("../../server/codex-session-refresh");
 const { CodexBufferRefresh } = require("../../server/codex-buffer-refresh");
@@ -65,6 +66,50 @@ function fixture() {
   const complete = async () => { Object.assign(state, { activeTurnId: null, lastTurnId: "old-turn", turnStatus: "completed" }); buffer.terminal(row.id, { id: "old-turn", status: "completed" }); await refresh.inflight.get(`${row.id}:${input.requestId}`); };
   return { row, state, journal, controls, store, native, refresh, buffer, input, origin, complete, settle, validate, delivery, root };
 }
+function responsibilities(f: ReturnType<typeof fixture>) {
+  const todos = { rows: new Map<string, unknown>() };
+  const deps = { store: f.store, controls: f.controls, userSends: f.journal,
+    delivery: { data: { messages: {}, batches: {} }, sources: () => [], inflight: new Map(), urgentInflight: new Map() },
+    delegation: { inflight: new Map() }, schedules: { data: { tasks: [] } }, voice: {},
+    workspace: { starts: new Map(), snapshot: () => null }, todos, reservation: {}, stopping: () => false };
+  f.refresh.facts = (id: string, trigger: unknown, mode: string) => refreshFacts(deps, id, trigger, mode);
+  return () => todos.rows.set("active", { id: "active", code: "T-active", ownerId: f.row.id, executionMode: "phases", phases: [{ id: "work", assigneeId: f.row.id, status: "running" }] });
+}
+it("rejects message refresh with employee responsibility without native, buffered-input or business side effects", async () => {
+  const f = fixture(), add = responsibilities(f); add();
+  const before = structuredClone(f.journal.data);
+  await expect(f.buffer.request(f.input)).rejects.toThrow("Current task responsibility in T-active");
+  expect(f.row.codexThreadId).toBe("old"); expect(f.row.conversationVersion).toBe(1);
+  expect(f.native.call).not.toHaveBeenCalled(); expect(f.controls.send).not.toHaveBeenCalled();
+  expect(f.journal.data).toEqual(before); expect(f.buffer.active.has(f.row.id)).toBeFalsy();
+});
+it("message refresh with no employee responsibility still continues original inputs and source", async () => {
+  const f = fixture(); responsibilities(f);
+  await expect(f.buffer.request(f.input)).resolves.toMatchObject({ status: "waiting" });
+  await f.complete();
+  expect(f.row.codexThreadId).toBe("new"); expect(f.controls.send).toHaveBeenCalledOnce();
+  expect(f.controls.send.mock.calls[0][4].replyContext).toEqual(f.origin);
+  expect(f.journal.recent(f.row.id)).toEqual([]);
+});
+it("responsibility acquired while awaiting normal completion blocks before creating a native", async () => {
+  const f = fixture(), add = responsibilities(f); await f.buffer.request(f.input); add();
+  await f.complete();
+  expect(f.row.codexThreadId).toBe("old"); expect(f.native.call).not.toHaveBeenCalled();
+  expect(f.controls.send).not.toHaveBeenCalled(); expect(f.journal.recent(f.row.id)[0].uid).toBe("original");
+  expect(f.row.refreshOperations[f.input.requestId]).toMatchObject({ status: "failed", oldConversationUsable: true });
+});
+it("responsibility acquired during candidate preparation blocks the final message mapping commit", async () => {
+  const f = fixture(), add = responsibilities(f), call = f.native.call.getMockImplementation()!;
+  f.native.call.mockImplementation(async (method, params) => {
+    const result = await call(method, params);
+    if (method === "thread/inject_items" && params.threadId === "new") add();
+    return result;
+  });
+  await f.buffer.request(f.input); await f.complete();
+  expect(f.row.codexThreadId).toBe("old"); expect(f.row.conversationVersion).toBe(1);
+  expect(f.controls.send).not.toHaveBeenCalled(); expect(f.journal.recent(f.row.id)[0].uid).toBe("original");
+  expect(f.row.refreshOperations[f.input.requestId]).toMatchObject({ status: "failed", oldConversationUsable: true });
+});
 it("returns while the caller is active, ignores another completion and continues the inclusive suffix once after the exact normal completion", async () => {
   const f = fixture(); expect(await f.buffer.request(f.input)).toMatchObject({ status: "waiting", endTurnRequired: true });
   f.buffer.terminal(f.row.id, { id: "another-turn", status: "completed" }); expect(f.controls.send).not.toHaveBeenCalled();
