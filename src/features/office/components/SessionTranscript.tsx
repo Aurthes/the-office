@@ -109,7 +109,7 @@ function WorkProcess({ items, defaultOpen, highlightedMessageId, onOpenQuestion,
   let previousOrigin: string | null = null, hasMessage = false;
   for (const message of items) {
     const previous = blocks.at(-1);
-    if (message.collaboration?.tool === "spawnAgent") continue;
+    if (message.collaboration) continue;
     if (message.role !== "tool") {
       const origin = replyOrigin(message.replyContext), showOrigin = origin === null || origin !== previousOrigin;
       blocks.push({ message, showOrigin, separator: hasMessage && showOrigin });
@@ -139,10 +139,8 @@ export const SessionTranscript = memo(function SessionTranscript({ messages, act
   }
   const blocks: ({ message: LiveSessionItem } | { group: { id: string; turnId?: string; items: LiveSessionItem[] } } | { collaboration: LiveSessionItem[] })[] = [];
   for (const message of visible) {
-    if (message.collaboration?.tool === "spawnAgent") {
-      const previous = blocks.at(-1);
-      if (previous && "collaboration" in previous && previous.collaboration[0].turnId === message.turnId) previous.collaboration.push(message);
-      else blocks.push({ collaboration: [message] });
+    if (message.collaboration) {
+      blocks.push({ collaboration: [message] });
       continue;
     }
     if (message.role === "user" && !visibleUserText(message.content).trim() && !message.assets?.some(asset => asset.inline || asset.attached) && !message.attachmentNames?.length) continue;
@@ -159,7 +157,7 @@ export const SessionTranscript = memo(function SessionTranscript({ messages, act
   const tail = blocks.at(-1);
   if (activeTurnId && !answeredTurns.has(activeTurnId) && !(tail && "group" in tail && tail.group.turnId === activeTurnId)) blocks.push({ group: { id: `active:${activeTurnId}`, turnId: activeTurnId, items: [] } });
   return <>{blocks.map(block => {
-    if ("collaboration" in block) return <SubagentCard key={`subagents:${block.collaboration[0].id}`} items={[...block.collaboration, ...visible.filter(item => item.collaboration && item.collaboration.tool !== "spawnAgent")]} />;
+    if ("collaboration" in block) return <div key={`subagents:${block.collaboration[0].id}`} data-message-id={block.collaboration[0].id} data-search-match={block.collaboration[0].id === highlightedMessageId || undefined}><SubagentCard items={block.collaboration} /><MessageTime timestamp={block.collaboration[0].timestamp} /></div>;
     if ("group" in block) {
       const working = block === blocks.at(-1) && block.group.turnId === activeTurnId && !answeredTurns.has(block.group.turnId);
       // Reset the default only when work starts or the official answer begins.

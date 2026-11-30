@@ -11,13 +11,28 @@ const message = (child = "child", status = "running", tool = "spawnAgent"): Live
 const expand = () => { const node = screen.getByLabelText("Subagent collaboration") as HTMLDetailsElement; node.open = true; fireEvent(node, new Event("toggle")); };
 it("shows children independently of collapsed tool logs and retains the parent's final answer", () => {
   const html = renderToStaticMarkup(React.createElement(SessionTranscript, { messages: [message(), message("other", "errored"), message("child", "completed", "wait"), { id: "final", turnId: "t", role: "assistant", phase: "final_answer", content: "Parent summary" }] }));
-  const work = html.match(/<details[^>]*aria-label="Work process"[^>]*>/)?.[0];
-  expect(work).toBeDefined(); expect(work).not.toContain(" open");
-  expect(html).toContain("Subagents · 2"); expect(html).toContain("0 running · 1 completed · 1 failed"); expect(html).toContain("Parent summary");
+  expect(html.match(/aria-label="Subagent collaboration"/g)).toHaveLength(3);
+  expect(html).toContain(" open"); expect(html).toContain("Parent summary");
+  expect(html).toContain("Call received"); expect(html).toContain("Completed");
 });
-it("does not infer a child from an unrelated send/wait call", () => {
-  expect(renderToStaticMarkup(React.createElement(SubagentCard, { items: [message("peer", "running", "sendMessage")] }))).toBe("");
+it("shows activity without an earlier spawn and does not invent a child for empty calls", () => {
+  const activity = message("peer", "unknown", "activity");
+  const html = renderToStaticMarkup(React.createElement(SessionTranscript, { messages: [activity] }));
+  expect(html).toContain("Review peer"); expect(html).toContain("Unknown"); expect(html).not.toContain("Work process");
+  activity.collaboration!.agents = [];
+  expect(renderToStaticMarkup(React.createElement(SubagentCard, { items: [activity] }))).toContain("No child identity available yet");
 });
+it("separates failed receipts and completion notifications from child execution", () => {
+  const activity = message("peer", "unknown", "activity");
+  activity.collaboration!.source = "activity";
+  activity.collaboration!.activityKind = "completed";
+  const html = renderToStaticMarkup(React.createElement(SubagentCard, { items: [activity] }));
+  expect(html).toContain("Subagent status update"); expect(html).not.toContain("Call received"); expect(html).toContain("Unknown");
+  activity.collaboration!.source = undefined; activity.collaboration!.activityKind = undefined; activity.collaboration!.callStatus = "failed";
+  expect(renderToStaticMarkup(React.createElement(SubagentCard, { items: [activity] }))).toContain("Call failed");
+  expect(html).not.toContain("Subagent call"); expect(html).not.toContain(">Completed<");
+});
+
 it("keeps collaboration with its originating turn instead of moving it before a later user request", () => {
   const a = message("one"), b = { ...message("two"), turnId: "next" };
   const html = renderToStaticMarkup(React.createElement(SessionTranscript, { messages: [{ id: "first", role: "user", content: "First request" }, a, { id: "second", role: "user", content: "Second request" }, b] }));
@@ -72,4 +87,18 @@ it("uses icons and readable path labels, with stable disambiguation and no raw p
   expect(html).toContain("Review worker · 1"); expect(html).toContain("Review worker · 2"); expect(html).toContain("Subagent 3");
   expect(html).toContain("lucide-bot"); expect(html).not.toContain("/root/"); expect(html).not.toContain("native-id-");
   expect(renderToStaticMarkup(element)).toBe(html);
+});
+
+it("shows reuse at its own position and opens details with that event's proof", async () => {
+  const reuse = message("child", "unknown", "activity");
+  reuse.id = "reuse-item"; reuse.turnId = "reuse-turn"; reuse.collaboration!.itemId = "reuse-proof";
+  const call = vi.fn(async () => ({ threadId: "employee", parentThreadId: "parent", childThreadId: "child", readOnly: true, status: "unknown", observedAt: 1, messages: [], nextCursor: null }));
+  const { container } = render(React.createElement(SessionSubagents, { client: { call }, threadId: "employee" }, React.createElement(SessionTranscript, { messages: [{ id: "before", role: "user", content: "Before reuse" }, reuse, { id: "after", role: "user", content: "After reuse" }] })));
+  const html = container.innerHTML;
+  expect(html.indexOf("Before reuse")).toBeLessThan(html.indexOf("reuse-item"));
+  expect(html.indexOf("reuse-item")).toBeLessThan(html.indexOf("After reuse"));
+  expect(container.querySelector('details[aria-label="Subagent collaboration"]')).toHaveAttribute("open");
+  expect(call).not.toHaveBeenCalled();
+  await act(async () => { fireEvent.click(screen.getByText("Review child")); });
+  expect(call).toHaveBeenCalledExactlyOnceWith("session.subagent.history", expect.objectContaining({ itemId: "reuse-proof", turnId: "reuse-turn", childThreadId: "child" }));
 });

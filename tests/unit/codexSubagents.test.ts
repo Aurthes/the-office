@@ -85,7 +85,7 @@ it("bounds collaboration metadata as well as ordinary text for a full native his
 
 it("projects native subAgentActivity only with a trusted container parent, without inventing completion", () => {
   const raw = { id: "activity", type: "subAgentActivity", kind: "started", agentThreadId: "child", agentPath: "/root/reviewer" };
-  expect(sessionItem(raw, "t", "parent").collaboration).toMatchObject({ parentThreadId: "parent", tool: "spawnAgent", prompt: "/root/reviewer", agents: [{ threadId: "child", status: "unknown" }] });
+  expect(sessionItem(raw, "t", "parent").collaboration).toMatchObject({ parentThreadId: "parent", tool: "spawnAgent", source: "activity", activityKind: "started", prompt: "/root/reviewer", agents: [{ threadId: "child", status: "unknown" }] });
   expect(sessionItem(raw, "t")?.collaboration).toBeUndefined();
   expect(sessionItem({ ...raw, kind: "completed" }, "t", "parent").collaboration.agents[0].status).toBe("unknown");
 });

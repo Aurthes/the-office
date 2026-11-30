@@ -5,7 +5,7 @@ import type { LiveSessionItem, SessionClient } from "./SessionControls";
 import { SessionMarkdown } from "./SessionMarkdown";
 import { useUiText } from "@/lib/i18n/ui-language";
 
-export type Collaboration = { parentThreadId: string; itemId: string; tool: string; callStatus?: string; prompt: string; agents: { threadId: string; status: string }[]; truncated?: boolean };
+export type Collaboration = { parentThreadId: string; itemId: string; tool: string; source?: "activity"; activityKind?: "started" | "interacted" | "interrupted" | "completed"; callStatus?: string; prompt: string; agents: { threadId: string; status: string }[]; truncated?: boolean };
 type Target = { parentThreadId: string; turnId: string; itemId: string; childThreadId: string; title: string; sourceLabel?: string };
 type Observation = { parentThreadId: string; childThreadId: string; status: string; observedAt: number };
 type Page = Observation & { threadId: string; readOnly: boolean; messages: LiveSessionItem[]; nextCursor: string | null };
@@ -93,7 +93,7 @@ export function SubagentCard({ items }: { items: LiveSessionItem[] }) {
   const t = useUiText(), context = useContext(Context);
   const calls = items.filter(item => item.collaboration);
   const agents = new Map<string, { target: Target; status: string }>();
-  for (const item of calls.filter(item => item.collaboration!.tool === "spawnAgent")) {
+  for (const item of calls) {
     const c = item.collaboration!;
     for (const agent of c.agents) {
       const id = key(c.parentThreadId, agent.threadId);
@@ -105,7 +105,7 @@ export function SubagentCard({ items }: { items: LiveSessionItem[] }) {
     if (row && agent.status !== "unknown") row.status = agent.status;
   }
   for (const [id, row] of agents) row.status = context?.observations.get(id)?.status || row.status;
-  if (!calls.some(item => item.collaboration!.tool === "spawnAgent")) return null;
+  if (!calls.length) return null;
   const rows = [...agents.values()];
   const names = rows.map(({ target }, i) => target.title || `${t("Subagent")} ${i + 1}`);
   const occurrences = new Map<string, number>();
@@ -115,11 +115,14 @@ export function SubagentCard({ items }: { items: LiveSessionItem[] }) {
     row.target.title = names.filter(other => other === name).length > 1 ? `${name} · ${ordinal}` : name;
   });
   const count = (states: string[]) => rows.filter(row => states.includes(row.status)).length;
-  return <details className="mt-2 min-w-0 rounded-lg border border-cyan-400/20 bg-cyan-400/[0.035] px-3 py-2" aria-label={t("Subagent collaboration")}>
-    <summary className="cursor-pointer text-xs text-cyan-100"><span className="inline-flex items-center gap-2"><Users size={14} />{t("Subagents · {count}", { count: rows.length })}</span><span className="mt-1 block text-[10px] text-slate-400">{t("{running} running · {completed} completed · {failed} failed", { running: count(["running", "pendingInit"]), completed: count(["completed"]), failed: count(["errored"]) })} · {t("Last known status")}</span></summary>
+  const c = calls[0].collaboration!;
+  const eventLabel = c.activityKind === "completed" || c.activityKind === "interrupted" ? "Subagent status update" : c.tool === "spawnAgent" ? "Subagent call" : "Subagent collaboration";
+  const receipt = c.callStatus === "failed" ? "Call failed" : c.callStatus === "completed" ? "Call received" : c.callStatus === "inProgress" ? "Calling…" : "Receipt unknown";
+  return <details open className="mt-2 min-w-0 rounded-lg border border-cyan-400/20 bg-cyan-400/[0.035] px-3 py-2" aria-label={t("Subagent collaboration")}>
+    <summary className="cursor-pointer text-xs text-cyan-100"><span className="inline-flex items-center gap-2"><Users size={14} />{t(eventLabel)} · {t("Subagents · {count}", { count: rows.length })} · {c.source !== "activity" ? t(receipt) : null}</span><span className="mt-1 block text-[10px] text-slate-400">{t("{running} running · {completed} completed · {failed} failed", { running: count(["running", "pendingInit"]), completed: count(["completed"]), failed: count(["errored"]) })} · {t("Last known status")}</span></summary>
     <div className="mt-2 space-y-1">{rows.map(({ target, status }) => <button key={key(target.parentThreadId, target.childThreadId)} type="button" disabled={!context || !target.turnId} onClick={() => context?.open(target)} className="flex min-h-11 w-full min-w-0 items-start gap-2 rounded px-2 py-2 text-left hover:bg-white/5 disabled:opacity-50"><span aria-hidden="true" className="flex size-7 shrink-0 items-center justify-center rounded-md border border-cyan-300/15 bg-cyan-300/10 text-cyan-200"><Bot size={16} /></span><span className="min-w-0 flex-1 truncate pt-1 text-xs" title={target.title}>{target.title}</span><span className={`shrink-0 text-[10px] ${status === "errored" ? "text-rose-300" : "text-slate-400"}`}>{t(labels[status] || "Unknown")}</span></button>)}</div>
     {calls.some(item => item.collaboration?.truncated) ? <p className="mt-1 text-xs text-amber-200">{t("More subagents omitted from this page")}</p> : null}
-    {calls.some(item => item.collaboration?.tool === "spawnAgent" && item.collaboration.callStatus === "failed") ? <p className="mt-1 text-xs text-rose-300">{t("Subagent launch failed")}</p> : null}
+    {calls.some(item => item.collaboration?.callStatus === "failed") ? <p className="mt-1 text-xs text-rose-300">{t("Call failed")}</p> : null}
     {!rows.length ? <p className="mt-2 text-xs text-slate-400">{t("No child identity available yet")}</p> : null}
   </details>;
 }

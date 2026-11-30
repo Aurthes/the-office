@@ -6,7 +6,7 @@ function collaboration(item, parentThreadId) {
     if (!identity(parentThreadId) || !identity(item.id) || !identity(item.agentThreadId) || !["started", "interacted", "interrupted", "completed"].includes(item.kind)) return null;
     // Activity records identify a child but do not report its success/failure.
     // The exact native child-parent relationship must be checked on detail read.
-    return { parentThreadId, itemId: item.id, source: "activity",
+    return { parentThreadId, itemId: item.id, source: "activity", activityKind: item.kind,
       tool: item.kind === "started" ? "spawnAgent" : "activity",
       callStatus: "completed", prompt: typeof item.agentPath === "string" ? item.agentPath.slice(0, 240) : "",
       agents: [{ threadId: item.agentThreadId, status: item.kind === "interrupted" ? "interrupted" : "unknown" }], truncated: false };
