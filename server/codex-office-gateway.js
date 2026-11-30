@@ -434,6 +434,7 @@ const methods = {
   "sessions.list": async p => ({ sessions: store.list().filter(r => !p.agentId || p.agentId === r.id).map(r => ({ key: key(r.id), displayName: r.name, updatedAt: r.updatedAt, model: r.model, thinkingLevel: r.effort })) }),
   "sessions.preview": async p => ({ ts: Date.now(), previews: (p.keys || []).map(key => ({ key, status: "empty", items: [] })) }),
   "chat.history": async p => ({ sessionKey: p.sessionKey, ...await history(String(p.sessionKey).split(":")[1], p.cursor) }),
+  "session.subagent.list": p => subagents.list(p),
   "session.subagent.history": p => subagents.history(p),
   "session.history": p => p.continuous
     ? loadContinuousHistoryPage({ store, controls, replyContext, userSends, journalUnavailable: () => { controls.state(p.threadId).version++; stream.changed(p.threadId); } }, p.threadId, p.cursor)

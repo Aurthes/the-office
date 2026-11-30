@@ -110,3 +110,66 @@ it("keeps the selected native parent on paginated activity history", async () =>
   expect(page.messages[0].collaboration.parentThreadId).toBe("retained-parent");
   expect(call).toHaveBeenCalledWith("thread/timeline/list", { threadId: "employee", limit: 100, conversationVersion: 2 });
 });
+
+it("lists direct children from owned parents using DB-only current runtime state and native pagination", async () => {
+  const f = fixture();
+  f.native.call.mockImplementation(async (method, p) => {
+    expect(method).toBe("thread/list"); expect(p).toMatchObject({ parentThreadId: "parent", useStateDbOnly: true, sourceKinds: ["subAgentThreadSpawn"] });
+    return p.cursor ? { data: [{ id: "idle", parentThreadId: "parent", status: { type: "idle" } }], nextCursor: null } : { data: [{ id: "child", parentThreadId: "parent", agentNickname: "Ada", status: { type: "active" } }], nextCursor: "next" };
+  });
+  expect(await f.service.list({ threadId: "employee" })).toMatchObject({ agents: [{ childThreadId: "child", status: "running", title: "Ada", nativeStatus: "active" }, { childThreadId: "idle", status: "idle" }] });
+  f.service.observe({ method: "thread/status/changed", params: { threadId: "idle", status: { type: "active" } } });
+  expect(f.publish.mock.calls.at(-1)?.[1]).toMatchObject({ childThreadId: "idle", status: "running" });
+  f.service.observe({ method: "thread/closed", params: { threadId: "idle" } });
+  expect(f.publish.mock.calls.at(-1)?.[1]).toMatchObject({ status: "shutdown" });
+});
+it("does not let a delayed list overwrite a newer completion and rejects owner changes", async () => {
+  const f = fixture(); let resolve!: (v: unknown) => void;
+  f.native.call.mockImplementation(() => new Promise(r => { resolve = r; }));
+  const pending = f.service.list({ threadId: "employee" });
+  f.service.observe({ method: "thread/status/changed", params: { threadId: "child", status: { type: "idle" } } });
+  resolve({ data: [{ id: "child", parentThreadId: "parent", status: { type: "active" } }], nextCursor: null });
+  expect(await pending).toMatchObject({ agents: [{ status: "idle" }] });
+  const changed = f.service.list({ threadId: "employee" }); f.row.codexThreadId = "other";
+  resolve({ data: [], nextCursor: null }); await expect(changed).rejects.toThrow(/changed/);
+});
+it("uses an explicit native-parent proof on every details page and binds cursors to that variant", async () => {
+  const f = fixture(), p = { threadId: "employee", parentThreadId: "parent", childThreadId: "child", proof: "native-parent" };
+  const page = await f.service.history(p); expect(page.readOnly).toBe(true);
+  expect(f.native.call.mock.calls.some(([method]) => method === "thread/items/read")).toBe(false);
+  await f.service.history({ ...p, cursor: page.nextCursor });
+  expect(f.native.call.mock.calls.filter(([method]) => method === "thread/read")).toHaveLength(2);
+  await expect(f.service.history({ ...f.p, cursor: page.nextCursor })).rejects.toThrow(/cursor/);
+  const saved = JSON.parse(Buffer.from(page.nextCursor, "base64url").toString()); saved.version++;
+  await expect(f.service.history({ ...p, cursor: Buffer.from(JSON.stringify(saved)).toString("base64url") })).rejects.toThrow(/cursor/);
+});
+it.each([undefined, "foreign"])("rejects missing/foreign native parent %s before timeline reads", async parentThreadId => {
+  const f = fixture(); f.native.call.mockResolvedValue({ thread: { id: "child", parentThreadId } });
+  await expect(f.service.history({ threadId: "employee", parentThreadId: "parent", childThreadId: "child", proof: "native-parent" })).rejects.toThrow(/not a child/);
+  expect(f.native.call.mock.calls.some(([method]) => method === "thread/timeline/list")).toBe(false);
+});
+it("rejects foreign list rows and a native gap during a snapshot", async () => {
+  const f = fixture(); f.native.call.mockResolvedValue({ data: [{ id: "foreign", parentThreadId: "outside" }] });
+  await expect(f.service.list({ threadId: "employee" })).rejects.toThrow(/proof/);
+  f.native.call.mockImplementation(async () => { f.service.observe({ method: "connection/closed" }); return { data: [] }; });
+  await expect(f.service.list({ threadId: "employee" })).rejects.toThrow(/changed/);
+});
+
+it("retains authoritative turn completion during first pending snapshot before any edge is known", async () => {
+  const f = fixture(); let resolve!: (v: unknown) => void;
+  f.native.call.mockImplementation(() => new Promise(r => { resolve = r; }));
+  const page = f.service.list({ threadId: "employee" });
+  f.service.observe({ method: "turn/completed", params: { threadId: "child", turn: { id: "ct", status: "completed" } } });
+  expect(f.publish).not.toHaveBeenCalled();
+  resolve({ data: [{ id: "child", parentThreadId: "parent", status: { type: "active" } }] });
+  expect(await page).toMatchObject({ agents: [{ status: "completed" }] });
+});
+it("rejects conflicting native parent fields for list and native-proof details", async () => {
+  const f = fixture(), thread = { id: "child", parentThreadId: "parent", source: { subAgent: { thread_spawn: { parent_thread_id: "outside" } } } };
+  f.service.observe({ method: "thread/started", params: { thread: { ...thread, status: { type: "active" } } } });
+  expect(f.publish).not.toHaveBeenCalled(); expect(f.service.edges.has("child")).toBe(false);
+  f.native.call.mockImplementation(async method => method === "thread/list" ? { data: [thread] } : { thread });
+  await expect(f.service.list({ threadId: "employee" })).rejects.toThrow(/proof/);
+  await expect(f.service.history({ threadId: "employee", parentThreadId: "parent", childThreadId: "child", proof: "native-parent" })).rejects.toThrow(/not a child/);
+  expect(f.native.call.mock.calls.some(([method]) => method === "thread/timeline/list")).toBe(false);
+});
