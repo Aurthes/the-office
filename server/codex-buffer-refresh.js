@@ -3,6 +3,7 @@ const crypto = require("node:crypto");
 const { version } = require("./codex-conversations");
 const invalid = message => Object.assign(new Error(message), { code: "SESSION_REFRESH_INVALID" });
 const digest = value => crypto.createHash("sha256").update(JSON.stringify(value)).digest("hex");
+const unsent = message => Object.assign(invalid(message), { nativeDispatchPrevented: true });
 const inputKey = input => input.queue + ":" + input.uid;
 const stable = value => typeof value === "string" && value.length > 0 && value.length <= 100 && !["__proto__", "constructor", "prototype"].includes(value);
 
@@ -171,7 +172,7 @@ class CodexBufferRefresh {
     fence.committed = true; fence.newNativeThreadId = row.codexThreadId; fence.newVersion = version(row);
     if (result.noChange) { row.refreshNextRequest = { id: dispatchRequestId, operationId: fence.id, version: version(row) }; this.refresh.store.save({ durable: true }); }
     this.refresh.put(row, { ...result, status: "continuing", bufferFrom: true });
-    if (fence.stopped || fence.cancelled) throw invalid("Stop cancelled continuation after mapping commit; no input was replayed.");
+    if (fence.stopped || fence.cancelled) throw unsent("Stop cancelled continuation after mapping commit; no input was replayed.");
     let receipt;
     if (first) receipt = await this.dispatchHeld(fence, first);
     else {
@@ -191,13 +192,13 @@ class CodexBufferRefresh {
     this.journal.consume(id, before.prefix);
     do { await this.drainHeld(fence); }
     while (!fence.stopped && !fence.cancelled && (fence.claims.size || fence.order.some(ref => !fence.delivered.has(inputKey(ref)))));
-    if (fence.stopped || fence.cancelled) throw invalid("Continuation was stopped; remaining accepted input stays saved.");
+    if (fence.stopped || fence.cancelled) throw unsent("Continuation was stopped; remaining accepted input stays saved.");
     this.refresh.put(row, { ...row.refreshOperations[fence.id], status: "completed", continuation: receipt, finishedAt: this.refresh.now(), endTurnRequired: false });
     this.release(fence);
   }
   async dispatchHeld(fence, input) {
     const id = fence.employeeId;
-    if (fence.stopped || fence.cancelled) throw invalid("Stop cancelled held input dispatch.");
+    if (fence.stopped || fence.cancelled) throw unsent("Stop cancelled held input dispatch.");
     let receipt;
     if (input.queue === "inbox") {
       fence.deliveryUID = input.uid;
@@ -252,8 +253,10 @@ class CodexBufferRefresh {
     fence.cancelled = true;
     try {
       this.journal.pauseQueued(fence.employeeId, fence.id);
-      const kickoff = this.refresh.controls.sends.get(fence.dispatchRequestId || op?.actualDispatchRequestId || row.refreshNextRequest?.dispatchRequestId || row.refreshNextRequest?.id || op?.continuationRequestId);
-      const status = fence.stopped && (!kickoff?.dispatched || kickoff?.result?.turnId) ? "cancelled" : failure.nativeDispatchPrevented ? "failed" : fence.committed || op?.status === "uncertain" ? "uncertain" : "failed";
+      // Only an explicit local pre-dispatch result proves non-dispatch. A
+      // missing bounded send-cache entry says nothing about a lost native ACK.
+      const status = failure.nativeDispatchPrevented ? (fence.stopped ? "cancelled" : "failed")
+        : fence.committed || op?.status === "uncertain" ? "uncertain" : fence.stopped ? "cancelled" : "failed";
       if (failure.nativeDispatchPrevented) this.refresh.settleTrigger(fence.employeeId, fence.dispatchRequestId || row.refreshNextRequest?.dispatchRequestId || row.refreshNextRequest?.id);
       if (op) this.refresh.put(row, { ...op, status, finishedAt: this.refresh.now(),
         reason: String(failure.message), oldConversationUsable: row.codexThreadId === fence.oldNativeThreadId });

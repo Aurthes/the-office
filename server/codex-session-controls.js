@@ -523,7 +523,7 @@ class CodexSessionControls {
     return promise;
   }
   async sendCore(id, text, requestId, attachments = [], options = {}) {
-    const state = this.state(id), previousEntry = this.sends.get(requestId);
+    const state = this.state(id);
     let counted = false;
     try {
       if (state.editCommit) throw new Error("An edit is being committed. Wait before sending.");
@@ -532,10 +532,6 @@ class CodexSessionControls {
       // Reconcile before a new native input, preserving the existing edit gate.
       if (state.editUncertain && !await this.reconcileEdit(id)) throw new Error("A previous rewind is still unconfirmed. No new input was sent; check the conversation before retrying.");
       return await this.sendInput(id, text, requestId, attachments, options);
-    } catch (error) {
-      const attempt = this.sends.get(requestId);
-      if (options.dispatchGuard && !previousEntry && (!attempt || !attempt.dispatched)) error.nativeDispatchPrevented = true;
-      throw error;
     } finally { if (counted) state.pendingSends--; }
   }
   async prepareInput(id, text, attachments, references) {
@@ -544,13 +540,17 @@ class CodexSessionControls {
   }
   async sendInput(id, text, requestId, attachments = [], { resumeInterrupted = false, onlyIfIdle = false, automaticRetry = null, references = [], replyContext = null, usage = null, editTransaction = null, userSend = null, journalPayload = null, preparedInput = null, originalInputs = null, continuation = false, dispatchGuard = null } = {}) {
     this.requireReady();
+    const assertDispatch = () => {
+      try { dispatchGuard?.(); }
+      catch (error) { error.nativeDispatchPrevented = true; throw error; }
+    };
     const userBoundary = userSend ? { epoch: this.state(id).historyEpoch, generation: this.generation(), stop: this.state(id).inputStopVersion || 0 } : null;
     if (editTransaction && this.state(id).editCommit !== editTransaction) throw new Error("This edit transaction is no longer current");
     const usageEntry = usage ? { ...usage, entryAt: Date.now(), entryId: requestId } : null;
     if (!automaticRetry && !onlyIfIdle) this.cancelRetry(id);
     const input = preparedInput || await this.prepareInput(id, text, attachments, references);
     if (typeof requestId !== "string" || requestId.length > 100 || !requestId) throw new Error("缺少发送请求 ID");
-    dispatchGuard?.();
+    assertDispatch();
     const prior = this.sends.get(requestId);
     if (prior) {
       if (userSend) throw Object.assign(new Error('Send request ID already belongs to another dispatch'), { code: 'USER_SEND_CONFLICT' });
@@ -603,8 +603,8 @@ class CodexSessionControls {
     if (editTransaction) this.saveRecovery(id, { attempts: 0, stopped: false });
     if (userSend?.recoveryOf && this.options.userJournal.get(id, userSend.recoveryOf)?.state === 'confirmed') return this.options.userJournal.skipRecovery(id, requestId, userSend.recoveryOf);
     if (userSend?.recoveryOf && (active || !dispatch.turnStateKnown || dispatch.pendingSends > 1 || dispatch.editCommit || dispatch.editUncertain)) throw new Error('Execution changed before recovery dispatch. Input remains saved; inspect it before resending.');
+    assertDispatch();
     if (userBoundary && (this.closed || userBoundary.epoch !== dispatch.historyEpoch || userBoundary.generation !== this.generation() || userBoundary.stop !== (dispatch.inputStopVersion || 0) || this.options.userJournal.unavailable || this.options.userJournal.get(id, requestId)?.state === 'unknown' || (!userSend.recoveryOf && !userSend.acknowledgeUnconfirmed && this.options.userJournal.reviewPending(id, requestId).length))) throw new Error('Delivery state changed before dispatch. Input remains saved; review it before sending.');
-    dispatchGuard?.();
     const submittedAt = Date.now();
     const originals = userSend ? [{ uid: requestId, sourceKind: "human", origin: "user", payload: journalPayload }]: originalInputs;
     if (originals?.length && this.options.userJournal) {

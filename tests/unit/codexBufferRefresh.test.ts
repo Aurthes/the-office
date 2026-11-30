@@ -359,3 +359,19 @@ it("keeps a genuinely attempted inbox native send with lost ACK unknown, includi
   expect(f.journal.recent(f.row.id).some((input: { uid: string }) => input.uid === "original")).toBe(true);
   h.delivery.close(); h.real.close();
 });
+
+it.each([false, true])("lost ACK stays honestly unknown when the bounded send entry is evicted; Stop=%s", async stop => {
+  const f = fixture(), h = nativeHarness(f), entered = deferred(), release = deferred(), original = h.client.call.getMockImplementation()!;
+  h.client.call.mockImplementation(async (method, params) => { if (method === "turn/start") { entered.resolve(); await release.promise; throw Error("Native EOF/lost ACK"); } return original(method, params); });
+  await f.buffer.request(f.input); h.mail("evicted-ack"); const complete = f.complete(); await entered.promise;
+  const dispatchId = f.buffer.active.get(f.row.id).dispatchRequestId;
+  for (let i = 0; i < 129; i++) { h.real.sends.set("other-send-" + i, { id: "another-employee" }); if (h.real.sends.size > 128) h.real.sends.delete(h.real.sends.keys().next().value); }
+  expect(h.real.sends.has(dispatchId)).toBe(false); expect(h.real.sends.size).toBe(128);
+  if (stop) await h.real.stop(f.row.id);
+  release.resolve(); await complete;
+  expect(h.delivery.data.messages["evicted-ack"].state).toBe("uncertain");
+  expect(h.delivery.data.batches[dispatchId]).toMatchObject({ state: "uncertain" });
+  expect(f.row.refreshOperations[f.input.requestId]).toMatchObject({ status: "uncertain", oldConversationUsable: false });
+  expect(f.journal.recent(f.row.id).some((input: { uid: string }) => input.uid === "original")).toBe(true);
+  h.delivery.close(); h.real.close();
+});
