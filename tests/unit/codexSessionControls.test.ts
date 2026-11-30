@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { createRequire } from "node:module";
 import { describe, expect, it, vi } from "vitest";
 const { CodexSessionControls } = createRequire(import.meta.url)("../../server/codex-session-controls.js");

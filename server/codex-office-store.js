@@ -283,7 +283,7 @@ class CodexOfficeStore {
     const meter = this.managementMeasurements;
     const measurement = meter?.enabled && starting ? { officeAgentId: row.id, dispatchAttemptId: crypto.randomUUID(), mode: voiceStarting ? "voiceStart" : "start" } : null;
     const measure = action => { if (measurement) { try { action(); } catch { /* optional measurement cannot alter dispatch */ } } };
-    let dispatchObserved = false;
+    let dispatchObserved = false, nativeInvoked = false;
     try {
       // Capture context and policy together before any await. Project edits during
       // dispatch or execution apply to the next turn, never this one.
@@ -358,6 +358,7 @@ class CodexOfficeStore {
       if (restoreQuestions) mapped.itemsView = "full";
       try {
         if (["turn/start", "turn/steer"].includes(method)) assertDispatch();
+        nativeInvoked = true;
         const result = await this.client.call(method, mapped);
         dispatchObserved = true;
         measure(() => meter.record({ ...measurement, kind: "dispatch", status: "accepted", turnId: result.turn?.id || result.turnId }));
@@ -392,6 +393,9 @@ class CodexOfficeStore {
         if (starting && error.code !== undefined && !row.hasTurns) { row.attemptedTurn = false; this.save(); }
         throw error;
       }
+    } catch (error) {
+      if (dispatchGuard && ["turn/start", "turn/steer"].includes(method) && !nativeInvoked) error.nativeDispatchPrevented = true;
+      throw error;
     } finally {
       if (!dispatchObserved) measure(() => meter.record({ ...measurement, kind: "dispatch", status: "failedOrUnknown" }));
       if (starting) this.starting.delete(row.id);

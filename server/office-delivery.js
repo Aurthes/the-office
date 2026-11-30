@@ -134,7 +134,7 @@ class OfficeDelivery {
     }
     const promise = Promise.resolve().then(async () => {
       let receipt;
-      while (this.wake.delete(recipient) && !this.closed && !this.stopping()) { const result = await this.drain(recipient); if (result?.turnId) receipt = result; }
+      while (this.wake.delete(recipient) && !this.closed && !this.stopping()) { const result = await this.drain(recipient); if (result?.nativeDispatchPrevented) return result; if (result?.turnId) receipt = result; }
       return receipt;
     }).catch(error => { this.lastError = error.message; this.changed(recipient); console.warn("Office inbox remains available:", error.message); }).finally(() => {
       this.inflight.delete(recipient);
@@ -193,7 +193,7 @@ class OfficeDelivery {
       ...(row.taskId ? { taskId: row.taskId, phaseId: row.phaseId, handoffId: row.handoffId } : {}) })) };
     const remaining = this.pending(recipient).length;
     const message = members.map(row => row.message).join("\n\n---\n\n") + (remaining ? "\n\nOffice inbox: " + remaining + " additional message(s) remain queued." : "");
-    let result;
+    let result, prevented;
     try {
       result = await this.send(recipient, message, id, context, Boolean(urgent), members.map(row => ({
         uid: row.id, sourceKind: row.sender?.source === "agent" ? "agent" : row.sender?.source === "user" ? "human" : "office", ...(row.sender?.id ? { senderId: row.sender.id } : {}),
@@ -201,14 +201,18 @@ class OfficeDelivery {
         payload: { message: row.message, attachments: [], references: [] },
       })));
     } catch (error) {
-      // A transport failure is not evidence that native did not receive it.
-      batch.state = "uncertain"; batch.error = String(error.message).slice(0, 500);
-      this.save(); this.apply(batch); return;
+      if (error.nativeDispatchPrevented) { prevented = error; result = { status: "cancelled" }; }
+      else {
+        // A native transport failure is not evidence that input was not received.
+        batch.state = "uncertain"; batch.error = String(error.message).slice(0, 500);
+        this.save(); this.apply(batch); return;
+      }
     }
     if (result?.status === "busy" || result?.status === "cancelled") {
       this.settleRefreshTrigger?.(recipient, id);
       batch.state = "pending"; this.save(); this.apply(batch);
-      delete this.data.batches[id]; this.save(); return;
+      delete this.data.batches[id]; this.save();
+      return prevented ? { nativeDispatchPrevented: true, dispatchRequestId: id, members: members.map(({ id, hash }) => ({ id, hash })), error: prevented } : undefined;
     }
     if (!result?.turnId) {
       batch.state = "uncertain"; batch.error = "Native receipt did not identify the accepted turn; inspect the original batch client ID";

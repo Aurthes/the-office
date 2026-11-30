@@ -169,9 +169,14 @@ function nativeHarness(f: ReturnType<typeof fixture>, firstACK = Promise.resolve
   });
   const old = { ...f.state }; Object.assign(f.state, real.state(f.row.id), old); real.states.set(f.row.id, f.state);
   f.refresh.controls = real;
-  const delivery = new OfficeDelivery({ directory: f.root, sources: () => [], update: () => {}, canSend: async () => true,
+  f.refresh.committed = (id: string, epoch: string) => {
+    real.refreshed(id, epoch);
+    Object.assign(f.state, { lastTurnId: null }, real.state(id));
+    real.states.set(id, f.state);
+  };
+  const delivery = new OfficeDelivery({ directory: f.root, sources: () => [], update: () => {}, canSend: async (id: string) => !real.state(id).recovery.stopped || Boolean(f.buffer.active.get(id)?.deliveryUID),
     send: (id: string, message: string, requestId: string, context: object, _urgent: boolean, originalInputs: object[]) => real.send(id, message, requestId, [], {
-      originalInputs, replyContext: context, dispatchGuard: () => f.buffer.dispatchGuard(f.buffer.active.get(id)),
+      originalInputs, replyContext: context, ...(f.buffer.active.get(id)?.deliveryUID ? { dispatchGuard: () => f.buffer.dispatchGuard(f.buffer.active.get(id)) } : {}),
     }), receipt: async () => null,
   });
   f.buffer.delivery = delivery;
@@ -291,4 +296,66 @@ it("formal real-task routing uses the same buffer entry, skips semantics, and by
   expect(shared.request.mock.calls[0][0]).not.toHaveProperty("decision");
   expect(await hook.delivery(f.row.id, { id: "plain", context: {} }, "Mention task", () => null)).toBe(true);
   expect(shared.request).toHaveBeenCalledOnce();
+});
+
+it("dispatches both existing queue identities when inbox and human original UIDs are equal", async () => {
+  const f = fixture(), gate = deferred(), entered = deferred(), h = nativeHarness(f, gate.promise, entered.resolve);
+  await f.buffer.request(f.input); const complete = f.complete(); await entered.promise;
+  h.mail("shared-uid"); await f.buffer.queueUser(f.row.id, "human body", "shared-uid", [], { userSend: {} });
+  gate.resolve(); await complete;
+  expect(h.requests.map(request => request.uids)).toEqual([[], ["shared-uid"], ["shared-uid"]]);
+  expect(h.requests[1].id).toMatch(/^delivery-/); expect(h.requests[2].id).toBe("shared-uid");
+  expect(f.journal.get(f.row.id, "shared-uid")).toMatchObject({ state: "confirmed" });
+  expect(h.delivery.archive.get("message", "shared-uid").state).toBe("sent");
+  expect(f.row.refreshOperations[f.input.requestId].status).toBe("completed");
+  expect(f.journal.queued(f.row.id, f.input.requestId)).toEqual([]);
+  h.delivery.close(); h.real.close();
+});
+it.each(["prepare", "attach"])("keeps held human definitely unsent and paused after Stop during %s", async stage => {
+  const f = fixture(), h = nativeHarness(f), gate = deferred(), entered = deferred(); let held = false;
+  await f.buffer.request(f.input); await f.buffer.queueUser(f.row.id, "saved human body", "human-stop", [], { userSend: {} });
+  if (stage === "prepare") h.real.options.composer = { prepare: async (_id: string, text: string) => { entered.resolve(); await gate.promise; return { text, items: [] }; } };
+  else {
+    const original = h.client.call.getMockImplementation()!;
+    h.client.call.mockImplementation(async (method, params) => { if (method === "thread/resume" && f.row.codexThreadId === "new" && !held) { held = true; entered.resolve(); await gate.promise; } return original(method, params); });
+  }
+  const complete = f.complete(); await entered.promise;
+  const stopping = h.real.stop(f.row.id); gate.resolve(); await stopping; await complete;
+  expect(h.requests).toEqual([]);
+  expect(f.journal.get(f.row.id, "human-stop")).toMatchObject({ state: "saved", queuePaused: true, payload: { message: "saved human body" } });
+  expect(f.row.refreshOperations[f.input.requestId]).toMatchObject({ status: "cancelled", oldConversationUsable: false });
+  expect(f.journal.recent(f.row.id).some((input: { uid: string }) => input.uid === "original")).toBe(true);
+  h.delivery.close(); h.real.close();
+});
+it.each(["prepare", "store"])("keeps selected inbox definitely pending and original buffer intact after Stop during %s", async stage => {
+  const f = fixture(), h = nativeHarness(f), gate = deferred(), entered = deferred();
+  await f.buffer.request(f.input); h.mail("inbox-stop");
+  if (stage === "prepare") h.real.options.composer = { prepare: async (_id: string, text: string) => { entered.resolve(); await gate.promise; return { text, items: [] }; } };
+  else {
+    const { CodexOfficeStore } = require("../../server/codex-office-store");
+    const original = h.client.call.getMockImplementation()!;
+    h.client.call.mockImplementation(async (method, params) => { if (method === "thread/inject_items") { entered.resolve(); await gate.promise; } return original(method, params); });
+    const store = new CodexOfficeStore(f.root, h.client); store.data.sessions = [f.row]; store.sessionFolders = () => ["/work"];
+    store.contextPacket = () => ({ contextText: "fixture", questionText: "Q", contextHash: "context", questionHash: "q" });
+    store.refreshFence = () => f.refresh.held(f.row.id); store.refreshDispatchAllowed = (id: string, requestId: string) => f.refresh.sendAllowed(id, requestId);
+    h.real.client = store; h.real.options.usageMetadata = true;
+  }
+  const complete = f.complete(); await entered.promise;
+  await h.real.stop(f.row.id); gate.resolve(); await complete;
+  expect(h.requests).toEqual([]); expect(h.delivery.data.messages["inbox-stop"]).toMatchObject({ state: "pending", message: "Agent fragment" });
+  expect(Object.values(h.delivery.data.batches)).toEqual([]);
+  expect(f.row.refreshOperations[f.input.requestId]).toMatchObject({ status: "cancelled", oldConversationUsable: false });
+  expect(f.journal.recent(f.row.id).some((input: { uid: string }) => input.uid === "original")).toBe(true);
+  h.delivery.close(); h.real.close();
+});
+it("keeps a genuinely attempted inbox native send with lost ACK unknown, including when Stop also arrives", async () => {
+  const f = fixture(), h = nativeHarness(f), original = h.client.call.getMockImplementation()!;
+  h.client.call.mockImplementation(async (method, params) => { if (method === "turn/start") { f.refresh.cancel(f.row.id); throw Error("Native ACK lost after transport invocation"); } return original(method, params); });
+  await f.buffer.request(f.input); h.mail("unknown-inbox"); await f.complete();
+  expect(h.delivery.data.messages["unknown-inbox"].state).toBe("uncertain");
+  expect(f.row.refreshOperations[f.input.requestId]).toMatchObject({ status: "uncertain", oldConversationUsable: false });
+  const before = h.client.call.mock.calls.filter(([method]) => method === "turn/start").length;
+  await h.delivery.flush(); expect(h.client.call.mock.calls.filter(([method]) => method === "turn/start")).toHaveLength(before);
+  expect(f.journal.recent(f.row.id).some((input: { uid: string }) => input.uid === "original")).toBe(true);
+  h.delivery.close(); h.real.close();
 });

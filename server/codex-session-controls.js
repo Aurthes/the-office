@@ -523,17 +523,20 @@ class CodexSessionControls {
     return promise;
   }
   async sendCore(id, text, requestId, attachments = [], options = {}) {
-    const state = this.state(id);
-    if (state.editCommit) throw new Error("An edit is being committed. Wait before sending.");
-    if (state.editUncertain && options.automaticRetry) return { status: "cancelled" };
-    state.pendingSends++;
+    const state = this.state(id), previousEntry = this.sends.get(requestId);
+    let counted = false;
     try {
-      // A timed-out revert may arrive later and cut off a newly started turn.
-      // New user input is NOT proof that the old destructive request ended.
+      if (state.editCommit) throw new Error("An edit is being committed. Wait before sending.");
+      if (state.editUncertain && options.automaticRetry) return { status: "cancelled" };
+      state.pendingSends++; counted = true;
+      // Reconcile before a new native input, preserving the existing edit gate.
       if (state.editUncertain && !await this.reconcileEdit(id)) throw new Error("A previous rewind is still unconfirmed. No new input was sent; check the conversation before retrying.");
       return await this.sendInput(id, text, requestId, attachments, options);
-    }
-    finally { state.pendingSends--; }
+    } catch (error) {
+      const attempt = this.sends.get(requestId);
+      if (options.dispatchGuard && !previousEntry && (!attempt || !attempt.dispatched)) error.nativeDispatchPrevented = true;
+      throw error;
+    } finally { if (counted) state.pendingSends--; }
   }
   async prepareInput(id, text, attachments, references) {
     const prepared = this.options.composer ? await this.options.composer.prepare(id, text, references) : { text, items: [] };
