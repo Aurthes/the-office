@@ -2,7 +2,7 @@ import type { CollisionBox } from "@/features/retro-office/core/collision";
 import { cabinAngle, shipPoint, type ShipCabin, type ShipLayout } from "./layout";
 
 export const HIBERNATION = { columns: 10, spacing: 1.75, radial: 2.35, width: 1.42, length: 2.2, bedHeight: .64 } as const;
-export const HIBERNATION_IDLE_MS = 60 * 60 * 1000;
+export const HIBERNATION_IDLE_MS = 24 * 60 * 60 * 1000;
 export const HIBERNATION_CAPACITY = HIBERNATION.columns * 2;
 
 // Follow the curved floor, leaving the ring's centre lane clear on both sides.

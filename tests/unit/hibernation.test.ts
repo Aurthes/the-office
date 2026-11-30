@@ -44,8 +44,13 @@ describe("hibernation bay", () => {
       }
     }
   });
-  it("waits strictly over one hour, ignores unknown history, and excludes busy or waiting crew", () => {
-    const { a, layout } = fixture(); tick(a, layout, EPOCH + HIBERNATION_IDLE_MS);
+  it("waits strictly over 24 hours, ignores unknown history, and excludes busy or waiting crew", () => {
+    const { a, layout } = fixture();
+    for (const hours of [1, 2, 23]) {
+      tick(a, layout, EPOCH + hours * 60 * 60 * 1000);
+      expect(a.hibernation).toBeUndefined();
+    }
+    tick(a, layout, EPOCH + 24 * 60 * 60 * 1000);
     expect(a.hibernation).toBeUndefined(); tick(a, layout); expect(a.hibernation?.phase).toBe("travelling");
     for (const patch of [{ status: "working" as const }, { status: "error" as const }, { needsInput: true }, { lastActivityAt: undefined }]) {
       const f = fixture(); Object.assign(f.a, patch); tick(f.a, f.layout); expect(f.a.hibernation).toBeUndefined();
@@ -96,6 +101,9 @@ describe("hibernation bay", () => {
     const { a, layout } = fixture(); a.status = "working"; tick(a, layout); a.status = "idle"; tick(a, layout);
     expect(a.hibernation).toBeUndefined(); expect(a.idleSince).toBe(NOW);
     a.lastActivityAt = NOW + 1000; tick(a, layout, NOW + 2000); expect(a.idleSince).toBe(NOW + 1000);
+    const resetAt = NOW + 1000;
+    tick(a, layout, resetAt + 24 * 60 * 60 * 1000); expect(a.hibernation).toBeUndefined();
+    tick(a, layout, resetAt + 24 * 60 * 60 * 1000 + 1); expect(a.hibernation?.phase).toBe("travelling");
   });
   it("still rests when its chat is selected, and wakes on a new activity timestamp", () => {
     const { a, layout } = atPod();
