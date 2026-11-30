@@ -26,6 +26,12 @@ function fixture() {
   const input = { threadId: row.id, requestId: "refresh-request", mode: "manual", expectedVersion: 1, stateRevision: 4, stateVerified: true, noUntrackedWork: true, noPendingReports: true };
   return { row, saved, state, store, controls, native, facts, committed, context, options, refresh, input };
 }
+it("reports message eligibility separately from manual and formal task eligibility", async () => {
+  const f = fixture(); f.facts.mockImplementation((_id, _trigger, mode) => mode === "message" ? ["Current task responsibility in T-active"] : []);
+  const status = await f.refresh.status(f.row.id);
+  expect(status.messageBlockers).toEqual(["Current task responsibility in T-active"]);
+  expect(status.blockers).toEqual([]); expect(status.automaticBlockers).toEqual([]);
+});
 describe("identity-preserving session refresh", () => {
   it.each(["success", "commit failure", "candidate failure"])("an older employee gets real composer routing only after atomic refresh commit (%s)", async outcome => {
     const f = fixture(), { CodexSessionComposer, OFFICE_CHAT_TOOLS } = require("../../server/codex-session-composer.js");
