@@ -27,7 +27,7 @@ export type ReplyContext = { deliveries?: Array<{ deliveryId: string; sender?: {
 export type PublicProgress = import("@/lib/office/work-progress").PublicProgress;
 export type WorkSummary = { key: string; target?: string; text?: string };
 export type LiveSessionItem = { conversationVersion?: number; readOnly?: boolean; publicProgress?: PublicProgress | null; collaboration?: import("./SessionSubagents").Collaboration; workSummary?: WorkSummary; historyEpoch?: string; id: string; clientId?: string; turnId?: string; source?: "voice" | "voice-delegation"; voiceBoundary?: "started" | "closed"; voiceCallId?: string; voiceItemId?: string; role: string; phase?: string; content: string; assets?: SessionAsset[]; truncated?: boolean; status?: string; version?: number; timestamp?: number; replyContext?: ReplyContext;
-  delivery?: "sending" | "accepted" | "failed" | "unknown"; attachmentNames?: string[]; deliveryError?: string };
+  delivery?: "sending" | "queued" | "accepted" | "failed" | "unknown"; attachmentNames?: string[]; deliveryError?: string };
 export type WorkActivity = { report?: PublicProgress; lastAction?: WorkSummary; turnId: string; key: string; target?: string; text?: string; parallel?: number };
 export type SessionClient = {
   call: (method: string, params: unknown) => Promise<unknown>;
@@ -355,7 +355,7 @@ export function SessionControls({ client, threadId, active = true, onItems, onHi
         }
         onHistorySync?.();
       }
-      if (method === "session.send") { setAcknowledgePending(false); focusPending.current = true; setText(""); composer.clear(); if (!dictation.error) dictation.clear(); updateUploads([]); setNotice((result as { status?: string })?.status === "saved" ? "Input saved." : "Native receipt received."); }
+      if (method === "session.send") { setAcknowledgePending(false); focusPending.current = true; setText(""); composer.clear(); if (!dictation.error) dictation.clear(); updateUploads([]); setNotice((result as { status?: string })?.status === "queued" ? "Queued" : (result as { status?: string })?.status === "saved" ? "Input saved." : "Native receipt received."); }
       if (method === "session.compact") { setText(""); focusPending.current = true; setNotice("Context compaction requested"); }
       if (method === "session.rename") { setText(""); onRenamed?.((result as { name: string }).name); setNotice("Chat renamed"); }
       if (method === "session.new" || method === "session.fork") { setText(""); await onOpenThread?.((result as { threadId: string }).threadId); }

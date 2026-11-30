@@ -11,6 +11,8 @@ const { isDepartmentManager } = require("../src/lib/office/organization-structur
 const { CodexOfficeClient, officeEnvironment } = require("./codex-office-client");
 const { CodexOfficeAccount } = require("./codex-office-account");
 const { CodexOfficeStore } = require("./codex-office-store");
+const { CodexBufferRefresh } = require("./codex-buffer-refresh");
+const { validateBufferInputs, bufferHistoryItems } = require("./codex-buffer-inputs");
 const { CodexSessionRefresh } = require("./codex-session-refresh");
 const { createTaskHandoffRefresh } = require("./codex-task-handoff-refresh");
 const { refreshFacts } = require("./codex-session-refresh-facts");
@@ -48,7 +50,7 @@ const { OfficeUserSends } = require("./office-user-sends");
 const { resendUserInput } = require("./office-user-send-recovery");
 const directory = officeEnvironment(path.resolve(process.env.CLAW3D_OFFICE_DATA_DIR || path.join(process.env.CLAW3D_DATA_DIR || path.join(os.homedir(), ".local/share/claw3d"), "office-runtime"))).home;
 const replyContext = new OfficeReplyContext(directory);
-const clients = new Set(); let seq = 0, rosterTimer, stopping = false, controls, stream, store, workspace, voice, login, schedules, composer, todos, dictate, delegation, tokenUsage, delivery, refresh;
+const clients = new Set(); let seq = 0, rosterTimer, stopping = false, controls, stream, store, workspace, voice, login, schedules, composer, todos, dictate, delegation, tokenUsage, delivery, refresh, bufferRefresh;
 let restoredSessionStates = Promise.resolve();
 const userSends = new OfficeUserSends(directory, { generation: () => native.scopeGeneration, changed: id => {
   if (!controls || !id) return;
@@ -90,7 +92,7 @@ const native = new CodexOfficeClient({
   schedules?.handle(mapped);
   if (mapped.method === "turn/completed") {
     todos?.finishTurn(mapped.params.threadId, mapped.params.turn?.status || "completed", mapped.params.turn?.id);
-    setImmediate(() => void delegation?.flush());
+    setImmediate(() => { bufferRefresh?.terminal(mapped.params.threadId, mapped.params.turn); void delegation?.flush(); });
   }
   if (mapped.id !== undefined || ["serverRequest/resolved", "turn/completed"].includes(mapped.method)) { changed(); setImmediate(() => void delivery?.flush()); }
 } });
@@ -256,9 +258,9 @@ delivery = new OfficeDelivery({ directory,
   sources: () => delegation.deliverySources(),
   update: (member, state, error) => todos.delivery(member.taskId, member.id, state, error),
   stopping: () => stopping || reservation.held,
-  canSend: id => delegation.canSend(id),
+  canSend: id => bufferRefresh?.active.get(id)?.deliveryUID ? true : delegation.canSend(id),
   send: (id, message, requestId, context, urgent, originalInputs) => controls.send(id, message, requestId, [], {
-    onlyIfIdle: !urgent, replyContext: context,
+    onlyIfIdle: !urgent && !bufferRefresh?.active.get(id)?.deliveryUID, replyContext: context,
     originalInputs,
     usage: { purpose: "collaboration_mixed", trigger: "agentMessage", deliveryId: requestId },
   }),
@@ -283,6 +285,18 @@ refresh = new CodexSessionRefresh({ store, native, controls, states: agentStates
   committed: (id, epoch) => { controls.refreshed(id, epoch); predictions.cache.delete(id); broadcast("session.historyReset", { threadId: id, historyEpoch: epoch }); stream.changed(id); },
   changed: (id, operation) => { broadcast("session.refresh", { threadId: id, operation }); changed(); setImmediate(() => delivery.notify(id)); },
 });
+bufferRefresh = new CodexBufferRefresh({ refresh, journal: userSends, delivery, replyContext,
+  validate: validateBufferInputs, settle: async () => {},
+  historyItems: (id, inputs, context) => bufferHistoryItems(controls, id, inputs, context),
+});
+delivery.onPending = id => bufferRefresh.captureInbox(id);
+delivery.continuationSource = id => bufferRefresh.active.get(id)?.deliveryUID;
+controls.options.queueUserInput = (...args) => bufferRefresh.queueUser(...args);
+controls.options.heldInputAllowed = (id, requestId) => {
+  const fence = bufferRefresh.active.get(id);
+  return Boolean(fence?.committed && fence.dispatchRequestId === requestId && !userSends.unavailable
+    && userSends.pending(id).every(input => input.queuedFor === fence.id && !userSends.needsReview(input)));
+};
 store.refreshFence = id => refresh.held(id);
 controls.options.refreshBlocked = (id, requestId) => refresh.sendAllowed(id, requestId) ? false : refresh.held(id)
   ? "Session refresh is preparing. Nothing was sent; keep your draft." : "The exact next-topic message is reserved. Check refresh status or use Stop before sending another message.";
@@ -294,12 +308,12 @@ workspace.options.assertAvailable = id => refresh.assertAvailable(id);
 // new task and its existing durable delivery/run identity.
 const taskHandoffRefresh = createTaskHandoffRefresh({ store, todos, refresh });
 delegation.beforeTaskDispatch = taskHandoffRefresh.run;
-delivery.dispatchAllowed = (id, originalId) => !refresh.held(id) && (originalId === undefined || !store.get(id).refreshNextRequest || store.get(id).refreshNextRequest.id === originalId && !store.get(id).refreshNextRequest.dispatchRequestId);
+delivery.dispatchAllowed = (id, originalId) => (bufferRefresh.active.get(id)?.deliveryUID ? originalId === undefined || originalId === bufferRefresh.active.get(id).deliveryUID : !refresh.held(id)) && (originalId === undefined || !store.get(id).refreshNextRequest || store.get(id).refreshNextRequest.id === originalId && !store.get(id).refreshNextRequest.dispatchRequestId);
 delivery.beforeRefreshDispatch = (id, source, message) => taskHandoffRefresh.delivery(id, source, message, () => delivery.current(source));
 delivery.claimRefreshTrigger = (id, originalId, dispatchId) => refresh.claimTrigger(id, originalId, dispatchId);
 delivery.settleRefreshTrigger = (id, requestId) => refresh.settleTrigger(id, requestId);
 
-const userSessionSend = createUserSessionSend({ store, controls, refresh, account, automaticRefresh: async () => ({ status: "skipped", reason: "Automatic refresh follows new task handoffs, not ordinary messages" }), userUsage });
+const userSessionSend = createUserSessionSend({ store, controls, refresh, account, automaticRefresh: async () => ({ status: "skipped", reason: "Use the explicit normal-turn refresh-from decision" }), userUsage, buffer: bufferRefresh });
 
 const methods = {
   "session.refresh.status": p => refresh.status(p.threadId || p.actorId, p.requestId),
@@ -535,7 +549,7 @@ wss.on("connection", (ws, req) => {
         if (!connected) throw new Error("Connect first");
         if (!Object.hasOwn(methods, frame.method)) throw new Error("This feature is not available in Office");
         const params = frame.params || {};
-        if (params.threadId && !(frame.method === "session.send" && params.actorId) && ["session.send", "session.sends.resend", "session.edit.prepare", "session.edit.commit", "session.compact", "session.continue", "session.settings.update", "session.voice.start", "session.terminal.start", "session.rename", "session.reassign", "session.archive", "session.fork", "session.new"].includes(frame.method)) refresh.assertAvailable(params.threadId);
+        if (params.threadId && !(frame.method === "session.send" && (params.actorId || bufferRefresh.held(params.threadId))) && ["session.send", "session.sends.resend", "session.edit.prepare", "session.edit.commit", "session.compact", "session.continue", "session.settings.update", "session.voice.start", "session.terminal.start", "session.rename", "session.reassign", "session.archive", "session.fork", "session.new"].includes(frame.method)) refresh.assertAvailable(params.threadId);
         result = await methods[frame.method](frame.params || {}, ws);
         if (frame.params?.threadId) stream.changed(frame.params.threadId);
       }

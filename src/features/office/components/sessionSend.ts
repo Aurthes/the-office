@@ -1,5 +1,5 @@
 import type { LiveSessionItem, SessionClient } from "./SessionControls";
-export type SendReceipt = { status: "started" | "steered" | "saved"; turnId?: string; journalId?: string; error?: string };
+export type SendReceipt = { status: "started" | "steered" | "saved" | "queued"; turnId?: string; journalId?: string; operationId?: string; paused?: boolean; error?: string };
 export class SessionSendError extends Error {
   constructor(message: string, public delivery: "failed" | "unknown") { super(message); }
 }
@@ -18,6 +18,7 @@ export async function sendSessionMessage(client: SessionClient, threadId: string
   options.onSendState?.(threadId, local);
   try {
     const result = await client.call("session.send", { threadId, ...params }) as SendReceipt | null;
+    if (result?.status === "queued" && result.journalId === params.requestId) { options.onSendState?.(threadId, { ...local, delivery: "queued", ...(result.paused ? { deliveryError: "Paused" } : {}) }); options.onHistorySync?.(); return result; }
     if (result?.status === "saved" && result.journalId === params.requestId) { options.onSendState?.(threadId, { ...local, delivery: "unknown", deliveryError: result.error || "Input is saved; review its delivery status below." }); options.onHistorySync?.(); return result; }
     if (!result || !["started", "steered"].includes(result.status) || typeof result.turnId !== "string" || !result.turnId) throw new SessionSendError("Could not confirm delivery. Check the conversation before sending again.", "unknown");
     options.onSendState?.(threadId, { ...local, delivery: "accepted", turnId: result.turnId }); options.onHistorySync?.();

@@ -115,6 +115,7 @@ class OfficeDelivery {
     if (changed) this.changed(batch.recipient);
   }
   notify(recipient) {
+    this.onPending?.(recipient);
     if (this.closed || this.stopping()) return;
     this.wake.add(recipient);
     if (this.inflight.has(recipient)) {
@@ -127,7 +128,9 @@ class OfficeDelivery {
       return;
     }
     const promise = Promise.resolve().then(async () => {
-      while (this.wake.delete(recipient) && !this.closed && !this.stopping()) await this.drain(recipient);
+      let receipt;
+      while (this.wake.delete(recipient) && !this.closed && !this.stopping()) { const result = await this.drain(recipient); if (result?.turnId) receipt = result; }
+      return receipt;
     }).catch(error => { this.lastError = error.message; this.changed(recipient); console.warn("Office inbox remains available:", error.message); }).finally(() => {
       this.inflight.delete(recipient);
       if (this.wake.has(recipient) && !this.closed) this.notify(recipient);
@@ -144,7 +147,8 @@ class OfficeDelivery {
       this.apply(batch);
     }
     if (this.dispatchAllowed && !this.dispatchAllowed(recipient)) return;
-    const pending = this.pending(recipient);
+    const selected = this.continuationSource?.(recipient);
+    const pending = this.pending(recipient).filter(row => !selected || row.id === selected);
     if (!pending.length || this.closed || this.stopping()) return;
     const urgent = pending.find(row => row.urgency === "urgent");
     if (urgentOnly && !urgent) return;
@@ -188,6 +192,7 @@ class OfficeDelivery {
     try {
       result = await this.send(recipient, message, id, context, Boolean(urgent), members.map(row => ({
         uid: row.id, sourceKind: row.sender?.source === "agent" ? "agent" : row.sender?.source === "user" ? "human" : "office", ...(row.sender?.id ? { senderId: row.sender.id } : {}),
+        origin: "inbox", context: row.context || null,
         payload: { message: row.message, attachments: [], references: [] },
       })));
     } catch (error) {
@@ -208,6 +213,7 @@ class OfficeDelivery {
     // write failure must not downgrade that known result or resend its message.
     this.settleRefreshTrigger?.(recipient, id);
     batch.state = "sent"; batch.result = result; this.save(); this.apply(batch);
+    return result;
   }
   flush() {
     const recipients = new Set([...this.sources(), ...Object.values(this.data.messages),

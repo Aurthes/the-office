@@ -4,8 +4,13 @@ const crypto = require("node:crypto");
 // Direct user RPC path. Agent delivery keeps its existing durable inbox route.
 // controls.send owns validation, request identity and duplicate receipts before
 // this callback is allowed to replace a native conversation.
-function createUserSessionSend({ store, controls, refresh, account, automaticRefresh, userUsage }) {
+function createUserSessionSend({ store, controls, refresh, account, automaticRefresh, userUsage, buffer }) {
   return async (p, message) => {
+    const queued = buffer?.queueUser(p.threadId, message, p.requestId, p.attachments || [], { references: p.references || [],
+      userSend: { sourcePurpose: p.sourcePurpose ?? null, acknowledgeUnconfirmed: p.acknowledgeUnconfirmed === true },
+      beforeQueue: async () => { if (!(await account()).loggedIn) throw new Error("Sign in to Codex for Office before sending"); },
+    });
+    if (queued) return queued;
     const admission = refresh.inputBoundary(p.threadId);
     if (!(await account()).loggedIn) throw new Error("Sign in to Codex for Office before sending");
     if (!p.refreshIntent) refresh.assertInputBoundary(p.threadId, admission);

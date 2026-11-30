@@ -26,6 +26,7 @@ class CodexOfficeVoice {
       if (voice !== undefined && (typeof voice !== "string" || !(await this.choices()).voices.includes(voice))) throw new Error("This voice is unavailable. Choose another voice.");
       await this.controls.attach(threadId);
       if (this.active !== session || session.cancelled) throw new Error("语音连接已取消");
+      this.controls.options.userJournal?.gap(threadId, "voice-" + voiceId, { epoch: this.controls.state(threadId).historyEpoch, nativeThreadId: this.controls.options.nativeThread?.(threadId) });
       await this.client.call("thread/realtime/start", { threadId, version: "v3", outputModality: "audio", transport: { type: "webrtc", sdp }, voiceSessionId: voiceId, flushTranscriptTailOnSessionEnd: true, ...(brief ? { officeNotificationBrief: { id: brief.id, title: brief.title, brief: brief.brief } } : {}), ...(voice === undefined ? {} : { voice }) });
     })();
     try {

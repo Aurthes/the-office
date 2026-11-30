@@ -25,7 +25,7 @@ class CodexSessionRefresh {
     if (current.stop !== boundary.stop) throw error("Stop cancelled this pending input. Nothing was sent; keep your draft.", "SESSION_REFRESH_CANCELLED");
     if (current.version !== boundary.version || current.generation !== boundary.generation) throw error("Conversation changed before input admission. Nothing was sent; keep your draft.", "SESSION_VERSION_CHANGED");
   }
-  workChanged(taskId, row) { for (const fence of this.fences.values()) if (fence.mode !== "manual" && (fence.taskIds.has(taskId) || this.context.taskRelated?.(row, fence.employeeId))) fence.cancelled = true; }
+  workChanged(taskId, row) { for (const fence of this.fences.values()) if (!fence.waitingForTurn && !fence.committed && fence.mode !== "manual" && (fence.taskIds.has(taskId) || this.context.taskRelated?.(row, fence.employeeId))) fence.cancelled = true; }
   assertAvailable(id) { if (this.held(id)) throw error("Session refresh is preparing. Nothing was sent; keep your draft.", "SESSION_REFRESHING"); }
   cancel(id) {
     const fence = this.fences.get(id); if (fence) { fence.cancelled = true; fence.stopped = true; const op = this.store.get(id).refreshOperations?.[fence.id]; if (op) { op.triggerCancelled = true; this.store.save({ durable: true }); } }
@@ -37,7 +37,7 @@ class CodexSessionRefresh {
     }
   }
   sendAllowed(id, requestId) {
-    if (this.held(id)) return false;
+    if (this.held(id)) return typeof requestId === "string" && this.fences.get(id).dispatchRequestId === requestId;
     const lease = this.store.get(id).refreshNextRequest;
     return !lease || requestId === (lease.dispatchRequestId || lease.id);
   }
@@ -46,6 +46,8 @@ class CodexSessionRefresh {
     if (lease?.id !== originalId) return;
     if (lease.dispatchRequestId && lease.dispatchRequestId !== dispatchId) throw error("The exact new-topic input already has a dispatch receipt; it must not be replayed.");
     row.refreshNextRequest = { ...lease, dispatchRequestId: dispatchId }; this.store.save({ durable: true });
+    const fence = this.fences.get(id);
+    if (fence?.deliveryUID === originalId) fence.dispatchRequestId = dispatchId;
   }
   settleTrigger(id, requestId) {
     const row = this.store.get(id), lease = row.refreshNextRequest;
@@ -89,7 +91,8 @@ class CodexSessionRefresh {
       catch { reasons.push("Current native execution could not be verified"); }
     }
     const s = this.controls.state(id);
-    if (!s.turnStateKnown && row.codexThreadId || s.activeTurnId || s.turnStatus && !terminal(s.turnStatus)) reasons.push("Current execution is active or unconfirmed");
+    const ownTurn = trigger?.continuation?.waitingTurnId && trigger.continuation.waitingTurnId === s.activeTurnId;
+    if (!s.turnStateKnown && row.codexThreadId || !ownTurn && (s.activeTurnId || s.turnStatus && !terminal(s.turnStatus))) reasons.push("Current execution is active or unconfirmed");
     if (s.pendingSends || s.startDispatch || s.retry || s.autoStarting || s.editCommit || s.editUncertain || this.store.starting.has(id) || this.store.inflight.has(id)) reasons.push("A send, retry, edit or native startup is in flight");
     if (this.store.mutableOperations?.get(id)?.size) reasons.push("A settings or conversation mutation is in flight");
     if (this.controls.approvalCount(id) || this.controls.questions(id).some(q => !q.submitted) || this.store.pendingQuestions(id).length) reasons.push("An approval or question is unresolved");
@@ -144,12 +147,12 @@ class CodexSessionRefresh {
     });
     this.inflight.set(`${row.id}:${id}`, promise); return promise;
   }
-  async run(row, p, hash, fence, admission) {
-    const op = { id: p.requestId, hash, mode: p.mode, status: "preparing", startedAt: this.now(), oldNativeThreadId: row.codexThreadId || null, oldVersion: version(row), ...(p.mode === "task" ? { taskId: p.taskId, triggerRequestId: p.triggerRequestId } : {}) };
+  async run(row, p, hash, fence, admission, continuation) {
+    const op = { ...continuation?.operation, id: p.requestId, hash, mode: p.mode, status: "preparing", startedAt: this.now(), oldNativeThreadId: row.codexThreadId || null, oldVersion: version(row), ...(p.mode === "task" ? { taskId: p.taskId, triggerRequestId: p.triggerRequestId } : {}) };
     let committed = false;
     try {
       if (!row.codexThreadId) return this.put(row, { ...op, status: "completed", noChange: true, finishedAt: this.now(), conversationVersion: version(row) });
-      const trigger = ["automatic", "task"].includes(p.mode) ? { requestId: p.triggerRequestId, sourceHash: p.triggerHash, nextScope: p.nextScope, ...(p.mode === "task" ? { taskAdmission: admission } : {}) } : null;
+      const trigger = continuation ? { continuation, ...(admission ? { taskAdmission: admission } : {}) } : ["automatic", "task"].includes(p.mode) ? { requestId: p.triggerRequestId, sourceHash: p.triggerHash, nextScope: p.nextScope, ...(p.mode === "task" ? { taskAdmission: admission } : {}) } : null;
       const reasons = await this.blockers(row.id, trigger, true, p.mode);
       let snap = this.snapshot(row.id);
       if (snap.version !== p.expectedVersion || snap.stateRevision !== p.stateRevision) reasons.push("Reviewed State or conversation version changed");
@@ -167,6 +170,7 @@ class CodexSessionRefresh {
       const packet = this.context.packet(row, snap.saved, snap.company, snap.taskContext);
       op.phase = "indexing"; this.put(row, op);
       const guard = () => {
+        continuation?.guard();
         const now = this.snapshot(row.id);
         if (preserved && !preserved.valid()) throw error("Task continuation changed; the original conversation remains current.", "SESSION_REFRESH_CANCELLED");
         if (p.mode === "task" && !admission.valid()) throw error("Task admission changed; original conversation remains current.", "SESSION_REFRESH_CANCELLED");
@@ -196,20 +200,22 @@ class CodexSessionRefresh {
       op.candidateNativeThreadId = created.thread.id; op.phase = "candidateReady"; this.put(row, op); guard();
       if (created.model !== effective.model || created.modelProvider !== effective.modelProvider || created.reasoningEffort !== effective.reasoningEffort) throw error("Candidate model/provider/effort differ from the current conversation");
       await this.native.call("thread/inject_items", { threadId: created.thread.id, items: packet.items }); guard();
+      if (continuation) { await continuation.inject(created.thread.id); guard(); }
       const empty = await this.native.call("thread/turns/list", { threadId: created.thread.id, limit: 1, itemsView: "notLoaded" }); guard();
       if (!Array.isArray(empty.data) || empty.data.length || empty.nextCursor) throw error("Candidate is not a clean conversation");
       const final = await this.blockers(row.id, trigger, false, p.mode); guard();
       if (final.length) throw error(final.join("; "), "SESSION_REFRESH_CANCELLED");
+      if (continuation) { await continuation.beforeCommit(); guard(); }
       const before = { ...row };
       const epoch = crypto.randomUUID(), nextVersion = snap.version + 1;
-      const done = { ...op, status: "completed", finishedAt: this.now(), conversationVersion: nextVersion, nativeThreadId: created.thread.id, historyEpoch: epoch, oldConversationUsable: false, oldHistoryReadable: true };
+      const done = { ...op, status: continuation ? "committed" : "completed", finishedAt: this.now(), conversationVersion: nextVersion, nativeThreadId: created.thread.id, historyEpoch: epoch, oldConversationUsable: false, oldHistoryReadable: true };
       Object.assign(row, { codexThreadId: created.thread.id, composerToolsVersion: 1, conversationVersion: nextVersion, historyEpoch: epoch,
         previousConversations: [...(row.previousConversations || []), { version: snap.version, nativeThreadId: snap.nativeThreadId, historyEpoch: row.historyEpoch || "0", retiredAt: this.now(), turnIds: [...new Set(turnIds)] }],
         recovery: { ...row.recovery, attempts: 0, modelIssue: null }, hasTurns: false, attemptedTurn: false, status: "idle", turnStatus: null, lastTurnId: null, completionKey: null, pendingQuestions: [],
         projectContext: null, questionContextHash: null, contextThreadId: null, questionConversationVersion: snap.version,
         refreshCheckpoint: cp ? { ...cp, ...(p.mode === "automatic" ? { consumedBy: p.triggerRequestId } : { invalidated: true }) } : null,
         ...(p.mode === "task" ? { lastTaskAdmission: { taskId: p.taskId, operationId: op.id } } : {}),
-        refreshNextRequest: ["automatic", "task"].includes(p.mode) ? { id: p.triggerRequestId, operationId: op.id, version: nextVersion } : null,
+        refreshNextRequest: continuation ? { id: continuation.dispatchRequestId, operationId: op.id, version: nextVersion } : ["automatic", "task"].includes(p.mode) ? { id: p.triggerRequestId, operationId: op.id, version: nextVersion } : null,
         refreshOperations: { ...row.refreshOperations, [op.id]: done } });
       try { this.store.save({ durable: true }); committed = true; }
       catch (failure) { for (const key of Object.keys(row)) delete row[key]; Object.assign(row, before); throw failure; }

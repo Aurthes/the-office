@@ -470,22 +470,28 @@ class CodexSessionControls {
   }
   async send(id, text, requestId, attachments = [], options = {}) {
     const refreshBlock = this.options.refreshBlocked?.(id, requestId);
+    if (refreshBlock && options.userSend && !options.userSend.queuedFor) {
+      const queued = this.options.queueUserInput?.(id, text, requestId, attachments, options);
+      if (queued) return queued;
+    }
     if (refreshBlock && !options.userSend) {
       return { status: options.automaticRetry ? "cancelled" : "busy" };
     }
     const journal = this.options.userJournal;
     if (!options.userSend || !journal) {
       if (refreshBlock && options.userSend) throw Object.assign(new Error(typeof refreshBlock === "string" ? refreshBlock : "Session refresh is preparing. Nothing was sent; keep your draft."), { code: "SESSION_REFRESHING" });
-      if (journal?.blocked(id)) { if (options.resumeInterrupted) throw Object.assign(new Error('Earlier user input is not confirmed. Review saved messages before continuing.'), { code: 'USER_INPUT_UNCONFIRMED' }); return { status: options.automaticRetry ? 'cancelled' : 'busy' }; }
+      if (journal?.blocked(id) && !this.options.heldInputAllowed?.(id, requestId)) { if (options.resumeInterrupted) throw Object.assign(new Error('Earlier user input is not confirmed. Review saved messages before continuing.'), { code: 'USER_INPUT_UNCONFIRMED' }); return { status: options.automaticRetry ? 'cancelled' : 'busy' }; }
       return this.sendCore(id, text, requestId, attachments, options).then(result => { if (result?.turnId) this.options.refreshSettled?.(id, requestId); return result; });
     }
     const payload = { message: text, attachments, references: options.references || [], sourcePurpose: options.userSend.sourcePurpose ?? null };
     const previous = journal.check(id, requestId, payload);
     const inFlight = this.userSending.get(requestId);
     if (inFlight) { if (inFlight.threadId !== id || (inFlight.recoveryOf || null) !== (options.userSend.recoveryOf || null) || inFlight.hash !== crypto.createHash('sha256').update(JSON.stringify(payload)).digest('hex')) throw new Error('Send request ID has different content'); return inFlight.promise; }
-    if (previous) { this.options.refreshSettled?.(id, requestId); if ((previous.recoveryOf || null) !== (options.userSend.recoveryOf || null)) throw Object.assign(new Error('Send request ID has a different recovery intent'), { code: 'USER_SEND_CONFLICT' }); return journal.receipt(previous); }
+    const continuingQueue = previous && options.userSend.queuedFor && previous.queuedFor === options.userSend.queuedFor && previous.state === 'saved' && !previous.dispatchedAt && !journal.needsReview(previous);
+    if (previous && !continuingQueue) { this.options.refreshSettled?.(id, requestId); if ((previous.recoveryOf || null) !== (options.userSend.recoveryOf || null)) throw Object.assign(new Error('Send request ID has a different recovery intent'), { code: 'USER_SEND_CONFLICT' }); return journal.receipt(previous); }
     if (this.sends.has(requestId)) throw Object.assign(new Error('Send request ID already belongs to another dispatch'), { code: 'USER_SEND_CONFLICT' });
     if (refreshBlock) throw Object.assign(new Error(typeof refreshBlock === "string" ? refreshBlock : "Session refresh is preparing. Nothing was sent; keep your draft."), { code: "SESSION_REFRESHING" });
+    if (continuingQueue) journal.bindQueued(id, requestId, options.userSend.queuedFor, { epoch: this.state(id).historyEpoch, nativeThreadId: this.options.nativeThread?.(id) });
     // Claim this exact request before lifecycle preparation can yield. No journal
     // entry is written yet: it would block its own automatic refresh.
     const dispatch = options.beforeUserSend ? Promise.resolve().then(async () => {
@@ -532,7 +538,7 @@ class CodexSessionControls {
     const prepared = this.options.composer ? await this.options.composer.prepare(id, text, references) : { text, items: [] };
     return [...await messageInput(prepared.text, attachments, id), ...prepared.items];
   }
-  async sendInput(id, text, requestId, attachments = [], { resumeInterrupted = false, onlyIfIdle = false, automaticRetry = null, references = [], replyContext = null, usage = null, editTransaction = null, userSend = null, journalPayload = null, preparedInput = null, originalInputs = null } = {}) {
+  async sendInput(id, text, requestId, attachments = [], { resumeInterrupted = false, onlyIfIdle = false, automaticRetry = null, references = [], replyContext = null, usage = null, editTransaction = null, userSend = null, journalPayload = null, preparedInput = null, originalInputs = null, continuation = false } = {}) {
     this.requireReady();
     const userBoundary = userSend ? { epoch: this.state(id).historyEpoch, generation: this.generation(), stop: this.state(id).inputStopVersion || 0 } : null;
     if (editTransaction && this.state(id).editCommit !== editTransaction) throw new Error("This edit transaction is no longer current");
@@ -549,7 +555,7 @@ class CodexSessionControls {
     }
     if (userSend && this.options.userJournal) {
       const saved = this.options.userJournal.admit(id, requestId, journalPayload, { epoch: this.state(id).historyEpoch, nativeThreadId: this.options.nativeThread?.(id), acknowledgeUnconfirmed: userSend.acknowledgeUnconfirmed === true, recoveryOf: userSend.recoveryOf });
-      if (!saved.created) return this.options.userJournal.receipt(saved.row);
+      if (!saved.created && !(userSend.queuedFor && saved.row.queuedFor === userSend.queuedFor && saved.row.state === 'saved' && !saved.row.dispatchedAt && !this.options.userJournal.needsReview(saved.row))) return this.options.userJournal.receipt(saved.row);
     }
     const entry = { id, clientId: requestId, resumeInterrupted, hash: crypto.createHash("sha256").update(JSON.stringify(input)).digest("hex") };
     this.sends.set(requestId, entry);
@@ -594,15 +600,17 @@ class CodexSessionControls {
     if (userSend?.recoveryOf && (active || !dispatch.turnStateKnown || dispatch.pendingSends > 1 || dispatch.editCommit || dispatch.editUncertain)) throw new Error('Execution changed before recovery dispatch. Input remains saved; inspect it before resending.');
     if (userBoundary && (this.closed || userBoundary.epoch !== dispatch.historyEpoch || userBoundary.generation !== this.generation() || userBoundary.stop !== (dispatch.inputStopVersion || 0) || this.options.userJournal.unavailable || this.options.userJournal.get(id, requestId)?.state === 'unknown' || (!userSend.recoveryOf && !userSend.acknowledgeUnconfirmed && this.options.userJournal.reviewPending(id, requestId).length))) throw new Error('Delivery state changed before dispatch. Input remains saved; review it before sending.');
     const submittedAt = Date.now();
-    const originals = userSend ? [{ uid: requestId, sourceKind: "human", payload: journalPayload }]: originalInputs;
+    const originals = userSend ? [{ uid: requestId, sourceKind: "human", origin: "user", payload: journalPayload }]: originalInputs;
     if (originals?.length && this.options.userJournal) {
       this.options.userJournal.remember(id, requestId, originals, { epoch: dispatch.historyEpoch, nativeThreadId: this.options.nativeThread?.(id) });
+    } else if (this.options.userJournal) {
+      this.options.userJournal.gap(id, requestId, { epoch: dispatch.historyEpoch, nativeThreadId: this.options.nativeThread?.(id) });
     }
     // Keep native clientUserMessageId unchanged. The model also needs the original
     // identities as text: native user role includes human, agent and control input.
     const dispatchInput = originals?.length ? [...input, { type: "text", text: "<office_message_identity>" + JSON.stringify({ dispatchUID: requestId,
       messages: originals.map(({ uid, sourceKind, senderId }) => ({ uid, sourceKind, ...(senderId ? { senderId } : {}) })) }) + "</office_message_identity>" }] : input;
-    this.options.replyContext?.prepare(id, requestId, replyContext || ((automaticRetry || resumeInterrupted) ? this.options.replyContext.current(id) : null), (automaticRetry || resumeInterrupted) ? "continue" : replyContext ? "handoff" : "user");
+    this.options.replyContext?.prepare(id, requestId, replyContext || ((continuation || automaticRetry || resumeInterrupted) ? this.options.replyContext.current(id) : null), (continuation || automaticRetry || resumeInterrupted) ? "continue" : replyContext ? "handoff" : "user");
     const current = this.state(id);
     const previousTurnId = current.lastTurnId;
     let result;
@@ -625,6 +633,7 @@ class CodexSessionControls {
       if (current.autoStarting === automaticRetry) current.autoStarting = null;
     }
     const turnId = result.turn?.id || result.turnId;
+    if (turnId && originals?.length) this.options.userJournal?.acknowledgeInput(id, requestId, turnId, this.options.nativeThread?.(id));
     const state = this.state(id);
     // Native completion can arrive before the start RPC resolves. Its terminal
     // state (and next retry timer) must win over the delayed start response.

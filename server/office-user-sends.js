@@ -2,6 +2,7 @@
 const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
 const fail = (message, code = 'USER_SEND_NOT_SAVED') => Object.assign(new Error(message), { code });
 const digest = value => crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const { sourceOf } = require('./office-reply-context');
 const RECENT_LIMIT = 10, RECENT_TTL = 15 * 60 * 1000;
 // One bounded, flushed atomic journal. Unconfirmed payloads are never evicted.
 class OfficeUserSends {
@@ -38,26 +39,66 @@ class OfficeUserSends {
   recent(threadId) { return structuredClone(this.retainedInputs(this.data.recentInputs || []).filter(input => input.threadId === threadId)); }
   remember(threadId, dispatchId, inputs, { epoch, nativeThreadId } = {}) {
     const recent = this.data.recentInputs || [];
+    const previous = this.data.inputCoverage?.[threadId];
+    if (previous?.dispatchId === dispatchId) return;
+    let ordinal = previous?.ordinal || 0;
     // Retries keep the original receipt and retention window.
     const added = inputs.filter(input => !recent.some(old => old.threadId === threadId && old.sourceKind === input.sourceKind && old.uid === input.uid))
-      .map(input => ({ ...structuredClone(input), threadId, dispatchId, epoch, nativeThreadId: nativeThreadId || null, retainedAt: Date.now() }));
-    if (added.length) this.commit(this.data.rows, undefined, [...recent, ...added]);
+      .map(input => ({ ...structuredClone(input), threadId, dispatchId, epoch, nativeThreadId: nativeThreadId || null, retainedAt: Date.now(), ordinal: ++ordinal }));
+    if (added.length) this.commit(this.data.rows, undefined, [...recent, ...added], {
+      ...this.data.inputCoverage, [threadId]: { ordinal, dispatchId, epoch, nativeThreadId: nativeThreadId || null },
+    });
+  }
+  // Metadata only: uncached control/voice inputs make an earlier suffix incomplete.
+  // This is employee-local dispatch coverage, not a cross-channel arrival sequencer.
+  gap(threadId, dispatchId, { epoch, nativeThreadId } = {}) {
+    const previous = this.data.inputCoverage?.[threadId];
+    if (previous?.dispatchId === dispatchId) return;
+    this.commit(this.data.rows, undefined, undefined, { ...this.data.inputCoverage,
+      [threadId]: { ordinal: (previous?.ordinal || 0) + 1, dispatchId, epoch, nativeThreadId: nativeThreadId || null },
+    });
+  }
+  acknowledgeInput(threadId, dispatchId, turnId, nativeThreadId) {
+    const recent = this.data.recentInputs || [];
+    if (!recent.some(input => input.threadId === threadId && input.dispatchId === dispatchId)) return;
+    const coverage = this.data.inputCoverage || {}, previous = coverage[threadId];
+    this.commit(this.data.rows, undefined, recent.map(input => input.threadId === threadId && input.dispatchId === dispatchId
+      ? { ...input, turnId, nativeThreadId: input.nativeThreadId || nativeThreadId } : input),
+    previous?.dispatchId === dispatchId ? { ...coverage, [threadId]: { ...previous, nativeThreadId: previous.nativeThreadId || nativeThreadId } } : coverage);
+  }
+  suffix(threadId, uid, { epoch, nativeThreadId } = {}) {
+    if (this.unavailable) throw fail('Message buffer storage needs recovery.', 'SESSION_REFRESH_INVALID');
+    const inputs = this.recent(threadId), matching = inputs.filter(input => input.uid === uid);
+    if (matching.length !== 1) throw fail('Starting UID is missing, expired, evicted or ambiguous in the message buffer. Nothing was refreshed.', 'SESSION_REFRESH_INVALID');
+    const selected = inputs.slice(inputs.findIndex(input => input === matching[0]));
+    const coverage = this.data.inputCoverage?.[threadId];
+    if (!coverage || selected.some((input, index) => !input.turnId || !Number.isSafeInteger(input.ordinal) || input.ordinal !== selected[0].ordinal + index
+      || input.epoch !== epoch || input.nativeThreadId !== nativeThreadId)
+      || selected.at(-1)?.ordinal !== coverage.ordinal || coverage.epoch !== epoch || coverage.nativeThreadId !== nativeThreadId) {
+      throw fail('The complete message range cannot be verified in the buffer. Nothing was refreshed; no history fallback was used.', 'SESSION_REFRESH_INVALID');
+    }
+    return selected;
+  }
+  consume(threadId, selected) {
+    if (!selected.length) return;
+    const ordinals = new Set(selected.map(input => input.ordinal));
+    this.commit(this.data.rows, undefined, (this.data.recentInputs || []).filter(input => input.threadId !== threadId || !ordinals.has(input.ordinal)));
   }
   close() { clearTimeout(this.recentTimer); }
-  candidate(rows, recentInputs = this.data.recentInputs || []) {
+  candidate(rows, recentInputs = this.data.recentInputs || [], inputCoverage = this.data.inputCoverage || {}) {
     if (this.unavailable) throw fail('Message was not saved: user message storage needs recovery. Keep your draft.');
     const receipts = rows.filter(r => r.state === 'confirmed');
     const keep = new Set(receipts.slice(-this.maxReceipts).map(r => r.id));
     rows = rows.filter(r => r.state !== 'confirmed' || keep.has(r.id));
-    const next = { version: 1, revision: this.data.revision + 1, rows, recentInputs: this.retainedInputs(recentInputs) };
+    const next = { version: 1, revision: this.data.revision + 1, rows, recentInputs: this.retainedInputs(recentInputs), inputCoverage };
     let bytes = JSON.stringify(next);
     // Only the disposable short view yields space. Recovery rows and receipts keep their existing rules.
     while (next.recentInputs.length && Buffer.byteLength(bytes) > this.maxBytes) { next.recentInputs.shift(); bytes = JSON.stringify(next); }
     if (rows.filter(r => r.state !== 'confirmed').length > this.maxPending || Buffer.byteLength(bytes) > this.maxBytes) throw fail('Message was not saved: saved-message capacity is full. Keep your draft and recover earlier messages.');
     return { next, bytes };
   }
-  commit(rows, threadId, recentInputs) {
-    const { next, bytes } = this.candidate(rows, recentInputs);
+  commit(rows, threadId, recentInputs, inputCoverage) {
+    const { next, bytes } = this.candidate(rows, recentInputs, inputCoverage);
     const temp = this.file + '.tmp';
     try { fs.mkdirSync(path.dirname(this.file), { recursive: true, mode: 0o700 }); fs.writeFileSync(temp, bytes, { mode: 0o600, flush: true }); fs.renameSync(temp, this.file); }
     catch { try { fs.rmSync(temp, { force: true }); } catch {} throw fail('Message was not saved: writing user message storage failed. Keep your draft.'); }
@@ -67,9 +108,9 @@ class OfficeUserSends {
   get(threadId, id) { const row = this.data.rows.find(r => r.id === id); if (row && row.threadId !== threadId) throw fail('Send request ID belongs to another session', 'USER_SEND_CONFLICT'); return row; }
   pending(threadId) { return this.data.rows.filter(r => r.threadId === threadId && r.state !== 'confirmed' && r.state !== 'skipped' && !r.replacedBy); }
   blocked(threadId) { return this.unavailable || this.pending(threadId).length > 0; }
-  needsReview(row) { return row.generation !== this.generation() || row.state === 'unknown' || Boolean(row.ended || row.historyChanged); }
+  needsReview(row) { return row.generation !== this.generation() || row.state === 'unknown' || Boolean(row.ended || row.historyChanged || row.queuePaused); }
   reviewPending(threadId, exceptId) { return this.pending(threadId).filter(r => r.id !== exceptId && this.needsReview(r)); }
-  summary(threadId) { return { reviewCount: this.reviewPending(threadId).length, version: this.data.revision, count: this.pending(threadId).length, retained: this.data.rows.filter(r => r.threadId === threadId && r.state !== 'confirmed').length, unavailable: Boolean(this.unavailable) }; }
+  summary(threadId) { return { reviewCount: this.reviewPending(threadId).length, version: this.data.revision, queuedCount: this.pending(threadId).filter(row => row.queuedFor && row.state === 'saved' && !row.dispatchedAt && !this.needsReview(row)).length, count: this.pending(threadId).length, retained: this.data.rows.filter(r => r.threadId === threadId && r.state !== 'confirmed').length, unavailable: Boolean(this.unavailable) }; }
   check(threadId, id, payload) {
     if (this.unavailable) throw fail('Message was not saved: user message storage needs recovery. Keep your draft.');
     if (typeof id !== 'string' || !id || id.length > 100) throw fail('Missing user send request ID');
@@ -92,11 +133,33 @@ class OfficeUserSends {
     if (prepared.created) this.commit(prepared.rows, threadId);
     return { row: prepared.row, created: prepared.created };
   }
+  queue(threadId, id, payload, queuedFor, options) {
+    const prepared = this.preflight(threadId, id, payload, options);
+    if (!prepared.created) {
+      if (prepared.row.queuedFor && prepared.row.queuedFor !== queuedFor) throw fail('Input belongs to another continuation operation', 'USER_SEND_CONFLICT');
+      return this.receipt(prepared.row);
+    }
+    const queued = { ...prepared.row, queuedFor };
+    this.commit(prepared.rows.map(row => row === prepared.row ? queued : row), threadId);
+    return this.receipt(this.get(threadId, id));
+  }
+  queued(threadId, queuedFor) {
+    return this.data.rows.filter(row => row.threadId === threadId && row.queuedFor === queuedFor && !row.queuePaused && row.state === 'saved' && !row.dispatchedAt && !this.needsReview(row));
+  }
+  pauseQueued(threadId, queuedFor) {
+    const queued = new Set(this.queued(threadId, queuedFor));
+    if (queued.size) this.commit(this.data.rows.map(row => queued.has(row) ? { ...row, queuePaused: true } : row), threadId);
+  }
+  bindQueued(threadId, id, queuedFor, { epoch, nativeThreadId } = {}) {
+    const row = this.get(threadId, id);
+    if (!row || row.queuedFor !== queuedFor || row.queuePaused || row.state !== 'saved' || row.dispatchedAt || this.needsReview(row)) throw fail('Queued input is no longer available for automatic continuation. Inspect its receipt.', 'USER_INPUT_UNCONFIRMED');
+    this.commit(this.data.rows.map(value => value === row ? { ...value, epoch, nativeThreadId } : value), threadId);
+  }
   update(threadId, id, patch) { const r = this.get(threadId, id); if (!r || r.state === 'confirmed' || r.state === 'skipped') return; this.commit(this.data.rows.map(row => row === r ? { ...row, ...patch } : row), threadId); }
   dispatch(threadId, id, turnId, nativeThreadId) { this.update(threadId, id, { state: 'dispatching', turnId: turnId || null, nativeThreadId: nativeThreadId || null, generation: this.generation(), dispatchedAt: Date.now() }); }
   accepted(threadId, id, result, nativeThreadId) { this.update(threadId, id, { state: (this.get(threadId,id)?.ended || this.get(threadId,id)?.state === 'unknown') ? 'unknown' : 'accepted', result, turnId: result.turnId, nativeThreadId: nativeThreadId || null, acceptedAt: Date.now() }); }
   unknown(threadId, id) { this.update(threadId, id, { state: 'unknown' }); }
-  receipt(r) { if (!r) throw fail('Saved-message receipt is outside its retained window. Verify history; nothing was resent.', 'USER_SEND_CONFLICT'); if (r.state === 'skipped') return { status: 'confirmed', journalId: r.recoveryOf, recoverySkipped: true }; return (r.state === 'confirmed' || r.state === 'accepted' && r.generation === this.generation()) && r.result || (r.state === 'confirmed' ? { status: 'started', turnId: r.turnId } : { status: 'saved', journalId: r.id, delivery: r.state }); }
+  receipt(r) { if (!r) throw fail('Saved-message receipt is outside its retained window. Verify history; nothing was resent.', 'USER_SEND_CONFLICT'); if (r.state === 'skipped') return { status: 'confirmed', journalId: r.recoveryOf, recoverySkipped: true }; if (r.queuedFor && r.state === 'saved' && !r.dispatchedAt && (r.queuePaused || !this.needsReview(r))) return { status: 'queued', journalId: r.id, operationId: r.queuedFor, ...(r.queuePaused ? { paused: true } : {}) }; return (r.state === 'confirmed' || r.state === 'accepted' && r.generation === this.generation()) && r.result || (r.state === 'confirmed' ? { status: 'started', turnId: r.turnId } : { status: 'saved', journalId: r.id, delivery: r.state }); }
   skipRecovery(threadId, id, originalId) {
     const row = this.get(threadId,id), original = this.get(threadId,originalId);
     if (!row || row.recoveryOf !== originalId || original?.state !== 'confirmed' || row.dispatchedAt) throw fail('Recovery identity changed; no new dispatch was confirmed.', 'USER_SEND_CONFLICT');
@@ -107,12 +170,19 @@ class OfficeUserSends {
     const exact = new Map(items.filter(i => i.role === 'user' && typeof i.clientId === 'string' && i.clientId && i.turnId).map(i => [i.clientId, i])); let changed = false;
     const rows = this.data.rows.map(r => { const i = exact.get(r.id); if (r.threadId !== threadId || r.state === 'confirmed' || !i || r.epoch !== epoch || (r.nativeThreadId && r.nativeThreadId !== nativeThreadId) || (r.turnId && r.turnId !== i.turnId)) return r;
       changed = true; const next = { ...r, state: 'confirmed', turnId: i.turnId, confirmedAt: Date.now() }; delete next.payload; return next; });
-    if (changed) this.commit(rows, threadId);
+    const recent = (this.data.recentInputs || []).map(input => {
+      const item = exact.get(input.dispatchId);
+      if (input.threadId !== threadId || input.epoch !== epoch || !item || typeof item.id !== 'string' || typeof item.content !== 'string') return input;
+      const source = sourceOf(threadId, item);
+      if (!source || JSON.stringify(source) === JSON.stringify(input.source)) return input;
+      changed = true; return { ...input, source };
+    });
+    if (changed) this.commit(rows, threadId, recent);
   }
   terminal(threadId, turnId) { const rows = this.data.rows.map(r => r.threadId === threadId && r.state !== 'confirmed' && r.dispatchedAt && r.turnId === turnId ? { ...r, state: 'unknown', ended: true } : r); if (rows.some((r,i) => r !== this.data.rows[i] && r.state !== this.data.rows[i].state)) this.safeCommit(rows, threadId); }
   rewind(threadId) { const rows = this.data.rows.map(r => r.threadId === threadId && r.state !== 'confirmed' && r.state !== 'skipped' ? { ...r, state: 'unknown', historyChanged: true } : r); if (rows.some((r,i) => r !== this.data.rows[i])) this.safeCommit(rows, threadId); }
   safeCommit(rows, id) { try { this.commit(rows,id); } catch { this.unavailable = true; this.notify(id); } }
-  list(threadId, cursor) { if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length > 100)) throw fail('Invalid saved-message cursor'); const all = this.data.rows.filter(r => r.threadId === threadId && r.state !== 'confirmed').sort((a,b) => Number(Boolean(a.replacedBy)) - Number(Boolean(b.replacedBy)) || a.createdAt - b.createdAt); const index = cursor ? all.findIndex(r => r.id === cursor) + 1 : 0; if (cursor && !index) throw fail('Saved messages changed. Reload the list.'); const page = all.slice(index, index + 20); return { ...this.summary(threadId), confirmedIds: this.data.rows.filter(r => r.threadId === threadId && r.state === 'confirmed').slice(-128).map(r => r.id), items: page.map(r => ({ id: r.id, createdAt: r.createdAt, state: r.state !== 'skipped' && this.needsReview(r) ? 'unknown' : r.state, preview: r.payload?.message?.slice(0,250) || '', turnId: r.turnId, replacedBy: r.replacedBy, skipped: r.state === 'skipped', historyChanged: r.historyChanged })), nextCursor: all.length > index + page.length ? page.at(-1)?.id : null }; }
+  list(threadId, cursor) { if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length > 100)) throw fail('Invalid saved-message cursor'); const all = this.data.rows.filter(r => r.threadId === threadId && r.state !== 'confirmed').sort((a,b) => Number(Boolean(a.replacedBy)) - Number(Boolean(b.replacedBy)) || a.createdAt - b.createdAt); const index = cursor ? all.findIndex(r => r.id === cursor) + 1 : 0; if (cursor && !index) throw fail('Saved messages changed. Reload the list.'); const page = all.slice(index, index + 20); return { ...this.summary(threadId), confirmedIds: this.data.rows.filter(r => r.threadId === threadId && r.state === 'confirmed').slice(-128).map(r => r.id), items: page.map(r => ({ id: r.id, createdAt: r.createdAt, state: r.queuePaused && r.state === 'saved' && !r.dispatchedAt ? 'queued-paused' : r.state !== 'skipped' && this.needsReview(r) ? 'unknown' : r.queuedFor && r.state === 'saved' && !r.dispatchedAt ? 'queued' : r.state, preview: r.payload?.message?.slice(0,250) || '', turnId: r.turnId, replacedBy: r.replacedBy, skipped: r.state === 'skipped', historyChanged: r.historyChanged })), nextCursor: all.length > index + page.length ? page.at(-1)?.id : null }; }
   read(threadId, id) { const r = this.get(threadId,id); if (r?.state === 'confirmed') return { threadId, id, state: 'confirmed' }; if (!r?.payload) throw fail('This input is already confirmed or no longer available.'); return structuredClone(r); }
 }
 module.exports = { OfficeUserSends };
