@@ -49,9 +49,21 @@ function boundHistoryMessages(visible) {
   return visible.map((item, i) => ({ ...item, ...clipText(item.content, mainCaps[i] + workCaps[i]) }));
 }
 
+// Recruitment creates the employee before its first native conversation.
+// Validate the directory, but do not select or invent a native generation.
+function initialEmptyHistory(deps, row, cursor, selectedVersion) {
+  const { conversations } = require("./codex-conversations");
+  const directory = conversations(row);
+  if (row.codexThreadId || directory.length || cursor !== undefined || selectedVersion !== undefined) return null;
+  return { threadId: row.id, messages: [], nextCursor: null, historyEpoch: deps.controls.state(row.id).historyEpoch, readOnly: false };
+}
+
 async function loadConversationHistoryPage({ store, controls, replyContext, userSends, journalUnavailable }, id, cursor, epoch, selectedVersion) {
   const { conversation } = require("./codex-conversations");
-  const row = store.get(id), selected = conversation(row, selectedVersion), current = selected.current ? controls.state(id).historyEpoch : selected.historyEpoch;
+  const row = store.get(id);
+  const empty = initialEmptyHistory({ controls }, row, cursor, selectedVersion);
+  if (empty) return empty;
+  const selected = conversation(row, selectedVersion), current = selected.current ? controls.state(id).historyEpoch : selected.historyEpoch;
   let nativeCursor = cursor;
   if ((row.previousConversations || []).length && cursor) {
     try { const saved = JSON.parse(Buffer.from(cursor, "base64url").toString());
@@ -73,7 +85,10 @@ async function loadConversationHistoryPage({ store, controls, replyContext, user
 // context generation; they never authorize a caller-selected native thread.
 async function loadContinuousHistoryPage(deps, id, cursor) {
   const { conversation, versionChanged } = require("./codex-conversations");
-  const row = deps.store.get(id), root = conversation(row), rootEpoch = deps.controls.state(id).historyEpoch;
+  const row = deps.store.get(id);
+  const empty = initialEmptyHistory(deps, row, cursor);
+  if (empty) return { ...empty, historyEnd: "start" };
+  const root = conversation(row), rootEpoch = deps.controls.state(id).historyEpoch;
   let selectedVersion = root.version, pageCursor;
   if (cursor !== undefined) {
     try {
