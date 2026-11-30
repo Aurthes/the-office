@@ -512,6 +512,7 @@ class CodexSessionControls {
       if (state.turnStateKnown && state.lastTurnId === result.turnId && !state.activeTurnId && ['completed','failed','interrupted'].includes(state.turnStatus)) journal.terminal(id,result.turnId);
       return result;
     }).catch(error => {
+      if (error.nativeDispatchPrevented && options.userSend.queuedFor) throw error;
       const saved = journal.get(id, requestId); if (!saved) { this.options.refreshSettled?.(id, requestId); throw error; }
       if (saved.state === 'confirmed') return journal.receipt(saved);
       try { journal.unknown(id, requestId); this.options.refreshSettled?.(id, requestId); } catch { journal.unavailable = true; }
@@ -538,7 +539,7 @@ class CodexSessionControls {
     const prepared = this.options.composer ? await this.options.composer.prepare(id, text, references) : { text, items: [] };
     return [...await messageInput(prepared.text, attachments, id), ...prepared.items];
   }
-  async sendInput(id, text, requestId, attachments = [], { resumeInterrupted = false, onlyIfIdle = false, automaticRetry = null, references = [], replyContext = null, usage = null, editTransaction = null, userSend = null, journalPayload = null, preparedInput = null, originalInputs = null, continuation = false } = {}) {
+  async sendInput(id, text, requestId, attachments = [], { resumeInterrupted = false, onlyIfIdle = false, automaticRetry = null, references = [], replyContext = null, usage = null, editTransaction = null, userSend = null, journalPayload = null, preparedInput = null, originalInputs = null, continuation = false, dispatchGuard = null } = {}) {
     this.requireReady();
     const userBoundary = userSend ? { epoch: this.state(id).historyEpoch, generation: this.generation(), stop: this.state(id).inputStopVersion || 0 } : null;
     if (editTransaction && this.state(id).editCommit !== editTransaction) throw new Error("This edit transaction is no longer current");
@@ -546,6 +547,7 @@ class CodexSessionControls {
     if (!automaticRetry && !onlyIfIdle) this.cancelRetry(id);
     const input = preparedInput || await this.prepareInput(id, text, attachments, references);
     if (typeof requestId !== "string" || requestId.length > 100 || !requestId) throw new Error("缺少发送请求 ID");
+    dispatchGuard?.();
     const prior = this.sends.get(requestId);
     if (prior) {
       if (userSend) throw Object.assign(new Error('Send request ID already belongs to another dispatch'), { code: 'USER_SEND_CONFLICT' });
@@ -599,6 +601,7 @@ class CodexSessionControls {
     if (userSend?.recoveryOf && this.options.userJournal.get(id, userSend.recoveryOf)?.state === 'confirmed') return this.options.userJournal.skipRecovery(id, requestId, userSend.recoveryOf);
     if (userSend?.recoveryOf && (active || !dispatch.turnStateKnown || dispatch.pendingSends > 1 || dispatch.editCommit || dispatch.editUncertain)) throw new Error('Execution changed before recovery dispatch. Input remains saved; inspect it before resending.');
     if (userBoundary && (this.closed || userBoundary.epoch !== dispatch.historyEpoch || userBoundary.generation !== this.generation() || userBoundary.stop !== (dispatch.inputStopVersion || 0) || this.options.userJournal.unavailable || this.options.userJournal.get(id, requestId)?.state === 'unknown' || (!userSend.recoveryOf && !userSend.acknowledgeUnconfirmed && this.options.userJournal.reviewPending(id, requestId).length))) throw new Error('Delivery state changed before dispatch. Input remains saved; review it before sending.');
+    dispatchGuard?.();
     const submittedAt = Date.now();
     const originals = userSend ? [{ uid: requestId, sourceKind: "human", origin: "user", payload: journalPayload }]: originalInputs;
     if (originals?.length && this.options.userJournal) {
@@ -625,8 +628,12 @@ class CodexSessionControls {
       const params = { threadId: id, input: dispatchInput, clientUserMessageId: requestId, ...(active ? { expectedTurnId: active } : this.options.settings?.overrides(id) || {}) };
       // The third argument belongs only to the local Office store. It is never
       // a native RPC parameter (or native client's timeout argument).
-      result = await this.client.call(active ? "turn/steer" : "turn/start", params, ...(this.options.usageMetadata && metadata ? [metadata] : []));
+      result = await this.client.call(active ? "turn/steer" : "turn/start", params, ...(this.options.usageMetadata ? (dispatchGuard ? [metadata || null, dispatchGuard] : metadata ? [metadata] : []) : []));
     } catch (error) {
+      if (error.nativeDispatchPrevented) {
+        entry.dispatched = false;
+        if (userSend?.queuedFor) this.options.userJournal.update(id, requestId, { state: "saved", dispatchedAt: null, turnId: null });
+      }
       current.turnStateKnown = false; throw error;
     } finally {
       if (releaseStart) { dispatch.turnVersion++; dispatch.startDispatch = null; releaseStart(); }

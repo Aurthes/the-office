@@ -53,6 +53,11 @@ class OfficeDelivery {
       .map(({ id, recipient, state, members, result, error }) => ({ batchId: id, recipient, status: state,
         deliveryIds: members.map(member => member.id), result, error }));
   }
+  accepted(recipient, uid, batchId, sourceHash) {
+    const batch = this.data.batches[batchId] || this.archive.get("batch", batchId);
+    return batch?.recipient === recipient && batch.state === "sent" && batch.members.some(member => member.id === uid && member.hash === sourceHash)
+      && batch.result?.turnId ? { ...batch.result, dispatchRequestId: batchId, originalUID: uid } : null;
+  }
   summary(recipient) {
     const rows = [...Object.values(this.data.messages), ...this.sources()].filter(row => row.recipient === recipient);
     return { pending: rows.filter(row => row.state === "pending").length,

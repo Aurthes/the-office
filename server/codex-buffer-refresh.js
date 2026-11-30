@@ -35,8 +35,10 @@ class CodexBufferRefresh {
   }
   captureInbox(id) {
     const fence = this.active.get(id);
-    if (!fence || fence.committed) return;
-    for (const row of this.delivery.pending(id)) if (!fence.order.some(ref => ref.queue === "inbox" && ref.uid === row.id)) fence.order.push({ queue: "inbox", uid: row.id });
+    if (!fence) return;
+    const added = this.delivery.pending(id).filter(row => !fence.order.some(ref => ref.queue === "inbox" && ref.uid === row.id));
+    if (added.some((row, index) => added.some((other, j) => j < index && other.createdAt === row.createdAt))) fence.orderUncertain = true;
+    for (const row of added) fence.order.push({ queue: "inbox", uid: row.id });
   }
   tail(fence) {
     this.captureInbox(fence.employeeId);
@@ -50,6 +52,7 @@ class CodexBufferRefresh {
   }
   selection(fence) {
     const prefix = this.prefix(fence), { users, inbox, ordered } = this.tail(fence);
+    if (fence.orderUncertain) throw invalid("Message arrival order cannot be proved from the existing inbox. Nothing was refreshed.");
     const inputs = [...prefix, ...ordered];
     if (!inputs.length || inputs.length > 10 || inputs.some(input => this.refresh.now() - input.retainedAt >= 15 * 60 * 1000)) throw invalid("Message buffer exceeds its ten-message/fifteen-minute boundary. Nothing was refreshed.");
     if (fence.admission && (!fence.admission.valid() || !inbox.some(input => input.uid === fence.startUID))) throw invalid("The original formal assignment is no longer pending.");
@@ -73,7 +76,7 @@ class CodexBufferRefresh {
       oldVersion: version(row), oldTurnId: state.activeTurnId || state.lastTurnId || null,
       generation: this.refresh.native.scopeGeneration, stopVersion: state.inputStopVersion || 0,
       taskIds: new Set(), waitingForTurn: true, cancelled: false, claims: new Set(), admission,
-      originContext: this.replyContext.current(row.id), dispatchRequestId: null, order: [],
+      originContext: this.replyContext.current(row.id), dispatchRequestId: null, order: [], delivered: new Set(),
     };
     this.refresh.fences.set(row.id, fence); this.active.set(row.id, fence);
     try {
@@ -108,7 +111,7 @@ class CodexBufferRefresh {
       this.captureInbox(id);
       const receipt = this.journal.queue(id, requestId, payload, fence.id, { epoch: this.refresh.controls.state(id).historyEpoch,
         nativeThreadId: current.codexThreadId, acknowledgeUnconfirmed: options.userSend.acknowledgeUnconfirmed === true });
-      if (!fence.committed) fence.order.push({ queue: "user", uid: requestId });
+      fence.order.push({ queue: "user", uid: requestId });
       return receipt;
     }).finally(() => { this.refresh.controls.userSending.delete(requestId); fence.claims.delete(promise); });
     this.refresh.controls.userSending.set(requestId, { threadId: id, hash, queuedFor: fence.id, promise }); fence.claims.add(promise);
@@ -164,7 +167,7 @@ class CodexBufferRefresh {
     });
     if (result.status !== "committed" && !(result.status === "completed" && result.noChange)) throw invalid(result.reason || result.reasons?.join("; ") || "The shared refresh transaction did not commit.");
     if (result.noChange) { while (fence.claims.size) await Promise.allSettled([...fence.claims]); this.guard(fence); capture(); }
-    fence.committed = true; fence.newNativeThreadId = row.codexThreadId;
+    fence.committed = true; fence.newNativeThreadId = row.codexThreadId; fence.newVersion = version(row);
     if (result.noChange) { row.refreshNextRequest = { id: dispatchRequestId, operationId: fence.id, version: version(row) }; this.refresh.store.save({ durable: true }); }
     this.refresh.put(row, { ...result, status: "continuing", bufferFrom: true });
     if (fence.stopped || fence.cancelled) throw invalid("Stop cancelled continuation after mapping commit; no input was replayed.");
@@ -174,7 +177,7 @@ class CodexBufferRefresh {
       fence.dispatchRequestId = dispatchRequestId;
       receipt = await this.refresh.controls.send(id,
         "Continue from the original buffered messages supplied in this context, starting at the selected UID. Preserve their original source and question links.", dispatchRequestId, [], {
-          continuation: true, replyContext: fence.originContext, usage: { purpose: "chat_work", trigger: "refreshFrom", originId: fence.id },
+          dispatchGuard: () => this.dispatchGuard(fence), continuation: true, replyContext: fence.originContext, usage: { purpose: "chat_work", trigger: "refreshFrom", originId: fence.id },
         });
     }
     const actualDispatchRequestId = fence.dispatchRequestId || dispatchRequestId;
@@ -185,9 +188,8 @@ class CodexBufferRefresh {
     // The approved milestone is a positive exact native start/steer receipt.
     await this.settle({ fence, receipt, prefix: before.prefix });
     this.journal.consume(id, before.prefix);
-    for (const input of captured.ordered.slice(1)) await this.dispatchHeld(fence, input);
-    do { await this.drainUsers(fence); }
-    while (!fence.stopped && !fence.cancelled && (fence.claims.size || this.journal.queued(id, fence.id).length));
+    do { await this.drainHeld(fence); }
+    while (!fence.stopped && !fence.cancelled && (fence.claims.size || fence.order.some(ref => !fence.delivered.has(ref.uid))));
     if (fence.stopped || fence.cancelled) throw invalid("Continuation was stopped; remaining accepted input stays saved.");
     this.refresh.put(row, { ...row.refreshOperations[fence.id], status: "completed", continuation: receipt, finishedAt: this.refresh.now(), endTurnRequired: false });
     this.release(fence);
@@ -202,30 +204,43 @@ class CodexBufferRefresh {
       row.refreshNextRequest = { id: input.uid, operationId: fence.id, version: version(row) };
       this.refresh.store.save({ durable: true });
       this.delivery.notify(id);
-      const results = await Promise.all([this.delivery.inflight.get(id), this.delivery.urgentInflight.get(id)].filter(Boolean));
-      receipt = results.find(result => result?.turnId);
+      await Promise.all([this.delivery.inflight.get(id), this.delivery.urgentInflight.get(id)].filter(Boolean));
+      receipt = this.delivery.accepted(id, input.uid, fence.dispatchRequestId, input.row.hash);
     } else {
       fence.dispatchRequestId = input.uid;
       receipt = await this.sendQueued(fence, input.row);
     }
     if (!receipt?.turnId || !["started", "steered"].includes(receipt.status)) throw invalid("Held input has no positive native receipt. Inspect the original receipt; nothing will be resent.");
+    fence.delivered.add(input.uid);
     fence.deliveryUID = null;
     return receipt;
   }
-  async drainUsers(fence) {
+  dispatchGuard(fence) {
+    if (!fence) throw invalid("Continuation operation ended before dispatch.");
+    const row = this.refresh.store.get(fence.employeeId), state = this.refresh.controls.state(row.id);
+    if (fence.stopped || fence.cancelled || this.active.get(row.id) !== fence || this.refresh.fences.get(row.id) !== fence
+      || this.refresh.native.scopeGeneration !== fence.generation || (state.inputStopVersion || 0) !== fence.stopVersion
+      || version(row) !== fence.newVersion) throw invalid("Stop or a changed operation cancelled this unsent continuation.");
+    if (!fence.oldNativeThreadId && !fence.newNativeThreadId) fence.newNativeThreadId = row.codexThreadId;
+    if (row.codexThreadId !== fence.newNativeThreadId) throw invalid("Continuation mapping changed before native dispatch.");
+  }
+  async drainHeld(fence) {
     while (!fence.stopped && !fence.cancelled) {
-      await Promise.allSettled([...fence.claims]);
-      const queued = this.journal.queued(fence.employeeId, fence.id)[0];
-      if (!queued) return;
-      fence.dispatchRequestId = queued.id;
-      const result = await this.sendQueued(fence, queued);
+      while (fence.claims.size) await Promise.allSettled([...fence.claims]);
+      this.captureInbox(fence.employeeId);
+      if (fence.orderUncertain) throw invalid("Held input order is unconfirmed; inspect the current mapping and existing queues. Nothing was resent.");
+      const ref = fence.order.find(ref => !fence.delivered.has(ref.uid));
+      if (!ref) return;
+      const row = ref.queue === "user" ? this.journal.queued(fence.employeeId, fence.id).find(row => row.id === ref.uid)
+        : this.delivery.pending(fence.employeeId).find(row => row.id === ref.uid);
+      if (!row) throw invalid("Held input changed before its dispatch. Inspect its existing receipt.");
+      await this.dispatchHeld(fence, { ...ref, row });
       fence.dispatchRequestId = null;
-      if (!result?.turnId || !["started", "steered"].includes(result.status)) throw invalid("A held input has an unconfirmed native receipt. It was not automatically resent.");
     }
   }
   sendQueued(fence, queued) {
     return this.refresh.controls.send(fence.employeeId, queued.payload.message, queued.id, queued.payload.attachments, {
-      references: queued.payload.references, userSend: { sourcePurpose: queued.payload.sourcePurpose, queuedFor: fence.id },
+      dispatchGuard: () => this.dispatchGuard(fence), references: queued.payload.references, userSend: { sourcePurpose: queued.payload.sourcePurpose, queuedFor: fence.id },
     });
   }
   fail(fence, failure) {
@@ -233,8 +248,8 @@ class CodexBufferRefresh {
     fence.cancelled = true;
     try {
       this.journal.pauseQueued(fence.employeeId, fence.id);
-      const kickoff = this.refresh.controls.sends.get(op?.actualDispatchRequestId || row.refreshNextRequest?.dispatchRequestId || op?.continuationRequestId);
-      const status = fence.stopped && (!kickoff?.dispatched || op?.continuation?.turnId) ? "cancelled" : fence.committed || op?.status === "uncertain" ? "uncertain" : "failed";
+      const kickoff = this.refresh.controls.sends.get(fence.dispatchRequestId || op?.actualDispatchRequestId || row.refreshNextRequest?.dispatchRequestId || row.refreshNextRequest?.id || op?.continuationRequestId);
+      const status = fence.stopped && (!kickoff?.dispatched || kickoff?.result?.turnId) ? "cancelled" : fence.committed || op?.status === "uncertain" ? "uncertain" : "failed";
       if (op) this.refresh.put(row, { ...op, status, finishedAt: this.refresh.now(),
         reason: String(failure.message), oldConversationUsable: row.codexThreadId === fence.oldNativeThreadId });
     } finally { this.release(fence); }

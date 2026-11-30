@@ -47,7 +47,7 @@ export const TeaserWhiteboard = forwardRef<WhiteboardHandle, {
     setLoading(true); setLoadError(false); setRequest(value => value + 1);
   };
   const attempt = solutionSender?.getAttempt(teaser.id);
-  const unresolved = attempt?.status === "sending" || attempt?.status === "unknown";
+  const unresolved = attempt?.status === "sending" || attempt?.status === "queued" || attempt?.status === "unknown";
   const alreadySent = attempt?.status === "accepted" && attempt.text === text && attempt.targetId === target?.id;
   const oversized = solutionBytes({ teaserId: teaser.id, title: teaser.title, text }) > 32000;
   const targetAvailable = !!target && !target.needsInput && ["idle", "running"].includes(target.status || "") && !!solutionSender;
@@ -66,7 +66,7 @@ export const TeaserWhiteboard = forwardRef<WhiteboardHandle, {
   const save = async (sendSolution = false) => {
     if (!board || loading || busy.current || conflict || (!sendSolution && !dirty)) return;
     const previous = solutionSender?.getAttempt(teaser.id);
-    if (sendSolution && (!targetAvailable || !text.trim() || oversized || previous && (["sending", "unknown"].includes(previous.status) || previous.status === "accepted" && previous.text === text && previous.targetId === target?.id))) return;
+    if (sendSolution && (!targetAvailable || !text.trim() || oversized || previous && (["sending", "queued", "unknown"].includes(previous.status) || previous.status === "accepted" && previous.text === text && previous.targetId === target?.id))) return;
     const snapshot: TeaserSolution | null = sendSolution && target ? { teaserId: teaser.id, title: teaser.title, text, targetId: target.id, targetName: target.name } : null;
     const value = text, revision = board.revision, controller = new AbortController();
     saveRequest.current = controller; busy.current = true; setSaving(true); setSending(sendSolution); onBusyChange(true); setSaveError(false); setSaved(false); setSendError("");
@@ -99,7 +99,7 @@ export const TeaserWhiteboard = forwardRef<WhiteboardHandle, {
     {oversized ? <p role="alert" className="teaser-whiteboard-error">{t("The solution exceeds 32,000 UTF-8 bytes. Shorten it before sending; notes can still be saved.")}</p> : null}
     {sendError ? <p role="alert" className="teaser-whiteboard-error">{t(sendError)}</p> : null}
     {attempt ? <div className="teaser-solution-receipt" data-delivery={attempt.status}>
-      <p role={attempt.status === "failed" || attempt.status === "unknown" ? "alert" : "status"}>{t(attempt.status === "sending" ? "Sending solution…" : attempt.status === "unknown" ? "Delivery is unconfirmed. Check Teaser chat before sending again; this will not retry automatically." : attempt.status === "failed" ? "The solution was rejected. Your notes are kept." : attempt.outcome === "steered" ? "Solution sent as additional input to the running task." : attempt.outcome === "started" ? "Solution sent. Teaser started working." : "Solution delivery confirmed in chat.")}</p>
+      <p role={attempt.status === "failed" || attempt.status === "unknown" ? "alert" : "status"}>{t(attempt.status === "sending" ? "Sending solution…" : attempt.status === "queued" ? "Queued" : attempt.status === "unknown" ? "Delivery is unconfirmed. Check Teaser chat before sending again; this will not retry automatically." : attempt.status === "failed" ? "The solution was rejected. Your notes are kept." : attempt.outcome === "steered" ? "Solution sent as additional input to the running task." : attempt.outcome === "started" ? "Solution sent. Teaser started working." : "Solution delivery confirmed in chat.")}</p>
       {onOpenSession ? <button type="button" disabled={saving} onClick={() => onOpenSession(attempt.targetId)}>{t("Open Teaser chat")}</button> : null}
     </div> : null}
     {saved && !dirty ? <p role="status">{t("Whiteboard saved.")}</p> : null}

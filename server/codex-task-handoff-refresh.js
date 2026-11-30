@@ -19,7 +19,7 @@ function alreadyHandled(task, id, currentHandoff) {
   }) || (!isPhaseTask(task) && !task.activity && task.assigneeId === id && Boolean(task.lastStartedAt || task.elapsedMs));
 }
 
-function createTaskHandoffRefresh({ store, todos, refresh }) {
+function createTaskHandoffRefresh({ store, todos, refresh, buffer }) {
   const prepare = async (id, admission, message) => {
     const task = todos.raw(admission.taskId), row = store.get(id);
     if (row.lastTaskAdmission?.taskId === task.id) return { status: "skipped", reason: "This task already has an admission boundary" };
@@ -28,6 +28,7 @@ function createTaskHandoffRefresh({ store, todos, refresh }) {
     if (previous) return previous; // Failed/unknown operations are never retried.
     if (alreadyHandled(task, id, admission.handoffId)) return { status: "skipped", reason: "Same task continues in its current context" };
     if (!admission.valid()) throw new Error("Task admission changed before refresh");
+    if (buffer && !admission.direct) return buffer.request({ threadId: id, startUID: admission.requestId, requestId: operationId }, admission);
     const boundary = refresh.inputBoundary(id);
     const trigger = { requestId: admission.requestId, sourceHash: admission.sourceHash, taskAdmission: admission };
     let blockers;
@@ -48,17 +49,18 @@ function createTaskHandoffRefresh({ store, todos, refresh }) {
   };
   const ready = result => {
     if (["skipped", "completed"].includes(result.status) && !result.triggerCancelled) return true;
-    if (result.status === "deferred") return false;
+    if (["deferred", "waiting", "preparing", "committed", "continuing"].includes(result.status)) return false;
     throw new Error("Task remains pending: automatic context refresh " + result.status + ". Inspect its existing receipt before retrying.");
   };
   return {
     async delivery(id, source, message, current) {
       if (!source.taskId || source.context?.role !== "worker" || source.context.returnedForChanges) return true;
+      if (buffer?.active.get(id)?.committed && buffer.active.get(id).deliveryUID === source.id) return true;
       const task = todos.raw(source.taskId), entry = activeDelegation(task, source.phaseId);
       // Other definitely queued task input must be consumed before resetting.
       // Keep normal queue progress in the existing context; never strand two
       // pending admissions waiting for each other's inbox to become empty.
-      if ([...todos.rows.values()].some(t => t.id !== task.id && (t.delegations || []).some(h => h.state === "working" && h.workerId === id && h.delivery?.state === "pending"))) return true;
+      if (!buffer && [...todos.rows.values()].some(t => t.id !== task.id && (t.delegations || []).some(h => h.state === "working" && h.workerId === id && h.delivery?.state === "pending"))) return true;
       if (!entry || entry.state !== "working" || entry.workerId !== id) return true;
       const admission = { taskId: task.id, phaseId: source.phaseId, handoffId: entry.id, requestId: source.id, sourceHash: source.hash, direct: false,
         valid: () => { const latest = current(); return latest?.hash === source.hash && latest.state === "pending" && activeDelegation(todos.raw(task.id), source.phaseId)?.id === entry.id; } };

@@ -8,6 +8,10 @@ const require = createRequire(import.meta.url);
 const { OfficeUserSends } = require("../../server/office-user-sends");
 const { CodexSessionRefresh } = require("../../server/codex-session-refresh");
 const { CodexBufferRefresh } = require("../../server/codex-buffer-refresh");
+const { CodexSessionControls } = require("../../server/codex-session-controls");
+const { OfficeDelivery } = require("../../server/office-delivery");
+const { OfficeReplyContext } = require("../../server/office-reply-context");
+const { createTaskHandoffRefresh } = require("../../server/codex-task-handoff-refresh");
 const roots: string[] = [], journals: Array<{ close(): void }> = [];
 beforeEach(() => {
   const write = fs.writeFileSync;
@@ -59,7 +63,7 @@ function fixture() {
   journal.observe(row.id, [{ role: "user", id: "old-turn:original-item", clientId: "original", turnId: "old-turn", content: "First message" }], "0", "old");
   const input = { threadId: row.id, startUID: "original", requestId: "from-original", decision: "new-topic" };
   const complete = async () => { Object.assign(state, { activeTurnId: null, lastTurnId: "old-turn", turnStatus: "completed" }); buffer.terminal(row.id, { id: "old-turn", status: "completed" }); await refresh.inflight.get(`${row.id}:${input.requestId}`); };
-  return { row, state, journal, controls, store, native, refresh, buffer, input, origin, complete, settle, validate, delivery };
+  return { row, state, journal, controls, store, native, refresh, buffer, input, origin, complete, settle, validate, delivery, root };
 }
 it("returns while the caller is active, ignores another completion and continues the inclusive suffix once after the exact normal completion", async () => {
   const f = fixture(); expect(await f.buffer.request(f.input)).toMatchObject({ status: "waiting", endTurnRequired: true });
@@ -140,4 +144,151 @@ it("rejects specialized bindings and preserves the original source/question meta
   expect(items[0].content[0].text).toContain("original-item");
   expect(items[1]).toMatchObject({ type: "message", role: "user" });
   expect(items[1].content[1].text).toContain('"uid":"original"');
+});
+
+function deferred() { let resolve!: () => void; const promise = new Promise<void>(done => { resolve = done; }); return { promise, resolve }; }
+function nativeHarness(f: ReturnType<typeof fixture>, firstACK = Promise.resolve(), entered = () => {}) {
+  const requests: Array<{ method: string; id: string; uids: string[] }> = [];
+  const client = { ready: true, call: vi.fn(async (method: string, p: { input?: Array<{ type: string; text?: string }>; clientUserMessageId?: string }) => {
+    if (method === "thread/turns/list") return { data: f.row.codexThreadId === "old" ? [{ id: "old-turn", status: "completed" }] : [] };
+    if (method !== "turn/start" && method !== "turn/steer") return {};
+    const envelope = p.input?.find(part => part.text?.startsWith("<office_message_identity>"))?.text;
+    const uids = envelope ? JSON.parse(envelope.replace("<office_message_identity>", "").replace("</office_message_identity>", "")).messages.map((m: { uid: string }) => m.uid) : [];
+    requests.push({ method, id: p.clientUserMessageId!, uids });
+    if (requests.length === 1) { entered(); await firstACK; }
+    const turnId = "continued-turn";
+    real.handle({ method: "item/started", params: { threadId: f.row.id, turnId, item: { type: "userMessage", id: "item-" + requests.length,
+      content: p.input, clientId: p.clientUserMessageId } } });
+    return { turn: { id: turnId } };
+  }) };
+  const real = new CodexSessionControls(client, () => [], { userJournal: f.journal, nativeGeneration: () => 1,
+    nativeThread: () => f.row.codexThreadId, conversationVersion: () => f.row.conversationVersion,
+    refreshBlocked: (id: string, requestId: string) => !f.refresh.sendAllowed(id, requestId),
+    refreshSettled: (id: string, requestId: string) => f.refresh.settleTrigger(id, requestId), cancelRefresh: (id: string) => f.refresh.cancel(id),
+    heldInputAllowed: (id: string, requestId: string) => f.buffer.active.get(id)?.dispatchRequestId === requestId && f.journal.reviewPending(id).length === 0,
+  });
+  const old = { ...f.state }; Object.assign(f.state, real.state(f.row.id), old); real.states.set(f.row.id, f.state);
+  f.refresh.controls = real;
+  const delivery = new OfficeDelivery({ directory: f.root, sources: () => [], update: () => {}, canSend: async () => true,
+    send: (id: string, message: string, requestId: string, context: object, _urgent: boolean, originalInputs: object[]) => real.send(id, message, requestId, [], {
+      originalInputs, replyContext: context, dispatchGuard: () => f.buffer.dispatchGuard(f.buffer.active.get(id)),
+    }), receipt: async () => null,
+  });
+  f.buffer.delivery = delivery;
+  delivery.onPending = (id: string) => f.buffer.captureInbox(id);
+  delivery.continuationSource = (id: string) => f.buffer.active.get(id)?.deliveryUID;
+  delivery.dispatchAllowed = (id: string, uid?: string) => !f.buffer.held(id) || Boolean(f.buffer.active.get(id)?.deliveryUID && (!uid || uid === f.buffer.active.get(id).deliveryUID));
+  delivery.claimRefreshTrigger = (id: string, uid: string, batch: string) => f.refresh.claimTrigger(id, uid, batch);
+  delivery.settleRefreshTrigger = (id: string, batch: string) => f.refresh.settleTrigger(id, batch);
+  const mail = (id: string) => delivery.enqueue({ requestId: id, recipient: f.row.id, sender: { source: "agent", id: "sender" }, message: "Agent fragment" });
+  return { real, client, delivery, requests, mail };
+}
+it("uses real controls/inbox/journal to keep postcommit Agent A before later human B and exact native identities", async () => {
+  const f = fixture(), gate = deferred(), entered = deferred(), h = nativeHarness(f, gate.promise, entered.resolve);
+  await f.buffer.request(f.input); const complete = f.complete(); await entered.promise;
+  h.mail("agent-a");
+  await f.buffer.queueUser(f.row.id, "human b", "human-b", [], { userSend: {} });
+  gate.resolve(); await complete;
+  expect(h.requests.map(request => request.uids)).toEqual([[], ["agent-a"], ["human-b"]]);
+  expect(f.row.refreshOperations[f.input.requestId].status).toBe("completed");
+  expect(f.journal.get(f.row.id, "human-b").state).toBe("confirmed");
+  h.delivery.close(); h.real.close();
+});
+it("refuses an existing inbox same-millisecond tie instead of treating lexical ID as known arrival order", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] }); const f = fixture(), h = nativeHarness(f);
+  h.delivery.dispatchAllowed = () => false;
+  h.mail("z-first"); h.mail("a-second"); await h.delivery.flush();
+  await expect(f.buffer.request(f.input)).rejects.toThrow(/arrival order/);
+  expect(f.row.codexThreadId).toBe("old"); expect(h.requests).toEqual([]);
+  h.delivery.close(); h.real.close();
+});
+it.each(["prepare", "attach"])("real non-user controls cancel unsent continuation after Stop during %s", async stage => {
+  const gate = deferred(), entered = deferred(); let canceled = false, held = false;
+  const client = { ready: true, call: vi.fn(async (method: string) => {
+    if (stage === "attach" && method === "thread/resume" && !held) { held = true; entered.resolve(); await gate.promise; }
+    if (method === "thread/turns/list") return { data: [] };
+    return {};
+  }) };
+  const controls = new CodexSessionControls(client, () => [], { cancelRefresh: () => { canceled = true; } });
+  if (stage === "prepare") controls.options.composer = { prepare: async () => { entered.resolve(); await gate.promise; return { text: "original", items: [] }; } };
+  const boundary = controls.state("employee").inputStopVersion || 0;
+  const sending = controls.send("employee", "continue", "continue-id", [], { continuation: true, dispatchGuard: () => {
+    if (canceled || (controls.state("employee").inputStopVersion || 0) !== boundary) throw Error("Stop cancelled unsent continuation");
+  } });
+  const rejected = expect(sending).rejects.toThrow(/Stop cancelled/);
+  await entered.promise; const stopping = controls.stop("employee"); gate.resolve(); await stopping; await rejected;
+  expect(client.call.mock.calls.some(([method]) => ["turn/start", "turn/steer"].includes(method))).toBe(false);
+  controls.close();
+});
+it("rechecks ten-message/fifteen-minute bounds after candidate preparation, preserving old mapping", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] }); const f = fixture();
+  const original = f.native.call.getMockImplementation()!;
+  f.native.call.mockImplementation(async (method, params) => { const result = await original(method, params); if (method === "thread/start") vi.setSystemTime(Date.now() + 15 * 60 * 1000); return result; });
+  await f.buffer.request(f.input); await f.complete();
+  expect(f.row.codexThreadId).toBe("old"); expect(f.row.refreshOperations[f.input.requestId].status).toBe("failed"); expect(f.controls.send).not.toHaveBeenCalled();
+});
+
+it("consumes the original suffix only for the selected UID's exact archived native batch ACK", async () => {
+  const f = fixture(), h = nativeHarness(f);
+  await f.buffer.request(f.input); h.mail("selected-kickoff"); await f.complete();
+  const op = f.row.refreshOperations[f.input.requestId] as unknown as { continuation: { originalUID: string; dispatchRequestId: string; turnId: string }; actualDispatchRequestId: string };
+  expect(op.continuation.originalUID).toBe("selected-kickoff");
+  expect(op.actualDispatchRequestId).toBe(op.continuation.dispatchRequestId);
+  const batch = h.delivery.archive.get("batch", op.actualDispatchRequestId);
+  expect(batch.members.map((m: { id: string }) => m.id)).toEqual(["selected-kickoff"]);
+  expect(batch.result.turnId).toBe(op.continuation.turnId);
+  expect(h.delivery.accepted(f.row.id, "another-uid", batch.id, batch.members[0].hash)).toBeNull();
+  expect(f.journal.recent(f.row.id).some((input: { uid: string }) => input.uid === "original")).toBe(false);
+  h.delivery.close(); h.real.close();
+});
+it("keeps the original semantic Q and exact original source through a real internal continuation reply", async () => {
+  const f = fixture(), h = nativeHarness(f), context = new OfficeReplyContext(f.root);
+  context.record(f.row.id, { id: "old-turn:original-item", turnId: "old-turn", role: "user", content: "Original request" }, "original");
+  const selected = await context.context(f.row.id, { questions: [{ key: "original", summary: "Original question" }], answering: ["original"], requestId: "select-q" });
+  h.real.options.replyContext = context; f.buffer.replyContext = context;
+  await f.buffer.request(f.input); await f.complete();
+  expect(context.current(f.row.id).questions[0].id).toBe(selected.answering[0]);
+  expect(context.current(f.row.id).questions[0].sources[0]).toMatchObject({ turnId: "old-turn", itemId: "original-item" });
+  expect(context.sources(f.row.id)).toHaveLength(1);
+  h.delivery.close(); h.real.close();
+});
+it("rejects new overflow admitted while candidate creation awaits, with old mapping and all saved inputs intact", async () => {
+  const f = fixture(), gate = deferred(), entered = deferred(), original = f.native.call.getMockImplementation()!;
+  f.native.call.mockImplementation(async (method, params) => { const result = await original(method, params); if (method === "thread/start") { entered.resolve(); await gate.promise; } return result; });
+  await f.buffer.request(f.input); const complete = f.complete(); await entered.promise;
+  for (let i = 0; i < 10; i++) await f.buffer.queueUser(f.row.id, "held", "late-" + i, [], { userSend: {} });
+  gate.resolve(); await complete;
+  expect(f.row.codexThreadId).toBe("old"); expect(f.controls.send).not.toHaveBeenCalled();
+  expect(f.journal.pending(f.row.id).filter((r: { queuePaused?: boolean }) => r.queuePaused)).toHaveLength(10);
+});
+
+it.each([false, true])("rechecks Stop at the real Store native boundary after context injection; held human=%s", async heldHuman => {
+  const { CodexOfficeStore } = require("../../server/codex-office-store");
+  const f = fixture(), h = nativeHarness(f), gate = deferred(), entered = deferred(), original = h.client.call.getMockImplementation()!;
+  h.client.call.mockImplementation(async (method, params) => { if (method === "thread/inject_items") { entered.resolve(); await gate.promise; } return original(method, params); });
+  const store = new CodexOfficeStore(f.root, h.client); store.data.sessions = [f.row];
+  store.sessionFolders = () => ["/work"]; store.contextPacket = () => ({ contextText: "fixture context", questionText: "fixture Q", contextHash: "context", questionHash: "q" });
+  store.refreshFence = () => f.refresh.held(f.row.id); store.refreshDispatchAllowed = (id: string, requestId: string) => f.refresh.sendAllowed(id, requestId);
+  h.real.client = store; h.real.options.usageMetadata = true;
+  await f.buffer.request(f.input); if (heldHuman) await f.buffer.queueUser(f.row.id, "held body", "held-before-stop", [], { userSend: {} });
+  const completed = f.complete(); await entered.promise;
+  await h.real.stop(f.row.id); gate.resolve(); await completed;
+  expect(h.requests).toEqual([]); expect(f.row.codexThreadId).toBe("new");
+  expect(f.row.refreshOperations[f.input.requestId]).toMatchObject({ status: "cancelled", oldConversationUsable: false });
+  expect(f.journal.recent(f.row.id).map((input: { uid: string }) => input.uid)).toContain("original");
+  if (heldHuman) expect(f.journal.get(f.row.id, "held-before-stop")).toMatchObject({ state: "saved", queuePaused: true, payload: { message: "held body" } });
+  h.delivery.close(); h.real.close();
+});
+it("formal real-task routing uses the same buffer entry, skips semantics, and bypasses no pending distinct task", async () => {
+  const f = fixture(), entry = { id: "handoff", state: "working", workerId: f.row.id, managerId: "head", phaseId: "phase", delivery: { state: "pending" } };
+  const task = { id: "task", executionMode: "phases", phases: [{ id: "phase" }], delegations: [entry] };
+  const second = { id: "other-task", delegations: [{ state: "working", workerId: f.row.id, delivery: { state: "pending" } }] };
+  const shared = { active: new Map(), request: vi.fn<(input: object, admission: object) => Promise<{ status: string }>>(async () => ({ status: "waiting" })) };
+  const hook = createTaskHandoffRefresh({ store: f.store, todos: { raw: () => task, rows: new Map([[task.id, task], [second.id, second]]) }, refresh: f.refresh, buffer: shared });
+  const source = { id: "assignment-uid", taskId: task.id, phaseId: "phase", hash: "source-hash", state: "pending", context: { role: "worker" } };
+  expect(await hook.delivery(f.row.id, source, "formal assignment", () => source)).toBe(false);
+  expect(shared.request).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ threadId: f.row.id, startUID: "assignment-uid" }), expect.objectContaining({ taskId: "task", handoffId: "handoff" }));
+  expect(shared.request.mock.calls[0][0]).not.toHaveProperty("decision");
+  expect(await hook.delivery(f.row.id, { id: "plain", context: {} }, "Mention task", () => null)).toBe(true);
+  expect(shared.request).toHaveBeenCalledOnce();
 });

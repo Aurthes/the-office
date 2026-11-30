@@ -20,3 +20,9 @@ it.each([{ status: "busy" }, { status: "steered" }, { status: "cancelled", turnI
   const states = vi.fn(); await expect(sendSessionMessage({ call: vi.fn(async () => result) }, "t", { requestId: "id", message: "Text" }, { onSendState: states })).rejects.toMatchObject({ delivery: "unknown" });
   expect(states.mock.calls.at(-1)?.[1].delivery).toBe("unknown");
 });
+
+it("returns a healthy queued receipt without claiming native acceptance or suggesting retry", async () => {
+  const states = vi.fn(), call = vi.fn(async () => ({ status: "queued", journalId: "held", operationId: "refresh" }));
+  await expect(sendSessionMessage({ call }, "employee", { requestId: "held", message: "fragment" }, { onSendState: states })).resolves.toMatchObject({ status: "queued" });
+  expect(states.mock.calls.at(-1)?.[1]).toMatchObject({ delivery: "queued", clientId: "held" }); expect(call).toHaveBeenCalledOnce();
+});

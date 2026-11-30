@@ -4,7 +4,7 @@ import type { InterfaceAgent } from "@/lib/office/agent-interface";
 import type { LiveSessionItem, SessionClient } from "../components/SessionControls";
 import { sendSessionMessage } from "../components/sessionSend";
 export type TeaserSolution = { teaserId: string; title: string; text: string; targetId: string; targetName: string };
-export type TeaserSolutionAttempt = TeaserSolution & { gateway: string; requestId: string; status: "sending" | "accepted" | "failed" | "unknown"; outcome?: "started" | "steered"; confirmedInHistory?: boolean; item?: LiveSessionItem };
+export type TeaserSolutionAttempt = TeaserSolution & { gateway: string; requestId: string; status: "sending" | "queued" | "accepted" | "failed" | "unknown"; outcome?: "started" | "steered"; confirmedInHistory?: boolean; item?: LiveSessionItem };
 export function solutionMessage(value: Pick<TeaserSolution, "teaserId" | "title" | "text">) {
   return `Teaser question: ${value.teaserId}\nTitle: ${value.title}\nMy solution (whiteboard text):\n${value.text}`;
 }
@@ -19,7 +19,7 @@ export function useTeaserSolutions(client: SessionClient, gateway: string, getTa
   const getAttempt = useCallback((teaserId: string) => records.current.get(latest.current.get(`${gateway}\0${teaserId}`) || ""), [gateway]);
   const send = useCallback(async (snapshot: TeaserSolution) => {
     const previous = getAttempt(snapshot.teaserId);
-    if (previous && (["sending", "unknown"].includes(previous.status) || previous.status === "accepted" && previous.text === snapshot.text && previous.targetId === snapshot.targetId)) return previous;
+    if (previous && (["sending", "queued", "unknown"].includes(previous.status) || previous.status === "accepted" && previous.text === snapshot.text && previous.targetId === snapshot.targetId)) return previous;
     const target = getTarget();
     if (!target || target.id !== snapshot.targetId || target.needsInput || !["idle", "running"].includes(target.status || "")) throw Error("The Teaser target changed or is unavailable. Nothing was sent.");
     if (!snapshot.text.trim() || solutionBytes(snapshot) > 32000) throw Error("The solution is empty or exceeds 32,000 UTF-8 bytes. Nothing was sent.");
@@ -32,7 +32,7 @@ export function useTeaserSolutions(client: SessionClient, gateway: string, getTa
           publish({ ...current, status: current.confirmedInHistory ? "accepted" : item.delivery!, item: current.confirmedInHistory ? { ...item, delivery: "accepted" } : item });
         },
       });
-      if (receipt.status !== "saved") publish({ ...records.current.get(attempt.requestId)!, status: "accepted", outcome: receipt.status });
+      if (["started", "steered"].includes(receipt.status)) publish({ ...records.current.get(attempt.requestId)!, status: "accepted", outcome: receipt.status as "started" | "steered" });
     } catch { /* The shared primitive already classified the receipt, never retry. */ }
     return records.current.get(attempt.requestId)!;
   }, [client, gateway, getAttempt, getTarget, publish]);

@@ -261,6 +261,7 @@ delivery = new OfficeDelivery({ directory,
   canSend: id => bufferRefresh?.active.get(id)?.deliveryUID ? true : delegation.canSend(id),
   send: (id, message, requestId, context, urgent, originalInputs) => controls.send(id, message, requestId, [], {
     onlyIfIdle: !urgent && !bufferRefresh?.active.get(id)?.deliveryUID, replyContext: context,
+    ...(bufferRefresh?.active.get(id)?.deliveryUID ? { dispatchGuard: () => { const fence = bufferRefresh.active.get(id); if (!fence) throw new Error("Continuation operation ended before dispatch"); bufferRefresh.dispatchGuard(fence); } } : {}),
     originalInputs,
     usage: { purpose: "collaboration_mixed", trigger: "agentMessage", deliveryId: requestId },
   }),
@@ -298,15 +299,16 @@ controls.options.heldInputAllowed = (id, requestId) => {
     && userSends.pending(id).every(input => input.queuedFor === fence.id && !userSends.needsReview(input)));
 };
 store.refreshFence = id => refresh.held(id);
+store.refreshDispatchAllowed = (id, requestId) => bufferRefresh.held(id) && refresh.sendAllowed(id, requestId);
 controls.options.refreshBlocked = (id, requestId) => refresh.sendAllowed(id, requestId) ? false : refresh.held(id)
   ? "Session refresh is preparing. Nothing was sent; keep your draft." : "The exact next-topic message is reserved. Check refresh status or use Stop before sending another message.";
 controls.options.assertRefreshAvailable = id => refresh.assertAvailable(id);
 controls.options.cancelRefresh = id => refresh.cancel(id);
 controls.options.refreshSettled = (id, requestId) => refresh.settleTrigger(id, requestId);
 workspace.options.assertAvailable = id => refresh.assertAvailable(id);
-// Normal messages never reset context. Automatic admission is tied to a real
-// new task and its existing durable delivery/run identity.
-const taskHandoffRefresh = createTaskHandoffRefresh({ store, todos, refresh });
+// Genuine task assignments skip semantics. Ordinary messages use the explicit
+// decision made during their normal turn; both continue through bufferRefresh.
+const taskHandoffRefresh = createTaskHandoffRefresh({ store, todos, refresh, buffer: bufferRefresh });
 delegation.beforeTaskDispatch = taskHandoffRefresh.run;
 delivery.dispatchAllowed = (id, originalId) => (bufferRefresh.active.get(id)?.deliveryUID ? originalId === undefined || originalId === bufferRefresh.active.get(id).deliveryUID : !refresh.held(id)) && (originalId === undefined || !store.get(id).refreshNextRequest || store.get(id).refreshNextRequest.id === originalId && !store.get(id).refreshNextRequest.dispatchRequestId);
 delivery.beforeRefreshDispatch = (id, source, message) => taskHandoffRefresh.delivery(id, source, message, () => delivery.current(source));
@@ -316,6 +318,7 @@ delivery.settleRefreshTrigger = (id, requestId) => refresh.settleTrigger(id, req
 const userSessionSend = createUserSessionSend({ store, controls, refresh, account, automaticRefresh: async () => ({ status: "skipped", reason: "Use the explicit normal-turn refresh-from decision" }), userUsage, buffer: bufferRefresh });
 
 const methods = {
+  "session.refresh.from": p => bufferRefresh.request({ ...p, threadId: p.threadId || p.actorId }),
   "session.refresh.status": p => refresh.status(p.threadId || p.actorId, p.requestId),
   "session.refresh.checkpoint": p => refresh.checkpoint({ ...p, threadId: p.threadId || p.actorId }),
   "session.refresh": p => { if (p.mode && p.mode !== "manual") throw new Error("Automatic refresh is bound internally to one actual send request"); return refresh.refresh({ ...p, mode: "manual", threadId: p.threadId || p.actorId }); },

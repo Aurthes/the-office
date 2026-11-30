@@ -251,7 +251,7 @@ class CodexOfficeStore {
     return { contextText, questionText, contextHash: crypto.createHash("sha256").update(contextText).digest("hex"), questionHash: crypto.createHash("sha256").update(questionText).digest("hex"),
       items: [contextText, questionText].map(text => ({ type: "message", role: "developer", content: [{ type: "input_text", text }] })) };
   }
-  async call(method, params = {}, usageMetadata = null) {
+  async call(method, params = {}, usageMetadata = null, dispatchGuard = null) {
     if (!params.threadId) return this.client.call(method, params);
     const row = this.get(params.threadId);
     const reads = ["thread/timeline/list", "thread/turns/list", "thread/items/read", "thread/searchOccurrences"];
@@ -261,7 +261,18 @@ class CodexOfficeStore {
       if (!selected.current) { const mapped = { ...params, threadId: selected.nativeThreadId }; delete mapped.conversationVersion; return this.client.call(method, mapped); }
     }
     const readNative = row.codexThreadId, readVersion = conversationVersion(row);
-    if (!["thread/resume", "turn/interrupt", ...reads].includes(method)) this.assertMutable(row.id);
+    const assertDispatch = () => {
+      try {
+        if (typeof dispatchGuard === "function" && ["turn/start", "turn/steer"].includes(method)) {
+          if (!this.refreshDispatchAllowed?.(row.id, params.clientUserMessageId)) throw Object.assign(new Error("Continuation no longer owns this native dispatch"), { code: "SESSION_REFRESH_CANCELLED" });
+          dispatchGuard();
+        } else this.assertMutable(row.id);
+      } catch (error) {
+        if (dispatchGuard && ["turn/start", "turn/steer"].includes(method)) error.nativeDispatchPrevented = true;
+        throw error;
+      }
+    };
+    if (!["thread/resume", "turn/interrupt", ...reads].includes(method)) assertDispatch();
     if (method === "thread/resume" && !row.codexThreadId) return this.emptyContext(row);
     if (["thread/turns/list", "thread/timeline/list"].includes(method) && !row.codexThreadId) return { data: [], nextCursor: null };
     const voiceStarting = method === "thread/realtime/start";
@@ -302,7 +313,7 @@ class CodexOfficeStore {
       const mapped = { ...params, ...(!voiceStarting && overrides || {}), threadId: row.codexThreadId };
       delete mapped.officeNotificationBrief; delete mapped.conversationVersion;
       if (starting) {
-        this.assertMutable(row.id);
+        assertDispatch();
         // Voice can start coding turns itself, so apply Office's current policy
         // to the native thread before opening the call.
         if (voiceStarting && existingThread && row.status !== "running") await this.client.call("thread/resume", { threadId: row.codexThreadId, excludeTurns: true, ...voiceSettings });
@@ -346,6 +357,7 @@ class CodexOfficeStore {
       const restoreQuestions = latestRead && !Array.isArray(row.pendingQuestions);
       if (restoreQuestions) mapped.itemsView = "full";
       try {
+        if (["turn/start", "turn/steer"].includes(method)) assertDispatch();
         const result = await this.client.call(method, mapped);
         dispatchObserved = true;
         measure(() => meter.record({ ...measurement, kind: "dispatch", status: "accepted", turnId: result.turn?.id || result.turnId }));
