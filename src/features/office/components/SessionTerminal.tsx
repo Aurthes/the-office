@@ -71,7 +71,7 @@ export function SessionTerminal({ client, threadId, active = true, label = "Code
           // A response from an earlier opening cannot decide whether this one starts.
           if (generation !== opening.current.generation) { retry = true; return; }
           const autoStart = opening.current.pending && !acting;
-          if (!acting) opening.current.pending = false;
+          if (snapshot?.running || !acting) opening.current.pending = false;
           const bytes = snapshot ? decode(snapshot.dataBase64) : new Uint8Array(), start = (snapshot?.offset ?? 0) - bytes.length;
           if (!snapshot || !current || snapshot.handle !== current.handle || snapshot.offset < current.offset || start > current.offset) {
             terminal.reset(); if (bytes.length) terminal.write(bytes);

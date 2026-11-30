@@ -179,13 +179,14 @@ it("uses a fresh query after hiding/reopening during subscription, and does not 
 });
 
 
-it("waits for a pending Close before deciding an empty reopening needs a new terminal", async () => {
+it.each([false, true])("resolves reopening against running=%s while Close is pending", async runningAtReopen => {
   let snapshot = { handle: "first", running: true, exitCode: null as number | null, offset: 0, dataBase64: "" };
   let finish!: () => void;
   const call = vi.fn(async (method: string) => {
     if (method === "session.terminal.stop") {
-      snapshot = { ...snapshot, running: false, exitCode: 0 };
+      if (!runningAtReopen) snapshot = { ...snapshot, running: false, exitCode: 0 };
       await new Promise<void>(resolve => { finish = resolve; });
+      snapshot = { ...snapshot, running: false, exitCode: 0 };
     }
     if (method === "session.terminal.start") snapshot = { ...snapshot, handle: "second", running: true, exitCode: null };
     return snapshot;
@@ -197,8 +198,8 @@ it("waits for a pending Close before deciding an empty reopening needs a new ter
   view.rerender(panel(false)); view.rerender(panel(true)); await act(async () => {});
   expect(call.mock.calls.filter(([method]) => method === "session.terminal.start")).toHaveLength(0);
   await act(async () => finish());
-  expect(call.mock.calls.filter(([method]) => method === "session.terminal.start")).toHaveLength(1);
-  expect(screen.getByRole("button", { name: "Close terminal" })).toBeEnabled();
+  expect(call.mock.calls.filter(([method]) => method === "session.terminal.start")).toHaveLength(runningAtReopen ? 0 : 1);
+  expect(screen.getByRole("button", { name: runningAtReopen ? "Start terminal" : "Close terminal" })).toBeEnabled();
 });
 
 it("ignores an old empty response after reopening and starts once from the fresh empty query", async () => {
