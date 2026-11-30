@@ -160,7 +160,7 @@ class OfficeTodos {
       ...(ownerId !== undefined ? { ownerId, ownerName: owner?.name || (ownerId ? previous?.ownerName || ownerId : null) } : {}) };
   }
   plan(input, previous = [], mode = false) {
-    if (!Array.isArray(input) || !input.length || input.length > 20) throw new Error("Define 1–20 phases");
+    if (!Array.isArray(input) || !input.length) throw new Error("Define at least one phase");
     const seen = new Set();
     return input.map(phase => {
       if (!phase || typeof phase !== "object") throw new Error("Each phase needs a title");
@@ -177,7 +177,16 @@ class OfficeTodos {
         elapsedMs: old?.elapsedMs || 0, startedAt: old?.startedAt ?? null, completedAt: old?.completedAt ?? null };
     });
   }
+  appendPlan(input, row) {
+    const phases = input.appendPhases;
+    if (!Array.isArray(phases) || !phases.length || phases.length > 20) throw new Error("Append 1–20 new phases per request");
+    if (phases.some(p => !p || Object.hasOwn(p, "id"))) throw new Error("New phases must omit id");
+    const added = this.plan(phases, [], isPhaseTask(row));
+    if (isPhaseTask(row)) this.assignmentReviewers({ ...row, phases: added }, [], phases);
+    return [...row.phases, ...added];
+  }
   editPlan(input, row) {
+    if (input.appendPhases !== undefined && ["phases", "phasePatch", "removedPhaseIds", "restorePhase"].some(key => input[key] !== undefined)) throw new Error("Use appendPhases separately from replacing, patching, deleting or restoring phases");
     if (input.phasePatch !== undefined) {
       const patch = input.phasePatch;
       if (!patch || typeof patch !== "object" || Array.isArray(patch) || typeof patch.id !== "string"
@@ -214,7 +223,7 @@ class OfficeTodos {
       || !p || typeof p !== "object" || Array.isArray(p) || keys.some(k => !Object.hasOwn(p, k))
       || Object.keys(p).some(k => ![...keys, "acceptanceManagerId"].includes(k)) || p.acceptanceManagerId !== undefined && p.acceptanceManagerId !== null && typeof p.acceptanceManagerId !== "string" || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(p.id || "") || p.status !== "queued" || p.elapsedMs !== 0 || p.startedAt !== null || p.completedAt !== null
       || !(p.assigneeId === null && p.assigneeName === null || typeof p.assigneeId === "string" && typeof p.assigneeName === "string" && this.agents().some(a => a.id === p.assigneeId))
-      || !Number.isInteger(recovery.index) || recovery.index < 0 || recovery.index > previous.phases.length || previous.phases.length >= 20) throw new Error("Restore the exact queued, zero-time, unstarted original phase and its position");
+      || !Number.isInteger(recovery.index) || recovery.index < 0 || recovery.index > previous.phases.length) throw new Error("Restore the exact queued, zero-time, unstarted original phase and its position");
     text(p.title, "Phase title", 160); text(p.notes, "Phase notes", 3000, true);
     if (previous.phases.some(phase => phase.id === p.id)) throw new Error("This phase already exists; no duplicate was restored");
     if ((previous.delegations || []).some(e => e.phaseId === p.id)) throw new Error("Cannot restore a phase with execution or handoff history");
@@ -315,7 +324,7 @@ class OfficeTodos {
     }
   }
   validatePhases(row) {
-    if (!row.phases.length || row.phases.length > 20 || new Set(row.phases.map(p => p.id)).size !== row.phases.length) throw new Error("Invalid phase plan");
+    if (!row.phases.length || new Set(row.phases.map(p => p.id)).size !== row.phases.length) throw new Error("Invalid phase plan");
     for (const phase of row.phases) {
       if (!phase.id || !["queued", "running", "paused", "review", "done"].includes(phase.status) || (phase.assigneeId != null && typeof phase.assigneeId !== "string")) throw new Error("Invalid phase execution state");
       if (typeof phase.id !== "string" || !Number.isFinite(phase.elapsedMs) || phase.elapsedMs < 0 || [phase.startedAt, phase.completedAt].some(t => t != null && !Number.isFinite(t)) || (phase.completedAt != null) !== (phase.status === "done") || phase.startedAt != null && phase.status !== "running") throw new Error("Invalid phase timing or status");
@@ -407,6 +416,7 @@ class OfficeTodos {
           if (updated && updated.acceptanceManagerId !== old.acceptanceManagerId && (old.startedAt != null || activeDelegation(row, old.id))) throw new Error("Pause and resolve the phase handoff before changing its acceptance manager");
         }
       }
+      if (input.appendPhases !== undefined) row.phases = this.appendPlan(input, row);
       if (input.status !== undefined) followup = this.followUp(row, input, actor);
       message = followup ? "Follow-up status updated" : "Plan, phase assignments or documentation updated";
     } else if (action === "delegate") {
@@ -603,7 +613,7 @@ class OfficeTodos {
   }
   change(input, action) {
     if (["delegate", "submit", "review"].includes(action)) urgency(input);
-    if (action === "edit" && input.restorePhase !== undefined) return this.restorePhase(input);
+    if (action === "edit" && input.restorePhase !== undefined) { this.editPlan(input, this.raw(input.id)); return this.restorePhase(input); }
     const previous = this.raw(input.id);
     if (action === "edit") input = this.editPlan(input, previous);
     if (action === "edit" && isTaskMetadataEdit(input)) {
@@ -627,7 +637,7 @@ class OfficeTodos {
     if (action === "restore" && row.status === "done") throw new Error("Completed tasks stay archived. Add a phase or reopen a completed phase to follow up");
     if (action === "edit") {
       const wasTiming = row.phases.some(p => p.startedAt != null);
-      if (input.status === undefined && !input.phasePatch) this.stopClock(row);
+      if (input.status === undefined && !input.phasePatch && !input.appendPhases) this.stopClock(row);
       if (input.priority !== undefined) row.priority = priorityValue(input.priority);
       if (input.title !== undefined) row.title = text(input.title, "To-do title", 200);
       if (input.documentation !== undefined) row.documentation = text(input.documentation, "Documentation", 24000, true);
@@ -638,8 +648,9 @@ class OfficeTodos {
         for (const old of row.phases.filter(p => !next.some(n => n.id === p.id))) this.removedPhase(row, old, actor);
         row.phases = next;
       }
+      if (input.appendPhases !== undefined) row.phases = this.appendPlan(input, row);
       if (row.phases.every(p => p.completedAt != null)) row.status = "done";
-      else if (row.status === "running" && wasTiming && input.status === undefined && !input.phasePatch) this.run(row);
+      else if (row.status === "running" && wasTiming && input.status === undefined && !input.phasePatch && !input.appendPhases) this.run(row);
       else if (row.status === "done") row.status = "queued";
       if (input.status !== undefined) followup = this.followUp(row, input, actor);
       if (input.assigneeId !== undefined && input.assigneeId !== previous.assigneeId) { delete row.activity; delete row.pauseContext; this.stopClock(row); if (row.status !== "done") row.status = "queued"; }

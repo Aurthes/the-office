@@ -17,6 +17,55 @@ function fixture() {
   const change = (id: string, action: string, extra = {}) => todos.change({ id, revision: todos.raw(id).revision, ...extra }, action).todo;
   return { directory, todos, deps, create, change, projects, agents, advance: (ms: number) => { now += ms; } };
 }
+describe("incremental phase append", () => {
+  it("appends phase 21 preserving two running phases, execution, handoff and persisted history", () => {
+    const f = fixture(), task = f.create({ executionMode: "phases", ownerId: "alice", phases: Array.from({ length: 20 }, (_, i) => ({ title: `Phase ${i}`, assigneeId: i === 1 ? "bob" : "alice" })) });
+    f.change(task.id, "start", { phaseId: task.phases[0].id, actorId: "alice" });
+    f.change(task.id, "delegate", { phaseId: task.phases[1].id, actorId: "alice", assigneeId: "bob", instructions: "Independent work", requestId: "handoff" });
+    f.change(task.id, "start", { phaseId: task.phases[1].id, actorId: "bob" });
+    f.todos.activeTurn = (id: string) => id === "bob" ? "busy-turn" : null;
+    const activity = f.todos.raw(task.id).phases[1].activity;
+    f.todos.recordTurn({ agentId: "bob", taskId: task.id, phaseId: task.phases[1].id, activityId: activity.requestId, activityRole: activity.role, handoffId: activity.handoffId, turnId: "busy-turn" });
+    const execution = f.todos.get({ id: task.id }).todo.phases[1].execution;
+    expect(execution).toMatchObject({ agentId: "bob", turnId: "busy-turn" });
+    f.advance(350);
+    const before = structuredClone(f.todos.raw(task.id)), revision = before.revision;
+    f.change(task.id, "edit", { actorId: "alice", appendPhases: [{ title: "Producer", assigneeId: "bob", acceptanceManagerId: "alice" }] });
+    const after = f.todos.raw(task.id);
+    expect(after.phases).toHaveLength(21);
+    expect(after.phases.slice(0, 20)).toEqual(before.phases);
+    expect(after.delegations).toEqual(before.delegations);
+    expect(f.todos.get({ id: task.id }).todo.phases[1].execution).toEqual(execution);
+    expect(after.phases[20]).toMatchObject({ title: "Producer", assigneeId: "bob", acceptanceManagerId: "alice", status: "queued", elapsedMs: 0, startedAt: null, completedAt: null });
+    expect(JSON.parse(readFileSync(path.join(f.directory, "todos", task.id + ".json"), "utf8"))).toEqual(JSON.parse(JSON.stringify(after)));
+    const saved = readFileSync(path.join(f.directory, "todos", task.id + ".json"), "utf8");
+    expect(() => f.todos.change({ id: task.id, revision, actorId: "alice", appendPhases: [{ title: "Stale" }] }, "edit")).toThrow(/changed/);
+    expect(readFileSync(path.join(f.directory, "todos", task.id + ".json"), "utf8")).toBe(saved);
+    f.change(task.id, "edit", { actorId: "bob", phasePatch: { id: task.phases[1].id, notes: "Still working" } });
+    f.change(task.id, "edit", { actorId: "alice", phases: f.todos.raw(task.id).phases.map((p: { id: string; title: string }) => ({ id: p.id, title: p.title })) });
+    expect(new OfficeTodos(f.directory, f.deps).raw(task.id).phases).toHaveLength(21);
+    expect(f.todos.raw(task.id).phases.slice(0, 2).map((p: { startedAt: number }) => p.startedAt)).toEqual(before.phases.slice(0, 2).map((p: { startedAt: number }) => p.startedAt));
+  });
+  it("keeps sequential timing on append and reopens completed tasks through the normal edit contract", () => {
+    const f = fixture(), task = f.create();
+    f.change(task.id, "start"); f.advance(100);
+    const before = structuredClone(f.todos.raw(task.id).phases);
+    f.change(task.id, "edit", { appendPhases: [{ title: "Extra" }] });
+    expect(f.todos.raw(task.id).phases.slice(0, 3)).toEqual(before);
+    for (const p of f.todos.raw(task.id).phases) f.change(task.id, "complete", { phaseId: p.id });
+    expect(f.todos.raw(task.id).archived).toBe(true);
+    f.change(task.id, "edit", { appendPhases: [{ title: "Follow-up" }] });
+    expect(f.todos.raw(task.id)).toMatchObject({ status: "queued", archived: false, completedAt: null });
+  });
+  it("uses normal actor validation and bounds only the append request", () => {
+    const f = fixture(), task = f.create();
+    for (const appendPhases of [[], Array.from({ length: 21 }, () => ({ title: "Extra" })), [{ id: task.phases[0].id, title: "Old" }]]) {
+      expect(() => f.change(task.id, "edit", { appendPhases })).toThrow();
+    }
+    expect(() => f.change(task.id, "edit", { actorId: "missing", appendPhases: [{ title: "Extra" }] })).toThrow();
+    expect(f.todos.raw(task.id).phases).toHaveLength(3);
+  });
+});
 describe("stable company task codes", () => {
   it("keeps codes across duplicate requests, renames, completion, follow-up and restart without recycling", () => {
     const f = fixture();
@@ -230,7 +279,7 @@ describe("central Office task records", () => {
   });
   it("validates the complete plan before saving and does not expose partial writes", () => {
     const f = fixture(), row = f.create();
-    expect(() => f.change(row.id, "edit", { title: "Wrong", phases: [] })).toThrow(/1–20/);
+    expect(() => f.change(row.id, "edit", { title: "Wrong", phases: [] })).toThrow(/at least one/);
     expect(f.todos.get({ id: row.id }).todo.title).toBe("Ship a task");
     expect(() => f.create({ actorId: "missing" })).toThrow(/existing Office agent/);
     expect(() => f.create({ departmentId: "missing" })).toThrow(/department/);
@@ -309,7 +358,7 @@ describe("collaborative metadata edits preserve workflow authority", () => {
     const f = setup("working"), before = structuredClone(f.todos.raw(f.task.id));
     expect(() => f.change(f.task.id, "edit", { actorId: "not-a-member", title: "No" })).toThrow(/existing Office agent/);
     expect(() => f.todos.change({ id: f.task.id, revision: before.revision - 1, actorId: "carol", title: "Stale" }, "edit")).toThrow(/changed/);
-    expect(() => f.change(f.task.id, "edit", { actorId: "dave", phases: [] })).toThrow(/1–20/);
+    expect(() => f.change(f.task.id, "edit", { actorId: "dave", phases: [] })).toThrow(/at least one/);
     expect(() => f.change(f.task.id, "edit", { actorId: "dave", phases: [{ id: "unknown-phase", title: "No" }] })).toThrow(/Phase is missing/);
     expect(() => f.change(f.task.id, "edit", { actorId: "dave", phases: [before.phases[0], before.phases[0]] })).toThrow(/unique/);
     expect(f.todos.raw(f.task.id)).toEqual(before);

@@ -95,3 +95,11 @@ instructions and task's existing success conditions and manager review still
 apply. New records store a string (empty when omitted), old records remain
 unchanged, and empty criteria sections are hidden. Null and non-string values
 are rejected. Deploy the updated Gateway before using the optional schema.
+
+Use `todo_edit` with `appendPhases: [{title, notes?, assigneeId?, acceptanceManagerId?}]`
+to add phases without resending the old plan. Supply the task ID, current revision
+and actorId as usual. New phases omit IDs and use normal queued, zero-time state;
+existing phases, clocks and handoffs remain unchanged. Each append accepts 1–20
+new phases; total task phase count has no fixed 20-stage limit. Use appendPhases
+separately from phases, phasePatch, removedPhaseIds or restorePhase. Complete-plan
+editing remains supported and must retain old IDs unless explicitly removed.

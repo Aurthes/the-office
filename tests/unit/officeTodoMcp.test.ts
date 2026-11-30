@@ -9,6 +9,13 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
 const { createGatewayClient } = createRequire(import.meta.url)("../../server/office-todo-mcp.js");
+it("exposes bounded append independently from total plan length", () => {
+  const { tools } = createRequire(import.meta.url)("../../server/office-todo-mcp.js");
+  const edit = tools.find((tool: { name: string }) => tool.name === "todo_edit");
+  expect(edit.inputSchema.properties.appendPhases).toMatchObject({ minItems: 1, maxItems: 20 });
+  expect(edit.inputSchema.properties.appendPhases.items.properties).not.toHaveProperty("id");
+  expect(edit.inputSchema.properties.phases).not.toHaveProperty("maxItems");
+});
 it("guides colleague-style handoffs without changing delegation or submission schemas", () => {
   const { tools } = createRequire(import.meta.url)("../../server/office-todo-mcp.js");
   const delegate = tools.find((tool: { name: string }) => tool.name === "todo_delegate");
