@@ -33,6 +33,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
  if(f.method==='turn/start'||f.method==='turn/steer'){
   let turn=(turns[p.threadId]||[]).find(t=>t.status==='inProgress');
   if(f.method==='turn/start'){turn={id:'turn-'+(++n),status:'inProgress'};(turns[p.threadId]||=[]).push(turn);event('turn/started',{threadId:p.threadId,turn:{...turn}})}
+  if(p.clientUserMessageId==='lost-human'){console.log(JSON.stringify({id:f.id,error:{code:-32000,message:'Synthetic EOF/lost ACK'}}));return;}
   const item={id:'user-'+p.clientUserMessageId,type:'userMessage',clientId:p.clientUserMessageId,content:p.input};
   (history[p.threadId]||=[]).push({type:'item',turnId:turn.id,item});event('item/completed',{threadId:p.threadId,turnId:turn.id,item});
   result=f.method==='turn/start'?{turn:{...turn}}:{turnId:turn.id};
@@ -91,6 +92,21 @@ try {
   await client.call('session.send',{actorId:sender,threadId:formal,message:'Mention '+task.id+' in a same-task followup',requestId:'same-task'});finish();
   await wait(()=>rows().some(row=>['turn/start','turn/steer'].includes(row.method)&&JSON.stringify(row.params.input).includes('same-task')));
   assert.equal(rows().filter(row=>row.method==='thread/start').length,operationCount);
+  finish();
+  const retryTarget=await create('Retry'), selectedPayload='Synthetic selected retry payload';
+  await client.call('session.send',{threadId:retryTarget,message:'Synthetic retry original',requestId:'retry-origin'});
+  await client.call('session.refresh.from',{actorId:retryTarget,startUID:'retry-origin',requestId:'retry-operation',decision:'new-topic'});
+  assert.equal((await client.call('session.send',{threadId:retryTarget,message:selectedPayload,requestId:'lost-human'})).status,'queued');
+  finish();
+  const unknown=await wait(async()=>{const s=await client.call('session.refresh.status',{actorId:retryTarget,requestId:'retry-operation'});return s.operation?.status==='uncertain'&&s;});
+  assert.equal(unknown.nextRequest,null);
+  // Reuse normal explicit send, as Copy/Append-to-draft does; no new scheduler,
+  // dedicated retry endpoint or old tool/business-operation replay.
+  const retried=await client.call('session.send',{threadId:retryTarget,message:selectedPayload,requestId:'retry-explicit',acknowledgeUnconfirmed:true});
+  assert(['started','steered'].includes(retried.status));
+  const transmissions=rows().filter(row=>['turn/start','turn/steer'].includes(row.method)&&['lost-human','retry-explicit'].includes(row.params.clientUserMessageId));
+  assert.equal(transmissions.length,2);assert(transmissions.every(row=>JSON.stringify(row.params.input).includes(selectedPayload)));
+  evidence.explicitRedelivery={originalStatus:unknown.operation.status,retryStatus:retried.status,payloadTransmissions:2,automaticRetries:0};
   evidence.negative={uncertainThrows:true,proseTaskIDNoRefresh:true,originalQuestionSourcePreserved:true,newUserRequiresSelection:true,modelCalls:0,businessReplay:0}; evidence.status='passed';
 } catch(error) { evidence.status='failed';evidence.error=String(error.stack||error);process.exitCode=1; }
 finally {

@@ -24,7 +24,7 @@ function fixture() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "buffer-refresh-")); roots.push(root);
   const journal = new OfficeUserSends(root, { generation: () => 1 }); journals.push(journal);
   const row = { id: "employee", name: "Worker", codexThreadId: "old", conversationVersion: 1, historyEpoch: "0", settings: { accessMode: ":workspace" },
-    workspace: "/work", projectId: "project", recovery: {}, refreshOperations: {} as Record<string, { status: string; oldConversationUsable?: boolean; continuation?: unknown }> };
+    workspace: "/work", projectId: "project", recovery: {}, refreshNextRequest: null as null | { id: string; operationId?: string; dispatchRequestId?: string; version?: number }, refreshOperations: {} as Record<string, { status: string; oldConversationUsable?: boolean; continuation?: unknown }> };
   const state = { turnStateKnown: true, activeTurnId: "old-turn" as string | null, lastTurnId: "old-turn" as string | null, turnStatus: "inProgress" as string | null,
     turnVersion: 1, historyEpoch: "0", inputStopVersion: 0, pendingSends: 0, startDispatch: null, retry: null, autoStarting: null, editCommit: null, editUncertain: null };
   const origin = { questions: [{ id: "original-q", sources: [{ threadId: row.id, turnId: "old-turn", itemId: "original-item" }] }] };
@@ -372,14 +372,14 @@ it.each([false, true])("lost ACK stays honestly unknown when the bounded send en
   expect(h.delivery.data.messages["evicted-ack"].state).toBe("uncertain");
   expect(h.delivery.data.batches[dispatchId]).toMatchObject({ state: "uncertain" });
   expect(f.row.refreshOperations[f.input.requestId]).toMatchObject({ status: "uncertain", oldConversationUsable: false });
+  expect(f.row.refreshNextRequest).toBeNull();
   expect(f.journal.recent(f.row.id).some((input: { uid: string }) => input.uid === "original")).toBe(true);
   h.delivery.close(); h.real.close();
 });
 
-it("T273 continuation never reads the shared sends cache for dispatch or outcome", async () => {
+it("T273 continuation delivers selected inputs despite stale shared-cache records", async () => {
   const f = fixture(), h = nativeHarness(f);
-  vi.spyOn(h.real.sends, "get").mockImplementation(() => { throw Error("T273 must not consult sends cache"); });
-  vi.spyOn(h.real.sends, "has").mockImplementation(() => { throw Error("T273 must not dedupe through sends cache"); });
+  h.real.sends.set("cache-independent-human", { id: f.row.id, dispatched: true, hash: "stale", result: { status: "started", turnId: "stale-turn" } });
   await f.buffer.request(f.input); h.mail("cache-independent");
   await f.buffer.queueUser(f.row.id, "human fragment", "cache-independent-human", [], { userSend: {} });
   await f.complete();
@@ -401,4 +401,18 @@ it("the scoped continuation sender permits repeat payloads while normal send ded
   await controls.send("employee", "normal", "normal-message"); await controls.send("employee", "normal", "normal-message");
   expect(calls).toHaveLength(3);
   controls.close();
+});
+
+it.each(["continuing", "uncertain"])("recovered %s T273 operation releases only its reservation and keeps unknown payload without auto sending", status => {
+  const f = fixture();
+  f.journal.queue(f.row.id, "retry-body", payload("protected selected payload"), f.input.requestId, { epoch: "0", nativeThreadId: "old" });
+  f.journal.unknown(f.row.id, "retry-body");
+  f.refresh.put(f.row, { id: f.input.requestId, bufferFrom: true, status, oldNativeThreadId: "old" });
+  f.row.refreshNextRequest = { id: "retry-body", operationId: f.input.requestId };
+  new CodexBufferRefresh({ refresh: f.refresh, journal: f.journal, delivery: f.delivery, replyContext: { current: () => f.origin },
+    validate: f.validate, settle: f.settle, historyItems: async () => [] });
+  expect(f.row.refreshOperations[f.input.requestId].status).toBe("uncertain");
+  expect(f.row.refreshNextRequest).toBeNull();
+  expect(f.journal.get(f.row.id, "retry-body")).toMatchObject({ state: "unknown", payload: { message: "protected selected payload" } });
+  expect(f.controls.send).not.toHaveBeenCalled();
 });

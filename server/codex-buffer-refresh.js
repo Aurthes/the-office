@@ -19,6 +19,12 @@ class CodexBufferRefresh {
           finishedAt: refresh.now(), oldConversationUsable: row.codexThreadId === op.oldNativeThreadId });
       }
     }
+    // A recovered failed continuation must not reserve all future explicit
+    // messages. Retain its unknown receipt/material; do not resend anything.
+    for (const row of refresh.store.data.sessions) {
+      const lease = row.refreshNextRequest, op = row.refreshOperations?.[lease?.operationId];
+      if (op?.bufferFrom && ["uncertain", "failed", "cancelled"].includes(op.status)) refresh.settleTrigger(row.id, lease.dispatchRequestId || lease.id);
+    }
   }
   held(id) { return this.active.has(id); }
   boundary(id) { return this.refresh.inputBoundary(id); }
@@ -257,7 +263,10 @@ class CodexBufferRefresh {
       // missing bounded send-cache entry says nothing about a lost native ACK.
       const status = failure.nativeDispatchPrevented ? (fence.stopped ? "cancelled" : "failed")
         : fence.committed || op?.status === "uncertain" ? "uncertain" : fence.stopped ? "cancelled" : "failed";
-      if (failure.nativeDispatchPrevented) this.refresh.settleTrigger(fence.employeeId, fence.dispatchRequestId || row.refreshNextRequest?.dispatchRequestId || row.refreshNextRequest?.id);
+      // The operation has ended. Retain honest unknown receipts/material, but
+      // release its reservation so an explicit fresh message can re-deliver payload.
+      const lease = row.refreshNextRequest;
+      if (lease?.operationId === fence.id) this.refresh.settleTrigger(fence.employeeId, lease.dispatchRequestId || lease.id);
       if (op) this.refresh.put(row, { ...op, status, finishedAt: this.refresh.now(),
         reason: String(failure.message), oldConversationUsable: row.codexThreadId === fence.oldNativeThreadId });
     } finally { this.release(fence); }
