@@ -53,7 +53,7 @@ export function SessionInbox({ client, threadId, nativeClientIds }: { client: Se
     {[...messages].reverse().map(message => <article key={message.uid} data-inbox-uid={message.uid} className="session-user-message">
       <p className="mb-1 text-xs text-white/65">{message.sender?.name || t("Colleague")} · {t("Received in this conversation")}</p>
       <SessionMarkdown content={message.message} user />
-      <p role="status" className="mt-1 text-xs text-amber-200">{t(message.state === "pending" ? "Not yet submitted to the model" : message.state === "sent" ? "Native accepted" : "Model receipt not confirmed · Do not resend")}</p>
+      <p role="status" className="mt-1 text-xs text-amber-200">{t(message.state === "pending" ? "Not yet submitted to the model" : message.state === "queued" ? "Queued in Codex · Waiting to start" : message.state === "sent" ? "Native turn accepted" : "Model receipt not confirmed · Do not resend")}</p>
       {message.lastWait?.reasons.length ? <details className="mt-1 text-xs text-white/55"><summary>{t("Waiting reason")}</summary>{message.lastWait.reasons.join(" · ")}</details> : null}
     </article>)}
     {page?.nextCursor ? <button className="text-xs text-cyan-200" onClick={() => setLimit(value => value + 1)}>{t("Load earlier received messages")}</button> : null}

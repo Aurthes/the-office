@@ -15,7 +15,6 @@ const { CodexBufferRefresh } = require("./codex-buffer-refresh");
 const { validateBufferInputs, bufferHistoryItems } = require("./codex-buffer-inputs");
 const { CodexMaintenanceRefresh } = require("./codex-maintenance-refresh");
 const { CodexSessionRefresh } = require("./codex-session-refresh");
-const { createTaskHandoffRefresh } = require("./codex-task-handoff-refresh");
 const { refreshFacts } = require("./codex-session-refresh-facts");
 const { version: conversationVersion } = require("./codex-conversations");
 const { OFFICE_CHAT_TOOLS } = require("./codex-session-composer");
@@ -47,7 +46,6 @@ const { OfficeReplyContext, taskReplyContext, sourceOf } = require("./office-rep
 const token = process.env.CLAW3D_GATEWAY_TOKEN;
 if (!token) throw new Error("CLAW3D_GATEWAY_TOKEN is required");
 const { OfficeDelivery } = require("./office-delivery");
-const { messageWaitReasons } = require("./office-message-readiness");
 const { OfficeUserSends } = require("./office-user-sends");
 const { resendUserInput } = require("./office-user-send-recovery");
 const directory = officeEnvironment(path.resolve(process.env.CLAW3D_OFFICE_DATA_DIR || path.join(process.env.CLAW3D_DATA_DIR || path.join(os.homedir(), ".local/share/claw3d"), "office-runtime"))).home;
@@ -58,7 +56,7 @@ const userSends = new OfficeUserSends(directory, { generation: () => native.scop
   if (!controls || !id) return;
   const state = controls.state(id); state.version++;
   if (userSends.blocked(id)) controls.cancelRetry(id);
-  else { if (state.turnStateKnown && !state.activeTurnId) controls.scheduleRetry(id, { id: state.lastTurnId, status: state.turnStatus }); setImmediate(() => delivery?.notify(id)); }
+  else { if (state.turnStateKnown && !state.activeTurnId) controls.scheduleRetry(id, { id: state.lastTurnId, status: state.turnStatus }); }
   stream?.changed(id); changed();
 } });
 const reservation = new BackendReservation(directory, () => backendBlockers({ native,store,controls,voice,workspace,delivery,delegation,stopping }));
@@ -83,7 +81,7 @@ const native = new CodexOfficeClient({
   if (frame.method === "account/login/completed") { login = null; features.accountVersion++; store.defaultModel = null; for (const state of controls.states.values()) state.version++; stream.refresh(); broadcast("office.account", { changed: true, success: frame.params.success, error: frame.params.error }); }
   if (["account/login/completed", "account/updated"].includes(frame.method)) dictate?.refresh({ reset: true });
   workspace?.handle(frame);
-  if (["account/login/completed", "account/updated", "process/exited", "thread/realtime/closed"].includes(frame.method)) setImmediate(() => void delivery?.flush());
+  if (frame.method === "account/login/completed") setImmediate(() => void delivery?.flush());
   if (composer?.handleToolCall(frame)) return;
   tokenUsage?.observeNative(frame, native.scopeGeneration);
   subagents?.observe(frame);
@@ -94,9 +92,10 @@ const native = new CodexOfficeClient({
   schedules?.handle(mapped);
   if (mapped.method === "turn/completed") {
     todos?.finishTurn(mapped.params.threadId, mapped.params.turn?.status || "completed", mapped.params.turn?.id);
-    setImmediate(() => { bufferRefresh?.terminal(mapped.params.threadId, mapped.params.turn); void delegation?.flush(); });
+    setImmediate(() => { bufferRefresh?.terminal(mapped.params.threadId, mapped.params.turn); });
   }
-  if (mapped.id !== undefined || ["serverRequest/resolved", "turn/completed"].includes(mapped.method)) { changed(); setImmediate(() => void delivery?.flush()); }
+  if (mapped.method === "thread/queue/changed") void delivery?.reconcile(mapped.params.threadId).catch(error => console.warn("Native queue reconciliation:", error.message));
+  if (mapped.id !== undefined || ["serverRequest/resolved", "turn/completed"].includes(mapped.method)) changed();
 } });
 native.reservation = reservation;
 const accountContext = new CodexOfficeAccount(native);
@@ -124,7 +123,8 @@ controls = new CodexSessionControls(store, id => store.pendingQuestions(id), { s
     question: id => replyContext.questionCache.get(id)?.summary,
     agent: id => store.data.sessions.find(row => row.id === id)?.name,
   },
-  changed: id => { stream?.changed(id); changed(); setImmediate(() => delivery?.notify(id)); },
+  changed: id => { stream?.changed(id); changed(); },
+  resumed: id => setImmediate(() => delivery?.notify(id)),
   editBlocked: id => voice?.active?.threadId === id || store.starting.has(id),
   history: {
     read: id => store.get(id).historyEpoch,
@@ -147,7 +147,7 @@ controls = new CodexSessionControls(store, id => store.pendingQuestions(id), { s
 });
 stream = new CodexSessionStream(controls);
 const predictions = new CodexSessionPredictions(store, controls, { sample: value => tokenUsage.recordSample(value), unavailable: () => tokenUsage.sampleUnavailable() });
-workspace = new CodexSessionWorkspace(native, { ended: id => delivery?.notify(id), commandExec: true, policy: id => store.overrides(id).sandboxPolicy, roots: row => store.sessionFolders(row) });
+workspace = new CodexSessionWorkspace(native, { commandExec: true, policy: id => store.overrides(id).sandboxPolicy, roots: row => store.sessionFolders(row) });
 composer = new CodexSessionComposer(store, workspace); controls.options.composer = composer;
 const messageSearch = new CodexMessageSearch(store, replyContext);
 const subagents = new CodexSubagents(store, native, broadcast);
@@ -244,39 +244,36 @@ delegation = new OfficeDelegation({ store, todos, company, stopping: () => stopp
     return !store.isBusy(id) && !store.starting.has(id) && !controls.state(id).retry;
   },
   canSend: async id => {
-    if (normalMessageWaitReasons(id).length) return false;
     await controls.attach(id); await controls.refreshTurn(id);
-    if (normalMessageWaitReasons(id).length) return false;
+    if (store.isBusy(id) || controls.state(id).activeTurnId || controls.state(id).recovery.stopped) return false;
     return (await account()).loggedIn;
   },
   send: (id, message, requestId, context, usage) => controls.send(id, message, requestId, [], { onlyIfIdle: true, replyContext: context, usage,
     originalInputs: [{ uid: requestId, sourceKind: usage?.senderId ? "agent" : "office", ...(usage?.senderId ? { senderId: usage.senderId } : {}), payload: { message, attachments: [], references: [] } }],
   }),
 });
-function normalMessageWaitReasons(id) {
-  return messageWaitReasons({ refresh, userSends, reservation, stopping, native, store, controls, voice }, id);
-}
-controls.options.idleDispatchAllowed = id => !normalMessageWaitReasons(id).length;
 delivery = new OfficeDelivery({ directory,
   sources: () => delegation.deliverySources(),
-  waitReasons: normalMessageWaitReasons,
   update: (member, state, error) => todos.delivery(member.taskId, member.id, state, error),
   stopping: () => stopping || reservation.held,
-  canSend: id => bufferRefresh?.active.get(id)?.deliveryUID ? true : delegation.canSend(id),
-  send: (id, message, requestId, context, urgent, originalInputs) => controls.send(id, message, requestId, [], {
-    onlyIfIdle: !urgent && !bufferRefresh?.active.get(id)?.deliveryUID, replyContext: context,
-    ...(bufferRefresh?.active.get(id)?.deliveryUID ? { bufferContinuation: true, dispatchGuard: () => { const fence = bufferRefresh.active.get(id); if (!fence) throw new Error("Continuation operation ended before dispatch"); bufferRefresh.dispatchGuard(fence); } } : {}),
-    originalInputs,
-    usage: { purpose: "collaboration_mixed", trigger: "agentMessage", deliveryId: requestId },
-  }),
-  receipt: async (id, requestId) => {
-    const previous = controls.sends.get(requestId)?.result;
-    if (previous) return previous;
-    const user = [...controls.state(id).items.values()].find(item => item.role === "user" && item.clientId === requestId);
-    return user?.turnId ? { status: "accepted", turnId: user.turnId } : null;
+  send: (id, message, requestId, context, _urgent, originalInputs, assertOriginal) => {
+    if (bufferRefresh?.active.get(id)?.deliveryUID) return controls.send(id, message, requestId, [], {
+      bufferContinuation: true, replyContext: context, originalInputs,
+      dispatchGuard: () => { const fence = bufferRefresh.active.get(id); if (!fence) throw new Error("Continuation operation ended before dispatch"); bufferRefresh.dispatchGuard(fence); },
+      usage: { purpose: "collaboration_mixed", trigger: "agentMessage", deliveryId: requestId },
+    });
+    return controls.enqueue(id, message, requestId, context, originalInputs, () => {
+      assertOriginal();
+      if (refresh?.held(id) || stopping || reservation.held) throw Object.assign(new Error("Explicit refresh or shutdown holds the saved original"), { nativeDispatchPrevented: true });
+    });
   },
+  receipt: (id, requestId) => controls.queueReceipt(id, requestId),
   changed: id => broadcast("office.delivery", { recipientId: id }),
 });
+store.onQueuedInput = (id, requestId, result) => {
+  void controls.queuedInputAccepted(id, requestId, result);
+  delivery.observe(id, requestId, result);
+};
 delegation.deliveryCoordinator = delivery;
 refresh = new CodexSessionRefresh({ store, native, controls, states: agentStates,
   facts: (id, trigger, mode) => refreshFacts({ store, controls, userSends, delivery, delegation, schedules, voice, workspace, todos, reservation, stopping: () => stopping }, id, trigger, mode),
@@ -312,14 +309,10 @@ controls.options.assertRefreshAvailable = id => refresh.assertAvailable(id);
 controls.options.cancelRefresh = id => refresh.cancel(id);
 controls.options.refreshSettled = (id, requestId) => refresh.settleTrigger(id, requestId);
 workspace.options.assertAvailable = id => refresh.assertAvailable(id);
-// Genuine task assignments skip semantics. Ordinary messages use the explicit
-// decision made during their normal turn; both continue through bufferRefresh.
-const taskHandoffRefresh = createTaskHandoffRefresh({ store, todos, refresh, buffer: bufferRefresh,
-  waiting: (id, source, result) => delivery.recordWait(id, [source], "task-admission", result.reasons?.length ? result.reasons : [result.reason || result.status]),
-});
-delegation.beforeTaskDispatch = taskHandoffRefresh.run;
-delivery.dispatchAllowed = (id, originalId) => (bufferRefresh.active.get(id)?.deliveryUID ? originalId === undefined || originalId === bufferRefresh.active.get(id).deliveryUID : !refresh.held(id)) && (originalId === undefined || !store.get(id).refreshNextRequest || store.get(id).refreshNextRequest.id === originalId && !store.get(id).refreshNextRequest.dispatchRequestId);
-delivery.beforeRefreshDispatch = (id, source, message) => taskHandoffRefresh.delivery(id, source, message, () => delivery.current(source));
+// Agent messages retain the current conversation. Refresh is an explicit control.
+delivery.dispatchAllowed = (id, originalId) => !controls.state(id).recovery.stopped &&
+  (bufferRefresh.active.get(id)?.deliveryUID ? originalId === bufferRefresh.active.get(id).deliveryUID : !refresh.held(id)) &&
+  (!store.get(id).refreshNextRequest || store.get(id).refreshNextRequest.id === originalId && !store.get(id).refreshNextRequest.dispatchRequestId);
 delivery.claimRefreshTrigger = (id, originalId, dispatchId) => refresh.claimTrigger(id, originalId, dispatchId);
 delivery.settleRefreshTrigger = (id, requestId) => refresh.settleTrigger(id, requestId);
 
@@ -377,9 +370,6 @@ const methods = {
     if (store.isBusy(recipient) || store.starting.has(recipient) || store.pendingQuestions(recipient).length || controls.approvalCount(recipient) || controls.questions(recipient).some(q => !q.submitted)) throw new Error("This agent is busy or waiting for input. Open its conversation first");
     if (todos.raw(p.id).revision !== p.revision) throw new Error("This to-do changed. Refresh it before starting");
     const delivery = activeDelegation(row)?.delivery;
-    await taskHandoffRefresh.run({ recipient, taskId: row.id, requestId: p.requestId,
-      message: taskNotification(row, entry, undefined, todos.actor(p)),
-      valid: () => todos.raw(p.id).revision === p.revision && handlingAgentId(todos.raw(p.id)) === recipient });
     if (delivery?.recipientId === recipient) todos.delivery(row.id, delivery.requestId, "sending");
     todos.startForAgent(recipient, row.id, undefined, p.requestId, true);
     try {

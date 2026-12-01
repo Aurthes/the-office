@@ -16,12 +16,11 @@ it("keeps unrelated employees' tasks, deliveries, voice and terminals running", 
   f.deps.todos.rows.set("unrelated", { id: "unrelated", executionMode: "phases", ownerId: "other", phases: [{ assigneeId: "other", status: "running" }] });
   expect(f.reasons()).toEqual([]);
 });
-it.each(["journal", "unavailable", "inbox", "urgent", "delivery", "batch", "voice", "terminal", "schedule", "future schedule", "reservation"])("blocks the actual %s target boundary", kind => {
+it.each(["journal", "unavailable", "inbox", "delivery", "batch", "voice", "terminal", "schedule", "future schedule", "reservation"])("blocks the actual %s target boundary", kind => {
   const f = fixture();
   if (kind === "journal") f.deps.userSends.blocked = id => id === "worker";
   if (kind === "unavailable") f.deps.userSends.unavailable = true;
   if (kind === "inbox") f.deps.delivery.data.messages.message = { recipient: "worker", state: "pending" };
-  if (kind === "urgent") f.deps.delivery.urgentInflight.set("worker", true);
   if (kind === "delivery") f.deps.delegation.inflight.set("worker", true);
   if (kind === "batch") f.deps.delivery.data.batches.batch = { recipient: "worker", state: "uncertain" };
   if (kind === "voice") f.deps.voice.active = { threadId: "worker" };
@@ -73,4 +72,11 @@ it.each(["queued", "paused", "running", "review"])("manual preserves unfinished 
   expect(task).toEqual(before);
   f.deps.delivery.data.messages.report = { recipient: "worker", state: "pending" };
   expect(f.reasons(undefined, "manual")).toContain("An inbox message or task report is pending or unconfirmed");
+});
+
+it.each(["queued", "sending", "uncertain"])("keeps native %s originals on their original mapping for manual and batch refresh", state => {
+ const f = fixture(); Object.assign(f.deps.delivery, { hasNativeInput: () => true });
+ f.deps.delivery.data.batches.native = { recipient: "worker", state };
+ expect(f.reasons(undefined, "manual").join(";")).toContain("belongs to this conversation");
+ expect(f.reasons(undefined, "message").join(";")).toContain("belongs to this conversation");
 });

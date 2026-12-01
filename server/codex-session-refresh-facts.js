@@ -5,6 +5,7 @@ const { currentTasksByAgent } = require("../src/lib/office/current-task-responsi
 // separate; no prose, timer, task-name or question-name classification.
 function refreshFacts({ store, controls, userSends, delivery, delegation, schedules, voice, workspace, todos, reservation, stopping }, id, trigger, mode = "automatic") {
   const reasons = [], add = value => reasons.push(value);
+  if (delivery.hasNativeInput?.(id)) add("Native queued or unconfirmed input still belongs to this conversation; settle it before refresh");
   const continuation = trigger?.continuation;
   if (stopping() || reservation.held) add("Office is stopping or the backend is reserved");
   if (userSends.unavailable || (continuation ? userSends.pending(id).some(row => !continuation.allowsUser(row)) : userSends.blocked(id))) add("Earlier user input is pending or unconfirmed; review saved messages");
@@ -14,7 +15,7 @@ function refreshFacts({ store, controls, userSends, delivery, delegation, schedu
   const pending = all.filter(m => m.recipient === id && ["pending", "sending", "uncertain"].includes(m.state));
   const source = trigger && pending.find(m => m.id === trigger.requestId && m.hash === trigger.sourceHash && m.state === "pending");
   const ownDrain = source && delivery.refreshPreparing?.get(id) === source.id;
-  if (delivery.inflight.has(id) && !ownDrain && !continuation || delivery.urgentInflight.has(id) && !continuation || delegation.inflight.has(id) && !admission?.direct) add("Agent delivery is in flight");
+  if (delivery.inflight.has(id) && !ownDrain && !continuation || delegation.inflight.has(id) && !admission?.direct) add("Agent delivery is in flight");
   const sameIncomingTask = m => admission && m.taskId === admission.taskId && m.state === "pending" && m.context?.role === "worker" && !m.context.returnedForChanges;
   if (pending.some(m => m !== source && !sameIncomingTask(m) && !continuation?.allowsInbox(m))) add("An inbox message or task report is pending or unconfirmed");
   if (Object.values(delivery.data.batches).some(b => b.recipient === id && ["sending", "uncertain"].includes(b.state))) add("A native delivery receipt is unconfirmed");

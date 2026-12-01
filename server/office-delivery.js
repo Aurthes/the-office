@@ -14,15 +14,13 @@ function urgency(input) {
 }
 
 class OfficeDelivery {
-  constructor({ directory, sources, update, canSend, send, receipt, stopping = () => false, changed = () => {}, waitReasons = () => [] }) {
-    Object.assign(this, { sources, update, canSend, send, receipt, stopping, changed, waitReasons });
+  constructor({ directory, sources, update, send, receipt, stopping = () => false, changed = () => {} }) {
+    Object.assign(this, { sources, update, send, receipt, stopping, changed });
     this.file = path.join(directory, "delivery-inbox.json");
     this.archive = new DeliveryReceipts(directory);
     this.data = fs.existsSync(this.file) ? JSON.parse(fs.readFileSync(this.file, "utf8")) : { version: 1, messages: {}, batches: {} };
     if (this.data.version !== 1) throw new Error("Unsupported Office delivery inbox");
     this.inflight = new Map();
-    this.urgentInflight = new Map();
-    this.wake = new Set(); this.refreshPreparing = new Map();
     this.closed = false;
     // Sending never becomes pending merely because the process restarted.
     for (const batch of Object.values(this.data.batches)) if (batch.state === "sending") batch.state = "uncertain";
@@ -74,7 +72,7 @@ class OfficeDelivery {
       && batch.result?.turnId ? { ...batch.result, dispatchRequestId: batchId, originalUID: uid } : null;
   }
   incoming(recipient, before, known = []) {
-    const rows = [...Object.values(this.data.messages), ...this.sources()]
+    const rows = [...Object.values(this.data.messages), ...this.sources().map(row => { const batch = Object.values(this.data.batches).find(b => b.members.some(m => m.id === row.id)); return batch ? { ...row, batchId: batch.id, result: batch.result } : row; })]
       .filter(row => row.recipient === recipient && row.state !== "sent")
       .sort((a, b) => b.createdAt - a.createdAt || b.id.localeCompare(a.id));
     // Resolve only the caller's already-visible originals, using exact receipt
@@ -86,7 +84,7 @@ class OfficeDelivery {
     const start = before ? rows.findIndex(row => row.id === before) + 1 : 0;
     const page = rows.slice(start, start + 40);
     return { recipient, settled, messages: page.map(row => ({ uid: row.id, message: row.message,
-      sender: row.sender, state: row.state, timestamp: row.createdAt,
+      sender: row.sender, state: row.state, result: row.result || this.data.batches[row.batchId]?.result, timestamp: row.createdAt,
       taskId: row.taskId, phaseId: row.phaseId, handoffId: row.handoffId,
       batchId: row.batchId, lastWait: this.waitFor(recipient, row.id), error: row.error })),
       nextCursor: start + page.length < rows.length ? page.at(-1)?.id : null };
@@ -94,6 +92,7 @@ class OfficeDelivery {
   summary(recipient) {
     const rows = [...Object.values(this.data.messages), ...this.sources()].filter(row => row.recipient === recipient);
     return { pending: rows.filter(row => row.state === "pending").length,
+      queued: rows.filter(row => row.state === "queued").length,
       uncertain: rows.filter(row => ["sending", "uncertain"].includes(row.state)).length,
       statusTool: "office_tasks.delivery_status", waits: (this.data.waits || []).filter(row => row.recipient === recipient), ...(this.lastError ? { error: this.lastError } : {}) };
   }
@@ -123,7 +122,7 @@ class OfficeDelivery {
     this.data.messages[row.id] = row;
     try { this.save(); } catch (error) { delete this.data.messages[row.id]; throw error; }
     this.notify(row.recipient);
-    return { deliveryId: row.id, status: "queued" };
+    return { deliveryId: row.id, status: "saved", deliveryState: row.state };
   }
   pending(recipient) {
     return [...Object.values(this.data.messages).filter(row => row.state === "pending"),
@@ -148,130 +147,97 @@ class OfficeDelivery {
       if (member.taskId) this.update(member, batch.state, batch.error);
       else Object.assign(current, { state: batch.state, batchId: batch.id, result: batch.result, error: batch.error });
     }
+    if (["queued", "sent"].includes(batch.state)) this.data.waits = (this.data.waits || []).filter(wait => !batch.members.some(member => member.id === wait.sourceUID));
     batch.appliedState = batch.state;
     this.save();
     if (changed) this.changed(batch.recipient);
   }
+  // Native owns scheduling. These promises cover transport only, never a turn.
   notify(recipient) {
     this.changed(recipient);
     this.onPending?.(recipient);
     if (this.closed || this.stopping()) return;
-    this.wake.add(recipient);
-    if (this.inflight.has(recipient)) {
-      if (!this.urgentInflight.has(recipient) && this.pending(recipient).some(row => row.urgency === "urgent")) {
-        const urgent = Promise.resolve().then(() => this.drain(recipient, true)).catch(error => {
-          this.lastError = error.message; this.changed(recipient);
-        }).finally(() => { this.urgentInflight.delete(recipient); if (this.wake.has(recipient)) this.notify(recipient); });
-        this.urgentInflight.set(recipient, urgent);
-      }
-      return;
-    }
-    const promise = Promise.resolve().then(async () => {
-      let receipt;
-      while (this.wake.delete(recipient) && !this.closed && !this.stopping()) { const result = await this.drain(recipient); if (result?.nativeDispatchPrevented) return result; if (result?.turnId) receipt = result; }
-      return receipt;
-    }).catch(error => { this.lastError = error.message; this.changed(recipient); console.warn("Office inbox remains available:", error.message); }).finally(() => {
-      this.inflight.delete(recipient);
-      if (this.wake.has(recipient) && !this.closed) this.notify(recipient);
-    });
+    const pending = this.pending(recipient);
+    const jobs = pending.map(row => this.submit(recipient, row));
+    const previous = this.inflight.get(recipient);
+    const promise = Promise.all([previous, ...jobs].filter(Boolean)).then(results =>
+      results.find(result => result?.nativeDispatchPrevented) || results.find(result => result?.turnId)).catch(error => {
+      this.lastError = error.message; this.changed(recipient);
+    }).finally(() => { if (this.inflight.get(recipient) === promise) this.inflight.delete(recipient); });
     this.inflight.set(recipient, promise);
+    return promise;
   }
-  async drain(recipient, urgentOnly = false) {
-    // Complete cross-file task receipts before considering another dispatch.
+  async submit(recipient, source) {
+    // Claim synchronously, before preparation yields. No merging or priority.
+    if (this.current(source)?.state !== "pending") return;
+    if (this.dispatchAllowed && !this.dispatchAllowed(recipient, source.id)) {
+      this.recordWait(recipient, [source], "explicit-hold", ["refresh-or-stop"]); return;
+    }
+    const members = [structuredClone(source)];
+    const id = "delivery-" + crypto.randomUUID();
+    const batch = { id, recipient, members, state: "sending", createdAt: Date.now() };
+    this.data.batches[id] = batch;
+    try { this.save(); } catch (error) { delete this.data.batches[id]; throw error; }
+    this.apply(batch);
+    this.claimRefreshTrigger?.(recipient, source.id, id);
+    const context = { questions: source.context?.questions || [], deliveries: [{ ...(source.context || {}), deliveryId: source.id,
+      sender: source.sender, ...(source.taskId ? { taskId: source.taskId, phaseId: source.phaseId, handoffId: source.handoffId } : {}) }] };
+    const originals = [{ uid: source.id, sourceKind: source.sender?.source === "agent" ? "agent" : source.sender?.source === "user" ? "human" : "office",
+      ...(source.sender?.id ? { senderId: source.sender.id } : {}), origin: "inbox", context: source.context || null,
+      payload: { message: source.message, attachments: [], references: [] } }];
+    try {
+      const result = await this.send(recipient, source.message, id, context, false, originals, () => {
+        const current = this.current(source);
+        if (!current || current.hash !== source.hash || current.state !== "sending") throw Object.assign(new Error("Original delivery changed before native submission"), { nativeDispatchPrevented: true });
+      });
+      // A native user item can arrive before the queue/add response.
+      if (batch.state === "sent") return batch.result;
+      if (!result?.queueId && !result?.turnId) throw new Error("Native queue acceptance is unconfirmed; do not resend");
+      batch.state = result.turnId ? "sent" : "queued"; batch.result = result; delete batch.error;
+      this.save(); this.apply(batch);
+      if (result.turnId) this.settleRefreshTrigger?.(recipient, id);
+      return result;
+    } catch (error) {
+      if (batch.state === "sent") return batch.result;
+      if (error.nativeDispatchPrevented) {
+        batch.state = "pending"; delete batch.error; this.apply(batch);
+        delete this.data.batches[id]; this.save(); this.settleRefreshTrigger?.(recipient, id);
+        return { nativeDispatchPrevented: true, dispatchRequestId: id, members: members.map(({ id, hash }) => ({ id, hash })), error };
+      }
+      batch.state = "uncertain"; batch.error = String(error.message).slice(0, 500);
+      this.save(); this.apply(batch);
+    }
+  }
+  observe(recipient, clientId, result) {
+    const batch = this.data.batches[clientId];
+    if (!batch || batch.recipient !== recipient || batch.state === "sent") return;
+    if (!result?.turnId && !result?.queueId) return;
+    batch.state = result.turnId ? "sent" : "queued";
+    batch.result = { ...batch.result, ...result }; delete batch.error;
+    this.save(); this.apply(batch);
+    if (result.turnId) this.settleRefreshTrigger?.(recipient, clientId);
+  }
+  async reconcile(recipient) {
     for (const batch of Object.values(this.data.batches).filter(row => row.recipient === recipient)) {
-      if (batch.state === "uncertain") {
+      if (["queued", "uncertain"].includes(batch.state)) {
         const result = await this.receipt(recipient, batch.id);
-        if (result?.turnId) { this.settleRefreshTrigger?.(recipient, batch.id); batch.state = "sent"; batch.result = result; delete batch.error; this.save(); }
+        if (result) this.observe(recipient, batch.id, result);
+        else if (batch.state === "queued") { batch.state = "uncertain"; batch.error = "Native queue no longer lists this original; turn receipt not confirmed. Do not resend."; this.save(); }
       }
       this.apply(batch);
     }
-    if (this.dispatchAllowed && !this.dispatchAllowed(recipient)) { this.recordWait(recipient, this.pending(recipient), "dispatch-fence", ["refresh-fence"]); return; }
-    const selected = this.continuationSource?.(recipient);
-    const pending = this.pending(recipient).filter(row => !selected || row.id === selected);
-    if (selected) this.recordWait(recipient, this.pending(recipient).filter(row => row.id !== selected), "source-selection", ["continuation-source"]);
-    if (!pending.length || this.closed || this.stopping()) return;
-    const urgent = pending.find(row => row.urgency === "urgent");
-    if (urgentOnly && !urgent) return;
-    if (!urgent && !await this.canSend(recipient)) {
-      const reasons = this.waitReasons(recipient);
-      this.recordWait(recipient, pending, "readiness", reasons.length ? reasons : ["account-not-ready"]); return;
-    }
-    const members = [];
-    let bytes = 0;
-    // Reconcile ordinary inbox input first. A task must pass its own admission
-    // boundary, never ride through a merged message batch.
-    const ordinary = pending.filter(row => !(row.taskId && row.context?.role === "worker" && !row.context.returnedForChanges));
-    const candidates = urgent ? [urgent] : ordinary.length ? ordinary : [pending[0]];
-    this.recordWait(recipient, pending.filter(row => !candidates.includes(row)), "source-selection", ["ordinary-messages-first"]);
-    for (const row of candidates) {
-      const length = Buffer.byteLength(JSON.stringify(row));
-      if (members.length >= 8 || bytes + length > 128 * 1024) break;
-      members.push(structuredClone(row)); bytes += length;
-    }
-    if (!members.length) throw new Error("Queued message metadata exceeds the batch limit; original message remains pending");
-    // Revalidate after the asynchronous idle check, before claiming any member.
-    if (members.some(member => this.current(member)?.hash !== member.hash || this.current(member)?.state !== "pending")) { this.wake.add(recipient); return; }
-    if (Object.keys(this.data.batches).length >= 4096) throw new Error("Office delivery receipt capacity reached; pending messages remain queued");
-    if (members.length === 1 && (members[0].taskId || members[0].refreshIntent) && this.beforeRefreshDispatch) {
-      this.refreshPreparing.set(recipient, members[0].id);
-      let allowed;
-      try { allowed = await this.beforeRefreshDispatch(recipient, members[0], members[0].message); }
-      catch (error) { this.recordWait(recipient, members, "task-admission", [String(error.code || error.message).slice(0, 500)]); throw error; }
-      finally { this.refreshPreparing.delete(recipient); }
-      if (allowed === false) { if (!members.every(member => this.waitFor(recipient, member.id)?.gate === "task-admission")) this.recordWait(recipient, members, "task-admission", ["admission-deferred"]); return; }
-      if (members.some(member => this.current(member)?.hash !== member.hash || this.current(member)?.state !== "pending")) return;
-    }
-    if (this.dispatchAllowed && !this.dispatchAllowed(recipient, members.length === 1 ? members[0].id : null)) { this.recordWait(recipient, members, "dispatch-fence", ["reserved-source"]); return; }
-    if (Object.keys(this.data.batches).length >= 4096) throw new Error("Office delivery receipt capacity reached; pending messages remain queued");
-    const id = "delivery-" + crypto.randomUUID();
-    this.claimRefreshTrigger?.(recipient, members.length === 1 ? members[0].id : null, id);
-    const batch = { id, recipient, members, state: "sending", createdAt: Date.now() };
-    this.data.batches[id] = batch;
-    try { this.save(); } catch (error) { delete this.data.batches[id]; this.settleRefreshTrigger?.(recipient, id); throw error; }
-    this.apply(batch);
-    const questions = [...new Map(members.flatMap(row => row.context?.questions || []).map(q => [q.id, q])).values()];
-    const context = { questions, deliveries: members.map(row => ({ ...(row.context || {}), deliveryId: row.id, sender: row.sender, urgency: row.urgency || "normal", ...(row.urgentReason ? { urgentReason: row.urgentReason } : {}),
-      ...(row.taskId ? { taskId: row.taskId, phaseId: row.phaseId, handoffId: row.handoffId } : {}) })) };
-    const remaining = this.pending(recipient).length;
-    const message = members.map(row => row.message).join("\n\n---\n\n") + (remaining ? "\n\nOffice inbox: " + remaining + " additional message(s) remain queued." : "");
-    let result, prevented;
-    try {
-      result = await this.send(recipient, message, id, context, Boolean(urgent), members.map(row => ({
-        uid: row.id, sourceKind: row.sender?.source === "agent" ? "agent" : row.sender?.source === "user" ? "human" : "office", ...(row.sender?.id ? { senderId: row.sender.id } : {}),
-        origin: "inbox", context: row.context || null,
-        payload: { message: row.message, attachments: [], references: [] },
-      })));
-    } catch (error) {
-      if (error.nativeDispatchPrevented) { prevented = error; result = { status: "cancelled" }; }
-      else {
-        // A native transport failure is not evidence that input was not received.
-        batch.state = "uncertain"; batch.error = String(error.message).slice(0, 500);
-        this.save(); this.apply(batch); return;
-      }
-    }
-    if (result?.status === "busy" || result?.status === "cancelled") {
-      const reasons = this.waitReasons(recipient);
-      this.recordWait(recipient, batch.members, "final-idle", reasons.length ? reasons : ["native-dispatch-" + result.status]);
-      this.settleRefreshTrigger?.(recipient, id);
-      batch.state = "pending"; this.save(); this.apply(batch);
-      delete this.data.batches[id]; this.save();
-      return prevented ? { nativeDispatchPrevented: true, dispatchRequestId: id, members: members.map(({ id, hash }) => ({ id, hash })), error: prevented } : undefined;
-    }
-    if (!result?.turnId) {
-      batch.state = "uncertain"; batch.error = "Native receipt did not identify the accepted turn; inspect the original batch client ID";
-      this.save(); this.apply(batch); return;
-    }
-    // Persist the positive native receipt before touching any task file. A task
-    // write failure must not downgrade that known result or resend its message.
-    this.settleRefreshTrigger?.(recipient, id);
-    batch.state = "sent"; batch.result = result; this.save(); this.apply(batch);
-    return result;
   }
-  flush() {
-    const recipients = new Set([...this.sources(), ...Object.values(this.data.messages),
-      ...Object.values(this.data.batches)].map(row => row.recipient));
-    for (const recipient of recipients) this.notify(recipient);
-    return Promise.all([...this.inflight.values(), ...this.urgentInflight.values()]);
+  hasNativeInput(recipient) {
+    return Object.values(this.data.batches).some(row => row.recipient === recipient && ["queued", "sending", "uncertain"].includes(row.state));
+  }
+  async flush() {
+    const recipients = new Set([...this.sources(), ...Object.values(this.data.messages), ...Object.values(this.data.batches)].map(row => row.recipient));
+    await Promise.all([...recipients].map(async id => {
+      const unsent = this.pending(id).map(row => row.id);
+      await this.reconcile(id);
+      if (this.pending(id).some(row => unsent.includes(row.id))) this.notify(id);
+      await this.inflight.get(id);
+    }));
   }
   close() { this.closed = true; }
 }

@@ -71,13 +71,14 @@ class CodexBufferRefresh {
     if (!stable(p.threadId) || !stable(p.startUID) || !stable(p.requestId)) throw invalid("Choose an employee, original start UID and stable request ID.");
     if (!admission && p.decision !== "new-topic") throw invalid("The normal-turn reset decision is mixed or uncertain; no refresh was requested.");
     const row = this.refresh.store.get(p.threadId), state = this.refresh.controls.state(row.id);
+    if (this.delivery.hasNativeInput(row.id)) throw invalid("Native queued or unconfirmed input belongs to this conversation; settle it before refresh.");
     const hash = digest([row.id, p.startUID, admission?.taskId || null]);
     const previous = row.refreshOperations?.[p.requestId];
     if (previous) { if (previous.hash !== hash || !previous.bufferFrom) throw invalid("Continuation request ID conflicts with its original operation."); return previous; }
     if (this.refresh.held(row.id) || row.refreshNextRequest) throw invalid("Another refresh or continuation already owns this employee.");
     if (!state.turnStateKnown && row.codexThreadId || state.pendingSends || state.startDispatch || state.editCommit || state.editUncertain
       || [...this.refresh.controls.userSending.values()].some(claim => claim.threadId === row.id)
-      || this.delivery.inflight.has(row.id) && !admission || this.delivery.urgentInflight.has(row.id)) throw invalid("Input or execution ownership is unconfirmed; no refresh was requested.");
+      || this.delivery.inflight.has(row.id) && !admission) throw invalid("Input or execution ownership is unconfirmed; no refresh was requested.");
     if (!state.activeTurnId && row.codexThreadId && state.lastTurnId && state.turnStatus !== "completed") throw invalid("Buffered refresh requires the old turn's normal completion.");
     const fence = { id: p.requestId, hash, mode: admission ? "task" : "message", employeeId: row.id,
       startUID: p.startUID, oldEpoch: state.historyEpoch, oldNativeThreadId: row.codexThreadId || null,
@@ -212,7 +213,7 @@ class CodexBufferRefresh {
       row.refreshNextRequest = { id: input.uid, operationId: fence.id, version: version(row) };
       this.refresh.store.save({ durable: true });
       this.delivery.notify(id);
-      const outcomes = await Promise.all([this.delivery.inflight.get(id), this.delivery.urgentInflight.get(id)].filter(Boolean));
+      const outcomes = await Promise.all([this.delivery.inflight.get(id)].filter(Boolean));
       const prevented = outcomes.find(outcome => outcome?.nativeDispatchPrevented && outcome.dispatchRequestId === fence.dispatchRequestId
         && outcome.members.some(member => member.id === input.uid && member.hash === input.row.hash));
       if (prevented) throw prevented.error;

@@ -11,6 +11,7 @@ import { once } from "node:events";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { WebSocket } from "ws";
+import { checkNativeRouting } from "./check-office-native-routing.mjs";
 import { checkOfficeDelegation } from "./check-office-delegation.mjs";
 const appDirectory = process.argv.includes("--app-dir") ? path.resolve(process.argv[process.argv.indexOf("--app-dir") + 1]) : fileURLToPath(new URL("..", import.meta.url));
 const runtimeRequire = createRequire(path.join(appDirectory, "package.json"));
@@ -132,8 +133,10 @@ try {
   provider.listen(0, "127.0.0.1"); await once(provider, "listening");
   fs.writeFileSync(path.join(home, "config.toml"), `model = "gpt-6.1-sol"\nmodel_provider = "office_check"\n[model_providers.office_check]\nname = "Local test fixture"\nbase_url = "http://127.0.0.1:${provider.address().port}/v1"\nwire_api = "responses"\nrequires_openai_auth = false\nrequest_max_retries = 0\nstream_max_retries = 0\n`);
   const portProbe = net.createServer(); portProbe.listen(0, "127.0.0.1"); await once(portProbe, "listening"); port = portProbe.address().port; await new Promise(r => portProbe.close(r));
-  let client = await start(true);
-  if (process.argv.includes("--delegation-only")) {
+  let client = await start(!process.argv.includes("--native-routing-only"));
+  if (process.argv.includes("--native-routing-only")) {
+    await checkNativeRouting({ client, workspace, setModelFixture: value => { modelFixture = value; }, check, until: async (predicate, label) => { const end=Date.now()+15000; while (!await predicate()) { if (Date.now()>end) throw new Error(label); await pause(10); } } });
+  } else if (process.argv.includes("--delegation-only")) {
     client = await checkOfficeDelegation({ client, restart: async () => { await stop(); return start(); }, workspace, stateDirectory: path.join(root, "studio"), data, fs, path, setModelFixture: value => { modelFixture = value; }, payloads, check });
     check("foreign state untouched", JSON.stringify(sourceSnapshot()) === sourceBefore);
   } else if (process.argv.includes("--retry-budget-only")) {

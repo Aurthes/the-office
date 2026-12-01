@@ -172,12 +172,19 @@ class OfficeUserSends {
       changed = true; const next = { ...r, state: 'confirmed', turnId: i.turnId, confirmedAt: Date.now() }; delete next.payload; return next; });
     const recent = (this.data.recentInputs || []).map(input => {
       const item = exact.get(input.dispatchId);
-      if (input.threadId !== threadId || input.epoch !== epoch || !item || typeof item.id !== 'string' || typeof item.content !== 'string') return input;
+      if (input.threadId !== threadId || input.epoch !== epoch || !item || typeof item.id !== 'string' || typeof item.content !== 'string'
+        || input.nativeThreadId && input.nativeThreadId !== nativeThreadId || input.turnId && input.turnId !== item.turnId) return input;
       const source = sourceOf(threadId, item);
-      if (!source || JSON.stringify(source) === JSON.stringify(input.source)) return input;
-      changed = true; return { ...input, source };
+      const next = { ...input, turnId: item.turnId, nativeThreadId: input.nativeThreadId || nativeThreadId, ...(source ? { source } : {}) };
+      if (JSON.stringify(next) === JSON.stringify(input)) return input;
+      changed = true; return next;
     });
-    if (changed) this.commit(rows, threadId, recent);
+    if (changed) {
+      const coverage = this.data.inputCoverage || {}, latest = coverage[threadId];
+      const receipt = latest && exact.get(latest.dispatchId);
+      this.commit(rows, threadId, recent, receipt && latest.epoch === epoch && (!latest.nativeThreadId || latest.nativeThreadId === nativeThreadId)
+        ? { ...coverage, [threadId]: { ...latest, nativeThreadId } } : coverage);
+    }
   }
   terminal(threadId, turnId) { const rows = this.data.rows.map(r => r.threadId === threadId && r.state !== 'confirmed' && r.dispatchedAt && r.turnId === turnId ? { ...r, state: 'unknown', ended: true } : r); if (rows.some((r,i) => r !== this.data.rows[i] && r.state !== this.data.rows[i].state)) this.safeCommit(rows, threadId); }
   rewind(threadId) { const rows = this.data.rows.map(r => r.threadId === threadId && r.state !== 'confirmed' && r.state !== 'skipped' ? { ...r, state: 'unknown', historyChanged: true } : r); if (rows.some((r,i) => r !== this.data.rows[i])) this.safeCommit(rows, threadId); }

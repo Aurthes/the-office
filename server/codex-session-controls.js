@@ -27,9 +27,12 @@ class CodexSessionControls {
     return state;
   }
   saveRecovery(id, patch) {
+
     const state = this.state(id), next = { ...state.recovery, ...patch };
     if (JSON.stringify(next) === JSON.stringify(state.recovery)) return;
+    const resumed = state.recovery.stopped && !next.stopped;
     state.recovery = next; this.options.recovery?.write(id, next);
+    if (resumed) this.options.resumed?.(id);
   }
   modelIssue(id, turnId, error, willRetry) {
     const info = error?.codexErrorInfo;
@@ -521,6 +524,63 @@ class CodexSessionControls {
     }).finally(() => this.userSending.delete(requestId));
     this.userSending.set(requestId, { threadId: id, recoveryOf: options.userSend.recoveryOf || null, hash: crypto.createHash('sha256').update(JSON.stringify(payload)).digest('hex'), promise });
     return promise;
+  }
+  async queueReceipt(id, requestId) {
+    const nativeThreadId = this.options.nativeThread?.(id);
+    const local = [...this.state(id).items.values()].find(item => item.role === "user" && item.clientId === requestId);
+    if (local?.turnId) {
+      this.queuedInputAccepted(id, requestId, { turnId: local.turnId, nativeThreadId });
+      return { status: "accepted", turnId: local.turnId, nativeThreadId };
+    }
+    if (!nativeThreadId) return null;
+    await this.attach(id);
+    let cursor;
+    do {
+      const page = await this.client.call("thread/queue/list", { threadId: id, limit: 100, ...(cursor ? { cursor } : {}) });
+      const queued = page.data.find(item => item.clientUserMessageId === requestId);
+      if (queued) return { status: "queued", queueId: queued.id, nativeThreadId };
+      cursor = page.nextCursor;
+    } while (cursor);
+    // Queue absence is not non-delivery. Bind only an exact historical item.
+    const page = await this.client.call("thread/turns/list", { threadId: id, limit: 100, itemsView: "full", sortDirection: "desc" });
+    for (const turn of page.data) {
+      const item = turn.items?.find(item => item.type === "userMessage" && item.clientId === requestId);
+      if (!item) continue;
+      this.queuedInputAccepted(id, requestId, { turnId: turn.id, nativeThreadId });
+      this.client.observeQueuedInput(this.client.get(id), item, turn.id);
+      return { status: "accepted", turnId: turn.id, nativeThreadId };
+    }
+    return null;
+  }
+  queuedInputAccepted(id, requestId, result) {
+    this.options.userJournal?.acknowledgeInput(id, requestId, result.turnId, result.nativeThreadId || this.options.nativeThread?.(id));
+    const state = this.state(id);
+    // An explicit Stop can race an autonomous native start. Only interrupt
+    // its exact still-active turn, never a newer unrelated turn.
+    if (!state.recovery.stopped || state.activeTurnId !== result.turnId) return;
+    return this.client.call("turn/interrupt", { threadId: id, turnId: result.turnId }).catch(error => {
+      state.error = "Stopped queued turn could not be interrupted: " + error.message;
+      this.options.changed?.(id);
+    });
+  }
+  async enqueue(id, text, requestId, context, originals, guard = () => {}) {
+    this.requireReady();
+    const stopVersion = this.state(id).inputStopVersion || 0;
+    const assertUnstopped = () => {
+      guard();
+      if (this.state(id).recovery.stopped || stopVersion !== (this.state(id).inputStopVersion || 0)) {
+        throw Object.assign(new Error("Explicit Stop holds this saved original"), { nativeDispatchPrevented: true });
+      }
+    };
+    assertUnstopped();
+    const input = await this.prepareInput(id, text, [], []);
+    try { await this.attach(id); } catch (error) { error.nativeDispatchPrevented = true; throw error; }
+    assertUnstopped();
+    this.options.replyContext?.prepare(id, requestId, context, "handoff");
+    this.options.userJournal?.remember(id, requestId, originals, { epoch: this.state(id).historyEpoch, nativeThreadId: this.options.nativeThread?.(id) });
+    const envelope = { type: "text", text: "<office_message_identity>" + JSON.stringify({ dispatchUID: requestId,
+      messages: originals.map(({ uid, sourceKind, senderId }) => ({ uid, sourceKind, senderId })) }) + "</office_message_identity>" };
+    return this.client.enqueue(id, [...input, envelope], requestId, context, assertUnstopped);
   }
   async sendCore(id, text, requestId, attachments = [], options = {}) {
     const state = this.state(id);

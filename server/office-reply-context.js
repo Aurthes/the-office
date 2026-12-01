@@ -196,7 +196,6 @@ class OfficeReplyContext {
     if (!context && kind === "user") return;
     if (["__proto__", "constructor", "prototype"].includes(requestId)) throw new Error("Invalid send identity");
     const data = this.read(id); data.pending[requestId] = { kind, context };
-    for (const old of Object.keys(data.pending).slice(0, -128)) delete data.pending[old];
     this.save(id);
   }
   record(id, item, clientId) {

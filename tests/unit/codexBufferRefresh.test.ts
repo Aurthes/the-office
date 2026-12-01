@@ -12,7 +12,6 @@ const { CodexBufferRefresh } = require("../../server/codex-buffer-refresh");
 const { CodexSessionControls } = require("../../server/codex-session-controls");
 const { OfficeDelivery } = require("../../server/office-delivery");
 const { OfficeReplyContext } = require("../../server/office-reply-context");
-const { createTaskHandoffRefresh } = require("../../server/codex-task-handoff-refresh");
 const roots: string[] = [], journals: Array<{ close(): void }> = [];
 beforeEach(() => {
   const write = fs.writeFileSync;
@@ -45,7 +44,7 @@ function fixture() {
     context: { packet: () => ({ items: [] }), taskIds: () => [], taskRelated: () => false },
     committed: (_id: string, epoch: string) => Object.assign(state, { activeTurnId: null, lastTurnId: null, turnStatus: null, historyEpoch: epoch, turnVersion: state.turnVersion + 1 }),
   });
-  const delivery = { pending: vi.fn((): object[] => []), inflight: new Map(), urgentInflight: new Map(), notify: vi.fn() };
+  const delivery = { pending: vi.fn((): object[] => []), hasNativeInput: () => false, inflight: new Map(), notify: vi.fn() };
   // These mechanics fixtures use a definite single-origin input and a positive
   // handoff receipt. They do not choose the production mixed/settlement policy.
   const settle = vi.fn(async () => {}), validate = vi.fn(() => {});
@@ -227,7 +226,7 @@ function nativeHarness(f: ReturnType<typeof fixture>, firstACK = Promise.resolve
   f.buffer.delivery = delivery;
   delivery.onPending = (id: string) => f.buffer.captureInbox(id);
   delivery.continuationSource = (id: string) => f.buffer.active.get(id)?.deliveryUID;
-  delivery.dispatchAllowed = (id: string, uid?: string) => !f.buffer.held(id) || Boolean(f.buffer.active.get(id)?.deliveryUID && (!uid || uid === f.buffer.active.get(id).deliveryUID));
+  delivery.dispatchAllowed = (id: string, uid?: string) => !real.state(id).recovery.stopped && (!f.buffer.held(id) || Boolean(f.buffer.active.get(id)?.deliveryUID && (!uid || uid === f.buffer.active.get(id).deliveryUID)));
   delivery.claimRefreshTrigger = (id: string, uid: string, batch: string) => f.refresh.claimTrigger(id, uid, batch);
   delivery.settleRefreshTrigger = (id: string, batch: string) => f.refresh.settleTrigger(id, batch);
   const mail = (id: string) => delivery.enqueue({ requestId: id, recipient: f.row.id, sender: { source: "agent", id: "sender" }, message: "Agent fragment" });
@@ -328,19 +327,6 @@ it.each([false, true])("rechecks Stop at the real Store native boundary after co
   expect(f.journal.recent(f.row.id).map((input: { uid: string }) => input.uid)).toContain("original");
   if (heldHuman) expect(f.journal.get(f.row.id, "held-before-stop")).toMatchObject({ state: "saved", queuePaused: true, payload: { message: "held body" } });
   h.delivery.close(); h.real.close();
-});
-it("formal real-task routing uses the same buffer entry, skips semantics, and bypasses no pending distinct task", async () => {
-  const f = fixture(), entry = { id: "handoff", state: "working", workerId: f.row.id, managerId: "head", phaseId: "phase", delivery: { state: "pending" } };
-  const task = { id: "task", executionMode: "phases", phases: [{ id: "phase" }], delegations: [entry] };
-  const second = { id: "other-task", delegations: [{ state: "working", workerId: f.row.id, delivery: { state: "pending" } }] };
-  const shared = { active: new Map(), request: vi.fn<(input: object, admission: object) => Promise<{ status: string }>>(async () => ({ status: "waiting" })) };
-  const hook = createTaskHandoffRefresh({ store: f.store, todos: { raw: () => task, rows: new Map([[task.id, task], [second.id, second]]) }, refresh: f.refresh, buffer: shared });
-  const source = { id: "assignment-uid", taskId: task.id, phaseId: "phase", hash: "source-hash", state: "pending", context: { role: "worker" } };
-  expect(await hook.delivery(f.row.id, source, "formal assignment", () => source)).toBe(false);
-  expect(shared.request).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ threadId: f.row.id, startUID: "assignment-uid" }), expect.objectContaining({ taskId: "task", handoffId: "handoff" }));
-  expect(shared.request.mock.calls[0][0]).not.toHaveProperty("decision");
-  expect(await hook.delivery(f.row.id, { id: "plain", context: {} }, "Mention task", () => null)).toBe(true);
-  expect(shared.request).toHaveBeenCalledOnce();
 });
 
 it("dispatches both existing queue identities when inbox and human original UIDs are equal", async () => {

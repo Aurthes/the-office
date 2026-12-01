@@ -44,8 +44,8 @@ function backendBlockers({native,store,controls,voice,workspace,delivery,delegat
   if (stopping) busy.push("Office is stopping");
   if (!native.ready) busy.push("Native backend not ready");
   if (native.pending.size) busy.push("Native operations in flight");
-  if (delivery?.inflight.size || delivery?.urgentInflight.size || delegation?.inflight.size) busy.push("Agent delivery in flight");
-  if (delivery && Object.values(delivery.data.batches).some(batch=>["sending","uncertain"].includes(batch.state))) busy.push("Agent delivery outcome unconfirmed");
+  if (delivery?.inflight.size || delegation?.inflight.size) busy.push("Agent delivery in flight");
+  if (delivery && Object.values(delivery.data.batches).some(batch=>["queued","sending","uncertain"].includes(batch.state))) busy.push("Agent delivery outcome unconfirmed");
   if (store.starting.size || store.inflight.size) busy.push("Session dispatch in flight");
   const active = store.list().filter(row => ["running", "unknown"].includes(row.status));
   if (active.length) busy.push(`Active or unconfirmed sessions: ${active.slice(0,5).map(row=>row.name).join(", ").slice(0,600)}${active.length>5?" …":""}`);

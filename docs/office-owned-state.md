@@ -558,3 +558,19 @@ Purpose ordering supports uncached input, output, cached input, total and API
 reference cost. Cost ranges, unpriced rows and missing quantities remain explicit;
 these are not subscription charges or counterfactual savings. Task/Agent are
 filters, while trigger source remains secondary context.
+
+## Agent message routing
+
+Office-owned conversations use Codex 0.166's experimental `thread/queue/add`
+for Agent messages, both idle and busy. Native Codex owns automatic queue drain;
+a voice connection alone does not delay admission. Human input keeps the existing
+start/steer path. Task assignment keeps the current conversation; refresh is explicit.
+
+Office retains original UID/hash, sender, task/Q/source and receipt metadata.
+A native queue ID confirms queue acceptance, not a started turn. An exact native
+user item/client ID confirms turn acceptance. Unknown responses never cause an
+automatic re-add: native client IDs are not idempotency keys. Explicit Stop holds
+definitely unsent originals until human resume. Manual and batch refresh wait
+while accepted or unconfirmed native input still belongs to the old mapping.
+This experimental interface is validated on disposable conversations and never
+shares the native App's state.

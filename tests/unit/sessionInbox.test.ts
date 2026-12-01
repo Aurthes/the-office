@@ -1,5 +1,5 @@
 import React from 'react';
-import {render, screen, waitFor, cleanup, act} from '@testing-library/react';
+import {render, screen, cleanup, act} from '@testing-library/react';
 import {afterEach, expect, it, vi} from 'vitest';
 import {SessionInbox} from '../../src/features/office/components/SessionInbox';
 afterEach(cleanup);
@@ -14,7 +14,7 @@ it('shows received input while Stop remains untouched; event ACK bridges native 
  const view=render(React.createElement(SessionInbox,{client,threadId:'target',nativeClientIds:[]}));
  await screen.findByText('Important message');expect(screen.getByText('Not yet submitted to the model')).toBeVisible();
  accepted=true;await act(async()=>listener?.({event:'office.delivery',payload:{recipientId:'target'}}));
- await screen.findByText('Native accepted');expect(screen.getByText('Important message')).toBeVisible();
+ await screen.findByText('Native turn accepted');expect(screen.getByText('Important message')).toBeVisible();
  view.rerender(React.createElement(SessionInbox,{client,threadId:'target',nativeClientIds:['batch']}));
  expect(screen.queryByText('Important message')).toBeNull();expect(call.mock.calls.every(([method])=>method==='session.inbox')).toBe(true);
 });
@@ -34,5 +34,11 @@ it('keeps the first page ACK while loading another page',async()=>{
  await screen.findByText('Newest input');
  const {fireEvent}=await import('@testing-library/react');fireEvent.click(screen.getByText('Load earlier received messages'));
  await screen.findByText('Older input');accepted=true;await act(async()=>listener?.({event:'office.delivery',payload:{recipientId:'target'}}));
- await screen.findByText('Native accepted');expect(screen.getByText('Newest input')).toBeVisible();
+ await screen.findByText('Native turn accepted');expect(screen.getByText('Newest input')).toBeVisible();
+});
+
+it('distinguishes native queued from an accepted turn without submitting input',async()=>{
+ const call=vi.fn(async()=>({recipient:'target',messages:[{uid:'queued',message:'Waiting in Codex',state:'queued',result:{queueId:'native-q'}}]}));
+ render(React.createElement(SessionInbox,{client:{call},threadId:'target',nativeClientIds:[]}));
+ await screen.findByText('Queued in Codex · Waiting to start');expect(call).toHaveBeenCalledTimes(1);
 });
