@@ -58,3 +58,14 @@ it("does not fall through to a mix when the saved NetEase audio itself is unavai
  const preference=controller({music:{provider:"netease",lastTrack:{provider:"netease",id:"123"}}});const fetch=vi.fn(async(url:string)=>({ok:true,json:async()=>url.includes("action=track")?{url:"/synthetic-audio",preview:null}:url.includes("action=recommendations")?{songs:[],playlists:[]}:{configured:true,authorized:true}}));vi.stubGlobal("fetch",fetch);
  render(React.createElement(MusicPlayerDialog,{preferences:preference,onOpen:vi.fn(),onClose:vi.fn()}));await waitFor(()=>expect(screen.getByRole("button",{name:"Resume previous track"})).toBeEnabled());fireEvent.click(screen.getByRole("button",{name:"Resume previous track"}));await waitFor(()=>expect(document.querySelector("audio")).toHaveAttribute("src","/synthetic-audio"));const calls=fetch.mock.calls.length;fireEvent.error(document.querySelector("audio")!);await screen.findByText("Your previous track could not be restored. Choose another track.");expect(fetch.mock.calls).toHaveLength(calls);expect(preference.patch).not.toHaveBeenCalled();
 });
+it("saves orbit zero once and restores it on remount with other experience leaves intact",async()=>{
+ vi.useFakeTimers();
+ try {
+  const f=store(mergeStudioSettings(defaultStudioSettings(),{experience:{orbitSpeed:3,music:{volume:.37}}}));
+  const h=renderHook(()=>useExperiencePreferences(f.coordinator,true));await act(async()=>{});
+  act(()=>h.result.current.patch({orbitSpeed:0}));await act(async()=>{await vi.advanceTimersByTimeAsync(350);});
+  expect(f.get().experience).toEqual({orbitSpeed:0,music:{volume:.37}});expect(f.writes).toHaveLength(1);
+  h.unmount();const restored=renderHook(()=>useExperiencePreferences(f.coordinator,true));await act(async()=>{});
+  expect(restored.result.current.value.orbitSpeed).toBe(0);expect(f.writes).toHaveLength(1);
+ } finally {vi.useRealTimers();}
+});

@@ -27,6 +27,7 @@ import { useShipLayout } from "./useShipLayout";
 import { getAgentActivity, workChatter } from "@/features/retro-office/core/agentActivity";
 import { paintCrewNameplate } from "./crewNameplate";
 import { chatCameraPose } from "./chatCamera";
+import { DEFAULT_ORBIT_SPEED } from "@/lib/studio/experience";
 import { shipCameraPose } from "./cameraPose";
 import { buildShell } from "./shell";
 import { createShipShadowSchedule } from "./shipShadows";
@@ -150,7 +151,7 @@ function Lighting({ radius, view, travelling, dimmed = false }: { radius: number
     <directionalLight position={[25, 12, -25]} intensity={0.65 * intensity} color="#a0d7ed" />
   </>;
 }
-export function CameraRig({ layout, focus, controlsRef, lookupRef, chatAgentId, chatExpanded, deck, whole, busy, podFocus, navigationFocus, objectFocus, cloneFocus }: { cloneFocus?: { point: ShipPoint; angle: number; deck: DeckIndex } | null; objectFocus?: ShipObject | null; navigationFocus?: { point: ShipPoint; deck: DeckIndex } | null; podFocus?: { point: ShipPoint; launch: boolean } | null; deck: DeckIndex; whole: boolean; busy: boolean; layout: ShipLayout; focus: { id: string; request: number }; controlsRef: RefObject<Controls | null>; lookupRef: RefObject<Map<string, RenderAgent>>; chatAgentId?: string | null; chatExpanded?: boolean }) {
+export function CameraRig({ layout, focus, controlsRef, lookupRef, chatAgentId, chatExpanded, deck, whole, busy, podFocus, navigationFocus, objectFocus, cloneFocus, orbitSpeed = 0 }: { orbitSpeed?: number; cloneFocus?: { point: ShipPoint; angle: number; deck: DeckIndex } | null; objectFocus?: ShipObject | null; navigationFocus?: { point: ShipPoint; deck: DeckIndex } | null; podFocus?: { point: ShipPoint; launch: boolean } | null; deck: DeckIndex; whole: boolean; busy: boolean; layout: ShipLayout; focus: { id: string; request: number }; controlsRef: RefObject<Controls | null>; lookupRef: RefObject<Map<string, RenderAgent>>; chatAgentId?: string | null; chatExpanded?: boolean }) {
   const { size, camera, gl } = useThree();
   const previousView = useRef<{ target: THREE.Vector3; position: THREE.Vector3; zoom: number } | null>(null);
   const previousNavigationView = useRef<{ target: THREE.Vector3; position: THREE.Vector3; zoom: number } | null>(null);
@@ -160,6 +161,7 @@ export function CameraRig({ layout, focus, controlsRef, lookupRef, chatAgentId, 
   const viewIntent = useRef<unknown[] | null>(null), manualView = useRef(false);
   const npcCenter = useRef<THREE.Vector3 | null>(null);
   const npcDelta = useRef(new THREE.Vector3());
+  const interacting = useRef(false);
   useEffect(() => {
     const intent = [focus.id, focus.request, size.width, size.height, chatAgentId, chatExpanded, deck, whole, busy, podFocus, navigationFocus, objectFocus, cloneFocus];
     const initial = viewIntent.current === null;
@@ -217,10 +219,24 @@ export function CameraRig({ layout, focus, controlsRef, lookupRef, chatAgentId, 
   }, [layout, focus, size.width, size.height, camera, gl, controlsRef, lookupRef, chatAgentId, chatExpanded, deck, whole, busy, podFocus, navigationFocus, objectFocus, cloneFocus]);
   useEffect(() => {
     const controls = controlsRef.current;
-    const stop = () => { manualView.current = true; move.current = null; followSpace.current = false; if (!chatAgentId) followed.current = null; };
+    const stop = () => { interacting.current = true; manualView.current = true; move.current = null; followSpace.current = false; if (!chatAgentId) followed.current = null; };
+    const end = () => { interacting.current = false; };
     controls?.addEventListener("start", stop);
-    return () => controls?.removeEventListener("start", stop);
+    controls?.addEventListener("end", end);
+    return () => { controls?.removeEventListener("start", stop); controls?.removeEventListener("end", end); };
   }, [controlsRef, chatAgentId]);
+  // Drei updates OrbitControls at -1. Decide camera ownership before that update.
+  useFrame((_, delta) => {
+    const controls = controlsRef.current;
+    if (!controls) return;
+    controls.autoRotate = orbitSpeed > 0 && controls.enabled && !busy && !cloneFocus && !interacting.current
+      && !move.current && !followSpace.current && !npcCenter.current && !followed.current;
+    // three-stdlib measures speed per 60 Hz update (1 = 6 degrees/second).
+    controls.autoRotateSpeed = orbitSpeed * delta * 10;
+    // Auto motion has no damping tail: zero and camera handoffs stop it immediately.
+    // Manual orbit retains the existing damping.
+    controls.enableDamping = !busy && !controls.autoRotate;
+  }, -2);
   useFrame((state, delta) => {
     if (busy) return;
     const camera = state.camera, controls = controlsRef.current;
@@ -244,6 +260,7 @@ export function CameraRig({ layout, focus, controlsRef, lookupRef, chatAgentId, 
     }
     const next = move.current;
     if (!next || !controls) return;
+    controls.autoRotate = false;
     if(next.instant){camera.position.copy(next.position);controls.target.copy(next.target);camera.zoom=next.zoom;camera.updateProjectionMatrix();controls.update();move.current=null;return;}
     const rate = 1 - Math.exp(-delta * 7);
     camera.position.lerp(next.position, rate); controls.target.lerp(next.target, rate);
@@ -635,7 +652,7 @@ export function RingShipOffice(props: Props) {
         <ReturnPodJourney key={returnFlight.requestId} flight={returnFlight} resultRef={archiveResultRef} transferRef={returnTransferRef} displayDeck={visibleDeck} onStage={returnPhaseChanged} onComplete={returnComplete}/>
       </group>:null}
       <OrbitControls ref={controlsRef} makeDefault enabled={!busy && !cloneFlight && !(navigationPreview && (navigation.phase === "confirm" || navigation.phase === "warp"))} enableDamping={!busy} dampingFactor={0.15} minZoom={0.15} maxZoom={110} minPolarAngle={0.12} maxPolarAngle={Math.PI * 0.72} />
-      <CameraRig layout={layout} focus={cameraFocus} controlsRef={controlsRef} lookupRef={crewLookupRef} chatAgentId={props.activeChatAgentId} chatExpanded={props.chatExpanded} deck={visibleDeck} whole={shipView} busy={busy}
+      <CameraRig orbitSpeed={props.experience?.ready === false ? 0 : props.experience?.value.orbitSpeed ?? DEFAULT_ORBIT_SPEED} layout={layout} focus={cameraFocus} controlsRef={controlsRef} lookupRef={crewLookupRef} chatAgentId={props.activeChatAgentId} chatExpanded={props.chatExpanded} deck={visibleDeck} whole={shipView} busy={busy}
         podFocus={returnCamera} navigationFocus={navigationFocus} objectFocus={objectFocus} cloneFocus={cloneFocus}/>
       <LiftEntry deck={visibleDeck} whole={shipView} open={liftOpen} disabled={busy || !!props.activeChatAgentId || navigationOpen} counts={counts} onOpen={() => { closeObject(); setLiftOpen(true); }} onClose={() => setLiftOpen(false)} onTravel={travel} />
       <LiftJourney trip={trip} layout={layout} controlsRef={controlsRef} overlayRef={overlayRef} onArrive={arrive} onComplete={complete} />

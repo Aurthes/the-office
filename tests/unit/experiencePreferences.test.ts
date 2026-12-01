@@ -17,3 +17,9 @@ describe("single-owner four-leaf experience",()=>{
   expect(mergeStudioSettings(value,{office:{}}).experience).toEqual(value.experience);
  });
 });
+it("roundtrips orbit zero through public settings and merges it without losing existing experience",()=>{
+ const initial=mergeStudioSettings(defaultStudioSettings(),{experience:{galaxy:"black-hole",music:{volume:.64},orbitSpeed:3}});
+ const saved=mergeStudioSettings(initial,{experience:{orbitSpeed:0}});
+ expect(normalizeStudioSettings(sanitizeStudioSettings(saved)).experience).toEqual({galaxy:"black-hole",music:{volume:.64},orbitSpeed:0});
+ expect(normalizeExperience({orbitSpeed:-1})).toEqual({});expect(normalizeExperience({orbitSpeed:Infinity})).toEqual({});expect(normalizeExperience({orbitSpeed:7})).toEqual({});
+});

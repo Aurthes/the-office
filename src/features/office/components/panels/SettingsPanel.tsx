@@ -7,7 +7,11 @@ import { useUiLanguage } from "@/lib/i18n/ui-language";
 import { useUiText } from "@/lib/i18n/ui-language";
 import { setDictationShortcut, useDictationShortcutSetting, type DictationShortcut } from "../dictationShortcutSettings";
 
+import { DEFAULT_ORBIT_SPEED, MAX_ORBIT_SPEED } from "@/lib/studio/experience";
+import type { ExperienceController } from "@/features/ring-ship/useExperiencePreferences";
+
 type SettingsPanelProps = {
+  experience?: ExperienceController;
   gatewayStatus?: string;
   gatewayUrl?: string;
   gatewayToken?: string;
@@ -28,6 +32,7 @@ type SettingsPanelProps = {
 };
 
 export function SettingsPanel({
+  experience,
   gatewayStatus,
   gatewayUrl,
   gatewayToken,
@@ -84,6 +89,18 @@ export function SettingsPanel({
           <option value="zh-CN" lang="zh-CN">简体中文</option>
         </select>
       </div>
+      {experience ? <section className="mb-3 rounded-lg border border-cyan-500/10 bg-black/20 px-4 py-3">
+        <label htmlFor={`${tabId}-orbit-speed`} className="text-[11px] font-medium text-white">{t("Office rotation speed")}</label>
+        <p className="mt-1 text-[10px] text-white/75">{t("Slowly orbit the view. Set to 0 to stop.")}</p>
+        <input id={`${tabId}-orbit-speed`} type="range" min={0} max={MAX_ORBIT_SPEED} step={0.25}
+          value={experience.value.orbitSpeed ?? DEFAULT_ORBIT_SPEED} disabled={!experience.ready}
+          onChange={event => experience.patch({ orbitSpeed: Number(event.target.value) })}
+          className="mt-3 w-full accent-cyan-300" />
+        <output htmlFor={`${tabId}-orbit-speed`} className="text-[11px] text-cyan-100">
+          {(experience.value.orbitSpeed ?? DEFAULT_ORBIT_SPEED) === 0 ? t("Stopped") : t("{speed}°/s · {seconds}s per revolution", { speed: String(experience.value.orbitSpeed ?? DEFAULT_ORBIT_SPEED), seconds: String(Math.round(360 / (experience.value.orbitSpeed ?? DEFAULT_ORBIT_SPEED))) })}
+        </output>
+        {experience.error ? <p role="alert" className="mt-2 text-[10px] text-amber-100">{t(experience.error)} <button type="button" className="underline" onClick={experience.retry}>{t("Retry")}</button></p> : null}
+      </section> : null}
       <section aria-label={t("Keyboard shortcuts")} className="mb-3 rounded-lg border border-cyan-500/10 bg-black/20 px-4 py-3">
         <h3 className="text-[11px] font-medium text-white">{t("Keyboard shortcuts")}</h3>
         <p className="mt-1 text-[10px] text-white/75">{t("Saved in this browser. Active only while an Office chat is visible in the foreground.")}</p>

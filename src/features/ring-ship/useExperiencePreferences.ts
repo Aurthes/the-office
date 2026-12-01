@@ -25,6 +25,7 @@ export function useExperiencePreferences(coordinator: StudioSettingsCoordinator,
         await coordinator.applyPatchNow({ experience: sent });
         const remaining = { ...pending.current, ...(pending.current.music ? { music: { ...pending.current.music } } : {}) };
         if (sent.galaxy !== undefined && remaining.galaxy === sent.galaxy) delete remaining.galaxy;
+        if (sent.orbitSpeed !== undefined && remaining.orbitSpeed === sent.orbitSpeed) delete remaining.orbitSpeed;
         for (const key of ["provider", "volume", "lastTrack"] as const) if (sent.music?.[key] !== undefined && JSON.stringify(remaining.music?.[key]) === JSON.stringify(sent.music[key])) delete remaining.music?.[key];
         if (remaining.music && !Object.keys(remaining.music).length) delete remaining.music;
         pending.current = remaining;

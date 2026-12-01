@@ -1,5 +1,8 @@
 // App-owned interface text only. Never pass names, messages, or question content here.
 export const ZH_CN: Record<string, string> = {
+  "Office rotation speed": "Office 旋转速度",
+  "Slowly orbit the view. Set to 0 to stop.": "让视角缓慢环绕，设为 0 即可停止。",
+  "{speed}°/s · {seconds}s per revolution": "{speed}°/秒 · 每圈 {seconds} 秒",
   "Saved task continuation": "已保存的任务接续信息",
   "Saved task facts and source links accompany your notes. No business conclusions are generated.": "任务记录和原件链接会随笔记一起带入，不自动编写业务结论。",
   "Await worker report": "等待员工报告",
