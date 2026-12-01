@@ -1,5 +1,15 @@
 // App-owned interface text only. Never pass names, messages, or question content here.
 export const ZH_CN: Record<string, string> = {
+  "Received messages": "收到的消息",
+  "Received in this conversation": "此会话已收到",
+  "Not yet submitted to the model": "尚未提交给模型",
+  "Model receipt not confirmed · Do not resend": "模型回执未确认 · 请勿重发",
+  "Waiting reason": "等待原因",
+  "Load earlier received messages": "加载更早收到的消息",
+  "Could not load received messages": "无法加载收到的消息",
+  "Native accepted": "模型已确认接入",
+  "Colleague": "同事",
+
   "Office rotation speed": "Office 旋转速度",
   "Slowly orbit the view. Set to 0 to stop.": "让视角缓慢环绕，设为 0 即可停止。",
   "{speed}°/s · {seconds}s per revolution": "{speed}°/秒 · 每圈 {seconds} 秒",

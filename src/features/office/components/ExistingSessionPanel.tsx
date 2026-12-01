@@ -20,6 +20,7 @@ import { SessionListDivider } from "./SessionListDivider";
 import type { SessionAsset } from "./SessionControls";
 import { SessionVoiceHistory } from "./SessionVoice";
 import { SessionSubagents, SubagentMenu } from "./SessionSubagents";
+import { SessionInbox } from "./SessionInbox";
 import { SessionTranscript } from "./SessionTranscript";
 import { useUiText } from "@/lib/i18n/ui-language";
 import { OfficeCodexAccount } from "./OfficeCodexAccount";
@@ -149,6 +150,7 @@ export function ExistingSessionPanel({ client, threadId, active = true, onReturn
     setWorkspaceOpen(true); onOpenWorkspace?.();
   }, [active, connected, shownMessageTarget, data, threadId, t, onOpenWorkspace]);
   const scroll = useRef<HTMLDivElement>(null);
+  const transcriptContent = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
   const lastTop = useRef(0);
   const sourceScroll = useRef<{ ownerId: string; top: number; following: boolean } | null>(null);
@@ -219,6 +221,7 @@ export function ExistingSessionPanel({ client, threadId, active = true, onReturn
       lastTop.current = node.scrollTop;
     });
     observer.observe(node);
+    if (transcriptContent.current) observer.observe(transcriptContent.current);
     return () => observer.disconnect();
   }, []);
 
@@ -452,7 +455,7 @@ export function ExistingSessionPanel({ client, threadId, active = true, onReturn
       const y = event.touches[0]?.clientY ?? touchY.current;
       if (y > touchY.current + 20 && event.currentTarget.scrollTop < 80) { touchY.current = y; void load.current?.("older"); }
     }} className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-3 py-3 [overflow-anchor:none] md:px-4">
-      <div className="mx-auto w-full max-w-3xl space-y-3">
+      <div ref={transcriptContent} className="mx-auto w-full max-w-3xl space-y-3">
       <div className="flex min-h-8 items-center justify-center text-[10px] text-white/50">
         {loading ? <span role="status">{t("Loading messages…")}</span> : olderCursor ? <button onClick={() => void load.current?.("older")} className="px-3 py-1 text-cyan-200">{t("↑ Load older messages")}</button> : loaded ? t(historyEnd === "unavailable" ? "Earlier history is unavailable. It may have expired or been removed." : "Start of retained history") : null}
       </div>
@@ -466,6 +469,7 @@ export function ExistingSessionPanel({ client, threadId, active = true, onReturn
       </div>)}
       <SessionVoiceHistory messages={messages} currentBoundaryId={voice?.threadId === threadId && voice.visible ? voice.boundaryId : null} currentCallId={voice?.threadId === threadId && voice.visible ? voice.nativeCallId : null} />
       <SessionTranscript onRunShell={active && connected && data?.id === threadId && data.controlsAvailable && data.terminalAvailable ? runShell : undefined} messages={messages} activeTurnId={activeTurnId} recoveryStatus={recoveryStatus} workActivity={workActivity} onForkFrom={onFork ? lastTurnId => onFork(undefined, lastTurnId) : undefined} forkDisabled={forkDisabled || !data?.controlsAvailable} onOpenQuestion={openQuestion} />
+      <SessionInbox key={threadId} client={client} threadId={threadId} nativeClientIds={messages.filter(message => !message.delivery && message.clientId).map(message => message.clientId!)} />
       </div>
     </div>
     {showLatest ? <button aria-label={t("Go to latest message")} onClick={() => {

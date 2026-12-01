@@ -3,6 +3,10 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ExistingSessionPanel } from "../../src/features/office/components/ExistingSessionPanel";
 
+// Transcript/history fixtures isolate the inbox subscription, whose contract is
+// covered by sessionInbox.test.ts. Their generic RPC fallbacks are page queues.
+vi.mock("../../src/features/office/components/SessionInbox", () => ({ SessionInbox: () => null }));
+
 const deferred = () => { let resolve!: (value: unknown) => void; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
 const metadata = (id = "original") => ({ id, name: `Name ${id}`, workspace: "/repo", project: "Project", status: "idle" });
 const page = (text: string, nextCursor: string | null, threadId = "original") => ({ threadId, nextCursor, messages: [{ id: text, content: text, role: "assistant" }] });

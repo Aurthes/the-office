@@ -53,3 +53,23 @@ test('admission exception retains pending source and exposes exact bounded failu
  d.beforeRefreshDispatch=async()=>{throw Error('Original input expired');};
  try{await assert.rejects(d.drain('target'),/Original input expired/);assert.equal(source.state,'pending');assert.deepEqual(d.summary('target').waits[0].reasons,['Original input expired']);assert.equal(d.summary('target').waits[0].sourceUID,'task-original');}finally{d.close();fs.rmSync(dir,{recursive:true,force:true});}
 });
+test('durable incoming view is readable under every gate and never dispatches or rewrites source identity',async()=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'message-incoming-'));let sends=0;
+ const context={questions:[{id:'Q',sources:[{itemId:'source'}]}],handoffId:'handoff'};
+ const d=new OfficeDelivery({directory:dir,sources:()=>[],update:()=>{},canSend:async()=>false,waitReasons:()=>['stopped'],send:async()=>sends++});
+ try{d.enqueue({requestId:'original',recipient:'target',sender:{id:'sender',name:'Colleague'},message:'Visible immediately',context});
+ assert.equal(d.incoming('target').messages[0].message,'Visible immediately');assert.equal(d.incoming('other').messages.length,0);await d.flush();assert.equal(sends,0);assert.deepEqual(d.data.messages.original.context,context);
+ const again=new OfficeDelivery({directory:dir,sources:()=>[],update:()=>{}});assert.equal(again.incoming('target').messages[0].uid,'original');again.close();
+ }finally{d.close();fs.rmSync(dir,{recursive:true,force:true});}
+});
+test('known positive receipts bridge native history lag without exposing another recipient or replay',async()=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'message-accepted-'));
+ const d=new OfficeDelivery({directory:dir,sources:()=>[],update:()=>{},canSend:async()=>true,send:async()=>({turnId:'accepted'})});
+ try{d.enqueue({requestId:'original',recipient:'target',sender:{id:'sender'},message:'hello'});await d.flush();const page=d.incoming('target',null,['original']);assert.equal(page.messages.length,0);assert.equal(page.settled[0].state,'sent');assert.equal(page.settled[0].result.turnId,'accepted');assert.deepEqual(d.incoming('other',null,['original']).settled,[]);}finally{d.close();fs.rmSync(dir,{recursive:true,force:true});}
+});
+test('formal handoff ACK resolves its exact receipt without changing source/Q identity',async()=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'task-incoming-'));
+ const source={id:'handoff-original',recipient:'target',sender:{id:'manager'},taskId:'task',phaseId:'phase',handoffId:'handoff',hash:'hash',state:'pending',createdAt:1,context:{role:'worker',questions:[{id:'Q'}]},message:'Task message'};
+ const before=JSON.stringify(source.context);const d=new OfficeDelivery({directory:dir,sources:()=>[source],update:(row,state)=>source.state=state,canSend:async()=>true,send:async()=>({turnId:'accepted'})});
+ try{assert.equal(d.incoming('target').messages[0].handoffId,'handoff');await d.flush();const receipt=d.incoming('target',null,['handoff-original']).settled[0];assert.equal(receipt.state,'sent');assert.ok(receipt.batchId);assert.equal(receipt.result.turnId,'accepted');assert.equal(JSON.stringify(source.context),before);}finally{d.close();fs.rmSync(dir,{recursive:true,force:true});}
+});

@@ -38,7 +38,7 @@ class OfficeDelivery {
     const settled = Object.values(this.data.batches).filter(batch => batch.state === "sent" && batch.appliedState === "sent" && batch.result?.turnId);
     const messages = settled.flatMap(batch => batch.members.filter(member => !member.taskId)
       .map(member => this.data.messages[member.id]).filter(row => row?.state === "sent"));
-    this.archive.put([...messages.map(row => ["message", compactReceipt(row)]), ...settled.map(row => ["batch", compactReceipt(row)])]);
+    this.archive.put([...messages.map(row => ["message", compactReceipt(row)]), ...settled.map(row => ["batch", compactReceipt(row)]), ...settled.flatMap(batch => batch.members.filter(member => member.taskId).map(member => ["source", { id: member.id, recipient: batch.recipient, state: "sent", batchId: batch.id, result: batch.result }]))]);
     for (const row of messages) delete this.data.messages[row.id];
     for (const row of settled) delete this.data.batches[row.id];
     if (Buffer.byteLength(JSON.stringify(this.data)) > 8 * 1024 * 1024) throw new Error("Office delivery storage is full; message was not accepted");
@@ -72,6 +72,24 @@ class OfficeDelivery {
     const batch = this.data.batches[batchId] || this.archive.get("batch", batchId);
     return batch?.recipient === recipient && batch.state === "sent" && batch.members.some(member => member.id === uid && member.hash === sourceHash)
       && batch.result?.turnId ? { ...batch.result, dispatchRequestId: batchId, originalUID: uid } : null;
+  }
+  incoming(recipient, before, known = []) {
+    const rows = [...Object.values(this.data.messages), ...this.sources()]
+      .filter(row => row.recipient === recipient && row.state !== "sent")
+      .sort((a, b) => b.createdAt - a.createdAt || b.id.localeCompare(a.id));
+    // Resolve only the caller's already-visible originals, using exact receipt
+    // keys rather than scanning historical archives or retaining payload copies.
+    const settled = known.slice(0, 40).flatMap(uid => {
+      const row = this.data.messages[uid] || this.archive.get("message", uid) || this.archive.get("source", uid);
+      return row?.recipient === recipient && row.state === "sent" ? [{ uid, state: "sent", batchId: row.batchId, result: row.result }] : [];
+    });
+    const start = before ? rows.findIndex(row => row.id === before) + 1 : 0;
+    const page = rows.slice(start, start + 40);
+    return { recipient, settled, messages: page.map(row => ({ uid: row.id, message: row.message,
+      sender: row.sender, state: row.state, timestamp: row.createdAt,
+      taskId: row.taskId, phaseId: row.phaseId, handoffId: row.handoffId,
+      batchId: row.batchId, lastWait: this.waitFor(recipient, row.id), error: row.error })),
+      nextCursor: start + page.length < rows.length ? page.at(-1)?.id : null };
   }
   summary(recipient) {
     const rows = [...Object.values(this.data.messages), ...this.sources()].filter(row => row.recipient === recipient);
@@ -135,6 +153,7 @@ class OfficeDelivery {
     if (changed) this.changed(batch.recipient);
   }
   notify(recipient) {
+    this.changed(recipient);
     this.onPending?.(recipient);
     if (this.closed || this.stopping()) return;
     this.wake.add(recipient);
