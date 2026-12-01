@@ -19,7 +19,7 @@ function alreadyHandled(task, id, currentHandoff) {
   }) || (!isPhaseTask(task) && !task.activity && task.assigneeId === id && Boolean(task.lastStartedAt || task.elapsedMs));
 }
 
-function createTaskHandoffRefresh({ store, todos, refresh, buffer }) {
+function createTaskHandoffRefresh({ store, todos, refresh, buffer, waiting = () => {} }) {
   const prepare = async (id, admission, message) => {
     const task = todos.raw(admission.taskId), row = store.get(id);
     if (row.lastTaskAdmission?.taskId === task.id) return { status: "skipped", reason: "This task already has an admission boundary" };
@@ -64,7 +64,9 @@ function createTaskHandoffRefresh({ store, todos, refresh, buffer }) {
       if (!entry || entry.state !== "working" || entry.workerId !== id) return true;
       const admission = { taskId: task.id, phaseId: source.phaseId, handoffId: entry.id, requestId: source.id, sourceHash: source.hash, direct: false,
         valid: () => { const latest = current(); return latest?.hash === source.hash && latest.state === "pending" && activeDelegation(todos.raw(task.id), source.phaseId)?.id === entry.id; } };
-      return ready(await prepare(id, admission, message));
+      const result = await prepare(id, admission, message);
+      if (!["skipped", "completed"].includes(result.status)) waiting(id, source, result);
+      return ready(result);
     },
     async run({ recipient, taskId, phaseId, requestId, message, valid, ownedDelegation = false }) {
       const task = todos.raw(taskId), entry = activeDelegation(task, phaseId);

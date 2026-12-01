@@ -14,8 +14,8 @@ function urgency(input) {
 }
 
 class OfficeDelivery {
-  constructor({ directory, sources, update, canSend, send, receipt, stopping = () => false, changed = () => {} }) {
-    Object.assign(this, { sources, update, canSend, send, receipt, stopping, changed });
+  constructor({ directory, sources, update, canSend, send, receipt, stopping = () => false, changed = () => {}, waitReasons = () => [] }) {
+    Object.assign(this, { sources, update, canSend, send, receipt, stopping, changed, waitReasons });
     this.file = path.join(directory, "delivery-inbox.json");
     this.archive = new DeliveryReceipts(directory);
     this.data = fs.existsSync(this.file) ? JSON.parse(fs.readFileSync(this.file, "utf8")) : { version: 1, messages: {}, batches: {} };
@@ -47,6 +47,21 @@ class OfficeDelivery {
     fs.writeFileSync(temp, JSON.stringify(this.data), { mode: 0o600, flush: true });
     fs.renameSync(temp, this.file);
   }
+  recordWait(recipient, sources, gate, reasons) {
+    const waits = this.data.waits ||= [];
+    let changed = false;
+    for (const source of sources) {
+      const previous = waits.find(row => row.recipient === recipient && row.sourceUID === source.id);
+      if (previous?.gate === gate && JSON.stringify(previous.reasons) === JSON.stringify(reasons)) continue;
+      if (previous) waits.splice(waits.indexOf(previous), 1);
+      waits.push({ recipient, sourceUID: source.id, gate, reasons, time: Date.now() });
+      changed = true;
+    }
+    if (changed) { this.data.waits = waits.slice(-100); this.save(); this.changed(recipient); }
+  }
+  waitFor(recipient, sourceUID) {
+    return this.data.waits?.find(row => row.recipient === recipient && row.sourceUID === sourceUID);
+  }
   receipts(actorId) {
     return this.records("batch", this.data.batches).filter(batch => batch.recipient === actorId ||
       batch.members.some(member => member.sender?.id === actorId)).slice(-100)
@@ -62,11 +77,11 @@ class OfficeDelivery {
     const rows = [...Object.values(this.data.messages), ...this.sources()].filter(row => row.recipient === recipient);
     return { pending: rows.filter(row => row.state === "pending").length,
       uncertain: rows.filter(row => ["sending", "uncertain"].includes(row.state)).length,
-      statusTool: "office_tasks.delivery_status", ...(this.lastError ? { error: this.lastError } : {}) };
+      statusTool: "office_tasks.delivery_status", waits: (this.data.waits || []).filter(row => row.recipient === recipient), ...(this.lastError ? { error: this.lastError } : {}) };
   }
   status(actorId, recipient) {
     const direct = this.records("message", this.data.messages).filter(row => row.sender.id === actorId && (!recipient || row.recipient === recipient));
-    return direct.slice(-100).map(({ id, recipient, state, batchId, result, error }) => ({ deliveryId: id, recipient, status: state, batchId, result, error }));
+    return direct.slice(-100).map(({ id, recipient, state, batchId, result, error }) => ({ deliveryId: id, recipient, status: state, batchId, result, error, ...(this.waitFor(recipient, id) ? { lastWait: this.waitFor(recipient, id) } : {}) }));
   }
   records(kind, live) {
     // A crash between archive and inbox commit can leave both copies. Prefer
@@ -151,19 +166,24 @@ class OfficeDelivery {
       }
       this.apply(batch);
     }
-    if (this.dispatchAllowed && !this.dispatchAllowed(recipient)) return;
+    if (this.dispatchAllowed && !this.dispatchAllowed(recipient)) { this.recordWait(recipient, this.pending(recipient), "dispatch-fence", ["refresh-fence"]); return; }
     const selected = this.continuationSource?.(recipient);
     const pending = this.pending(recipient).filter(row => !selected || row.id === selected);
+    if (selected) this.recordWait(recipient, this.pending(recipient).filter(row => row.id !== selected), "source-selection", ["continuation-source"]);
     if (!pending.length || this.closed || this.stopping()) return;
     const urgent = pending.find(row => row.urgency === "urgent");
     if (urgentOnly && !urgent) return;
-    if (!urgent && !await this.canSend(recipient)) return;
+    if (!urgent && !await this.canSend(recipient)) {
+      const reasons = this.waitReasons(recipient);
+      this.recordWait(recipient, pending, "readiness", reasons.length ? reasons : ["account-not-ready"]); return;
+    }
     const members = [];
     let bytes = 0;
     // Reconcile ordinary inbox input first. A task must pass its own admission
     // boundary, never ride through a merged message batch.
     const ordinary = pending.filter(row => !(row.taskId && row.context?.role === "worker" && !row.context.returnedForChanges));
     const candidates = urgent ? [urgent] : ordinary.length ? ordinary : [pending[0]];
+    this.recordWait(recipient, pending.filter(row => !candidates.includes(row)), "source-selection", ["ordinary-messages-first"]);
     for (const row of candidates) {
       const length = Buffer.byteLength(JSON.stringify(row));
       if (members.length >= 8 || bytes + length > 128 * 1024) break;
@@ -177,10 +197,12 @@ class OfficeDelivery {
       this.refreshPreparing.set(recipient, members[0].id);
       let allowed;
       try { allowed = await this.beforeRefreshDispatch(recipient, members[0], members[0].message); }
+      catch (error) { this.recordWait(recipient, members, "task-admission", [String(error.code || error.message).slice(0, 500)]); throw error; }
       finally { this.refreshPreparing.delete(recipient); }
-      if (allowed === false || members.some(member => this.current(member)?.hash !== member.hash || this.current(member)?.state !== "pending")) return;
+      if (allowed === false) { if (!members.every(member => this.waitFor(recipient, member.id)?.gate === "task-admission")) this.recordWait(recipient, members, "task-admission", ["admission-deferred"]); return; }
+      if (members.some(member => this.current(member)?.hash !== member.hash || this.current(member)?.state !== "pending")) return;
     }
-    if (this.dispatchAllowed && !this.dispatchAllowed(recipient, members.length === 1 ? members[0].id : null)) return;
+    if (this.dispatchAllowed && !this.dispatchAllowed(recipient, members.length === 1 ? members[0].id : null)) { this.recordWait(recipient, members, "dispatch-fence", ["reserved-source"]); return; }
     if (Object.keys(this.data.batches).length >= 4096) throw new Error("Office delivery receipt capacity reached; pending messages remain queued");
     const id = "delivery-" + crypto.randomUUID();
     this.claimRefreshTrigger?.(recipient, members.length === 1 ? members[0].id : null, id);
@@ -209,6 +231,8 @@ class OfficeDelivery {
       }
     }
     if (result?.status === "busy" || result?.status === "cancelled") {
+      const reasons = this.waitReasons(recipient);
+      this.recordWait(recipient, batch.members, "final-idle", reasons.length ? reasons : ["native-dispatch-" + result.status]);
       this.settleRefreshTrigger?.(recipient, id);
       batch.state = "pending"; this.save(); this.apply(batch);
       delete this.data.batches[id]; this.save();

@@ -47,6 +47,7 @@ const { OfficeReplyContext, taskReplyContext, sourceOf } = require("./office-rep
 const token = process.env.CLAW3D_GATEWAY_TOKEN;
 if (!token) throw new Error("CLAW3D_GATEWAY_TOKEN is required");
 const { OfficeDelivery } = require("./office-delivery");
+const { messageWaitReasons } = require("./office-message-readiness");
 const { OfficeUserSends } = require("./office-user-sends");
 const { resendUserInput } = require("./office-user-send-recovery");
 const directory = officeEnvironment(path.resolve(process.env.CLAW3D_OFFICE_DATA_DIR || path.join(process.env.CLAW3D_DATA_DIR || path.join(os.homedir(), ".local/share/claw3d"), "office-runtime"))).home;
@@ -243,20 +244,22 @@ delegation = new OfficeDelegation({ store, todos, company, stopping: () => stopp
     return !store.isBusy(id) && !store.starting.has(id) && !controls.state(id).retry;
   },
   canSend: async id => {
-    if (refresh?.held(id) || userSends.blocked(id) || reservation.held || stopping || !native.ready || store.isBusy(id) || store.starting.has(id)) return false;
+    if (normalMessageWaitReasons(id).length) return false;
     await controls.attach(id); await controls.refreshTurn(id);
-    return !store.isBusy(id) && !store.starting.has(id) && !controls.state(id).retry && !controls.state(id).recovery.stopped
-      && !store.pendingQuestions(id).length && !controls.approvalCount(id) && !controls.questions(id).some(q => !q.submitted) && (await account()).loggedIn;
+    if (normalMessageWaitReasons(id).length) return false;
+    return (await account()).loggedIn;
   },
   send: (id, message, requestId, context, usage) => controls.send(id, message, requestId, [], { onlyIfIdle: true, replyContext: context, usage,
     originalInputs: [{ uid: requestId, sourceKind: usage?.senderId ? "agent" : "office", ...(usage?.senderId ? { senderId: usage.senderId } : {}), payload: { message, attachments: [], references: [] } }],
   }),
 });
-controls.options.idleDispatchAllowed = id => !userSends.blocked(id) && !reservation.held && !stopping && !store.isBusy(id) && !store.starting.has(id)
-  && voice.active?.threadId !== id && !workspace.snapshot(id)?.running
-  && !store.pendingQuestions(id).length && !controls.approvalCount(id) && !controls.questions(id).some(q => !q.submitted);
+function normalMessageWaitReasons(id) {
+  return messageWaitReasons({ refresh, userSends, reservation, stopping, native, store, controls, voice }, id);
+}
+controls.options.idleDispatchAllowed = id => !normalMessageWaitReasons(id).length;
 delivery = new OfficeDelivery({ directory,
   sources: () => delegation.deliverySources(),
+  waitReasons: normalMessageWaitReasons,
   update: (member, state, error) => todos.delivery(member.taskId, member.id, state, error),
   stopping: () => stopping || reservation.held,
   canSend: id => bufferRefresh?.active.get(id)?.deliveryUID ? true : delegation.canSend(id),
@@ -311,7 +314,9 @@ controls.options.refreshSettled = (id, requestId) => refresh.settleTrigger(id, r
 workspace.options.assertAvailable = id => refresh.assertAvailable(id);
 // Genuine task assignments skip semantics. Ordinary messages use the explicit
 // decision made during their normal turn; both continue through bufferRefresh.
-const taskHandoffRefresh = createTaskHandoffRefresh({ store, todos, refresh, buffer: bufferRefresh });
+const taskHandoffRefresh = createTaskHandoffRefresh({ store, todos, refresh, buffer: bufferRefresh,
+  waiting: (id, source, result) => delivery.recordWait(id, [source], "task-admission", result.reasons?.length ? result.reasons : [result.reason || result.status]),
+});
 delegation.beforeTaskDispatch = taskHandoffRefresh.run;
 delivery.dispatchAllowed = (id, originalId) => (bufferRefresh.active.get(id)?.deliveryUID ? originalId === undefined || originalId === bufferRefresh.active.get(id).deliveryUID : !refresh.held(id)) && (originalId === undefined || !store.get(id).refreshNextRequest || store.get(id).refreshNextRequest.id === originalId && !store.get(id).refreshNextRequest.dispatchRequestId);
 delivery.beforeRefreshDispatch = (id, source, message) => taskHandoffRefresh.delivery(id, source, message, () => delivery.current(source));
