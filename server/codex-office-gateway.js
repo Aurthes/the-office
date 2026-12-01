@@ -13,6 +13,7 @@ const { CodexOfficeAccount } = require("./codex-office-account");
 const { CodexOfficeStore } = require("./codex-office-store");
 const { CodexBufferRefresh } = require("./codex-buffer-refresh");
 const { validateBufferInputs, bufferHistoryItems } = require("./codex-buffer-inputs");
+const { CodexMaintenanceRefresh } = require("./codex-maintenance-refresh");
 const { CodexSessionRefresh } = require("./codex-session-refresh");
 const { createTaskHandoffRefresh } = require("./codex-task-handoff-refresh");
 const { refreshFacts } = require("./codex-session-refresh-facts");
@@ -50,7 +51,7 @@ const { OfficeUserSends } = require("./office-user-sends");
 const { resendUserInput } = require("./office-user-send-recovery");
 const directory = officeEnvironment(path.resolve(process.env.CLAW3D_OFFICE_DATA_DIR || path.join(process.env.CLAW3D_DATA_DIR || path.join(os.homedir(), ".local/share/claw3d"), "office-runtime"))).home;
 const replyContext = new OfficeReplyContext(directory);
-const clients = new Set(); let seq = 0, rosterTimer, stopping = false, controls, stream, store, workspace, voice, login, schedules, composer, todos, dictate, delegation, tokenUsage, delivery, refresh, bufferRefresh;
+const clients = new Set(); let seq = 0, rosterTimer, stopping = false, controls, stream, store, workspace, voice, login, schedules, composer, todos, dictate, delegation, tokenUsage, delivery, refresh, bufferRefresh, maintenanceRefresh;
 let restoredSessionStates = Promise.resolve();
 const userSends = new OfficeUserSends(directory, { generation: () => native.scopeGeneration, changed: id => {
   if (!controls || !id) return;
@@ -286,6 +287,8 @@ refresh = new CodexSessionRefresh({ store, native, controls, states: agentStates
   committed: (id, epoch) => { controls.refreshed(id, epoch); predictions.cache.delete(id); broadcast("session.historyReset", { threadId: id, historyEpoch: epoch }); stream.changed(id); },
   changed: (id, operation) => { broadcast("session.refresh", { threadId: id, operation }); changed(); setImmediate(() => delivery.notify(id)); },
 });
+maintenanceRefresh = new CodexMaintenanceRefresh({ refresh, replyContext, account });
+controls.options.maintenanceHeld = id => maintenanceRefresh.held(id);
 bufferRefresh = new CodexBufferRefresh({ refresh, journal: userSends, delivery, replyContext,
   validate: validateBufferInputs, settle: async () => {},
   historyItems: (id, inputs, context) => bufferHistoryItems(controls, id, inputs, context),
@@ -299,7 +302,7 @@ controls.options.heldInputAllowed = (id, requestId) => {
     && userSends.pending(id).every(input => input.queuedFor === fence.id && !userSends.needsReview(input)));
 };
 store.refreshFence = id => refresh.held(id);
-store.refreshDispatchAllowed = (id, requestId) => bufferRefresh.held(id) && refresh.sendAllowed(id, requestId);
+store.refreshDispatchAllowed = (id, requestId) => (bufferRefresh.held(id) || maintenanceRefresh.held(id)) && refresh.sendAllowed(id, requestId);
 controls.options.refreshBlocked = (id, requestId) => refresh.sendAllowed(id, requestId) ? false : refresh.held(id)
   ? "Session refresh is preparing. Nothing was sent; keep your draft." : "The exact next-topic message is reserved. Check refresh status or use Stop before sending another message.";
 controls.options.assertRefreshAvailable = id => refresh.assertAvailable(id);
@@ -318,6 +321,7 @@ delivery.settleRefreshTrigger = (id, requestId) => refresh.settleTrigger(id, req
 const userSessionSend = createUserSessionSend({ store, controls, refresh, account, automaticRefresh: async () => ({ status: "skipped", reason: "Use the explicit normal-turn refresh-from decision" }), userUsage, buffer: bufferRefresh });
 
 const methods = {
+  "session.refresh.maintenance": p => maintenanceRefresh.request(p),
   "session.refresh.from": p => bufferRefresh.request({ ...p, threadId: p.threadId || p.actorId }),
   "session.refresh.status": p => refresh.status(p.threadId || p.actorId, p.requestId),
   "session.refresh.checkpoint": p => refresh.checkpoint({ ...p, threadId: p.threadId || p.actorId }),

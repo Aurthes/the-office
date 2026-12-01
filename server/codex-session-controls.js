@@ -155,7 +155,7 @@ class CodexSessionControls {
   }
   scheduleRetry(id, turn) {
     const state = this.state(id);
-    if (this.options.userJournal?.blocked(id) || this.closed || !turn?.id || !["failed", "interrupted"].includes(turn.status) || state.recovery.stopped
+    if (this.options.maintenanceHeld?.(id) || this.options.userJournal?.blocked(id) || this.closed || !turn?.id || !["failed", "interrupted"].includes(turn.status) || state.recovery.stopped
       || state.editCommit || state.editUncertain || state.recovery.attempts >= MAX_AUTO_RETRIES || state.retryHandledTurnId === turn.id) return;
     this.cancelRetry(id);
     const retry = { turnId: turn.id, attempt: state.recovery.attempts + 1, at: Date.now() + RETRY_DELAY_MS, dispatching: false };
@@ -538,7 +538,7 @@ class CodexSessionControls {
     const prepared = this.options.composer ? await this.options.composer.prepare(id, text, references) : { text, items: [] };
     return [...await messageInput(prepared.text, attachments, id), ...prepared.items];
   }
-  async sendInput(id, text, requestId, attachments = [], { resumeInterrupted = false, onlyIfIdle = false, automaticRetry = null, references = [], replyContext = null, usage = null, editTransaction = null, userSend = null, journalPayload = null, preparedInput = null, originalInputs = null, continuation = false, dispatchGuard = null, bufferContinuation = false } = {}) {
+  async sendInput(id, text, requestId, attachments = [], { resumeInterrupted = false, onlyIfIdle = false, automaticRetry = null, references = [], replyContext = null, usage = null, editTransaction = null, userSend = null, journalPayload = null, preparedInput = null, originalInputs = null, continuation = false, dispatchGuard = null, bufferContinuation = false, maintenanceContinuation = false } = {}) {
     this.requireReady();
     const assertDispatch = () => {
       try { dispatchGuard?.(); }
@@ -567,7 +567,7 @@ class CodexSessionControls {
     const entry = { id, clientId: requestId, resumeInterrupted, hash: crypto.createHash("sha256").update(JSON.stringify(input)).digest("hex") };
     this.sends.set(requestId, entry);
     if (this.sends.size > 128) this.sends.delete(this.sends.keys().next().value);
-    if (!automaticRetry && !onlyIfIdle) this.saveRecovery(id, { attempts: 0, stopped: false });
+    if (!automaticRetry && !onlyIfIdle && !maintenanceContinuation) this.saveRecovery(id, { attempts: 0, stopped: false });
     const refreshed = await this.attach(id);
     // Live lifecycle notifications keep ordinary sends current. Exceptional
     // dispatches still verify native state; uncertain outcomes require a read.
@@ -607,6 +607,7 @@ class CodexSessionControls {
     if (userSend?.recoveryOf && (active || !dispatch.turnStateKnown || dispatch.pendingSends > 1 || dispatch.editCommit || dispatch.editUncertain)) throw new Error('Execution changed before recovery dispatch. Input remains saved; inspect it before resending.');
     assertDispatch();
     if (userBoundary && (this.closed || userBoundary.epoch !== dispatch.historyEpoch || userBoundary.generation !== this.generation() || userBoundary.stop !== (dispatch.inputStopVersion || 0) || this.options.userJournal.unavailable || this.options.userJournal.get(id, requestId)?.state === 'unknown' || (!userSend.recoveryOf && !userSend.acknowledgeUnconfirmed && this.options.userJournal.reviewPending(id, requestId).length))) throw new Error('Delivery state changed before dispatch. Input remains saved; review it before sending.');
+    const continuationStop = maintenanceContinuation ? (dispatch.inputStopVersion || 0) : null;
     const submittedAt = Date.now();
     const originals = userSend ? [{ uid: requestId, sourceKind: "human", origin: "user", payload: journalPayload }]: originalInputs;
     if (originals?.length && this.options.userJournal) {
@@ -660,8 +661,8 @@ class CodexSessionControls {
     this.state(id).version++;
     // Stop can arrive after turn/start was sent but before its result. Interrupt
     // that exact returned turn rather than allowing the cancelled retry to run.
-    if (automaticRetry?.stopRequested && !automaticRetry.interruptRequested && state.activeTurnId === turnId) {
-      automaticRetry.interruptRequested = true;
+    if ((automaticRetry?.stopRequested && !automaticRetry.interruptRequested || maintenanceContinuation && continuationStop !== (state.inputStopVersion || 0)) && state.activeTurnId === turnId) {
+      if (automaticRetry) automaticRetry.interruptRequested = true;
       state.turnStateKnown = false;
       await this.client.call("turn/interrupt", { threadId: id, turnId });
     }
