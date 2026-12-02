@@ -72,6 +72,25 @@ it("lost queue ACK is never re-added, including restart and absence from native 
   restored.observe("head", batchId, { turnId: "actual" });
   expect(restored.status("worker")[0].status).toBe("sent"); expect(f.send).toHaveBeenCalledTimes(1);
 });
+it("archives only explicitly dismissed unknown deliveries and retains deduplication after restart", async () => {
+  const f = fixture();
+  f.send.mockRejectedValueOnce(new Error("response lost"));
+  f.send.mockRejectedValueOnce(new Error("another response lost"));
+  f.queue.enqueue(f.input("obsolete"));
+  f.queue.enqueue(f.input("keep"));
+  await f.queue.flush();
+  const batchId = f.queue.status("worker").find((row: { deliveryId: string }) => row.deliveryId === "obsolete").batchId;
+  expect(() => f.queue.dismissUnconfirmed([batchId, "delivery-00000000-0000-0000-0000-000000000000"])).toThrow();
+  expect(f.queue.incoming("head").messages).toHaveLength(2);
+  expect(f.queue.dismissUnconfirmed([batchId])).toEqual({ dismissedBatchIds: [batchId] });
+  f.queue.close();
+  const restored = new OfficeDelivery(f.options);
+  expect(restored.dismissUnconfirmed([batchId])).toEqual({ dismissedBatchIds: [batchId] });
+  expect(restored.incoming("head").messages.map((row: { uid: string }) => row.uid)).toEqual(["keep"]);
+  expect(restored.enqueue(f.input("obsolete"))).toMatchObject({ deliveryState: "dismissed", error: "response lost" });
+  await restored.flush();
+  expect(f.send).toHaveBeenCalledTimes(2);
+});
 it("autonomous start before a late queue ACK remains turn-accepted", async () => {
   const f = fixture(); f.send.mockImplementationOnce(async (_id, _message, requestId) => {
     f.queue.observe("head", requestId, { turnId: "already-started" });

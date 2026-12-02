@@ -66,6 +66,45 @@ class OfficeDelivery {
       .map(({ id, recipient, state, members, result, error }) => ({ batchId: id, recipient, status: state,
         deliveryIds: members.map(member => member.id), result, error }));
   }
+  dismissUnconfirmed(batchIds) {
+    if (!Array.isArray(batchIds) || !batchIds.length || batchIds.length > 20 ||
+        new Set(batchIds).size !== batchIds.length || batchIds.some(id => typeof id !== "string" || !/^delivery-[0-9a-f-]{36}$/.test(id))) {
+      throw new Error("Specify exact delivery batch IDs");
+    }
+    const records = [], removed = [];
+    const recipients = new Set();
+    for (const id of batchIds) {
+      const batch = this.data.batches[id];
+      if (!batch && this.archive.get("batch", id)?.state === "dismissed") continue;
+      if (!batch || batch.state !== "uncertain" || batch.appliedState !== "uncertain" || batch.result ||
+          this.inflight.has(batch.recipient) || !batch.members.length) {
+        throw new Error("Only fully recorded, unconfirmed deliveries without native acknowledgements can be dismissed");
+      }
+      for (const member of batch.members) {
+        const row = this.data.messages[member.id];
+        if (member.taskId || row?.state !== "uncertain" || row.batchId !== id ||
+            row.hash !== member.hash || row.recipient !== batch.recipient) {
+          throw new Error("An original no longer matches the unconfirmed delivery");
+        }
+        records.push(["message", compactReceipt({ ...row, state: "dismissed" })]);
+        removed.push(["messages", row]);
+      }
+      records.push(["batch", compactReceipt({ ...batch, state: "dismissed", appliedState: "dismissed" })]);
+      removed.push(["batches", batch]);
+      recipients.add(batch.recipient);
+    }
+    if (records.length) {
+      // Keep request IDs and the original unknown outcome as historical receipts.
+      this.archive.put(records);
+      for (const [kind, row] of removed) delete this.data[kind][row.id];
+      try { this.save(); } catch (error) {
+        for (const [kind, row] of removed) this.data[kind][row.id] = row;
+        throw error;
+      }
+      for (const recipient of recipients) this.changed(recipient);
+    }
+    return { dismissedBatchIds: batchIds };
+  }
   accepted(recipient, uid, batchId, sourceHash) {
     const batch = this.data.batches[batchId] || this.archive.get("batch", batchId);
     return batch?.recipient === recipient && batch.state === "sent" && batch.members.some(member => member.id === uid && member.hash === sourceHash)

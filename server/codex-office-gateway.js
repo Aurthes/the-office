@@ -396,6 +396,11 @@ const methods = {
   "schedule.run": p => store.once(p, () => schedules.runNow(p)),
   "office.login": async p => { if ((await account({ refresh: true })).loggedIn) return { loggedIn: true }; if (login?.loginId) await native.call("account/login/cancel", { loginId: login.loginId }); const browser = process.env.CLAW3D_OFFICE_DESKTOP === "1" && p.flow !== "device"; login = await native.call("account/login/start", { type: browser ? "chatgpt" : "chatgptDeviceCode" }, 30000); return login; },
   "office.backend.status": async () => { await restoredSessionStates; return { version: native.identity?.version || null, source: native.identity?.source || "unknown", startedAt: native.identity?.startedAt || null, ready: native.ready, reservation: reservation.value ? { jobId: reservation.value.jobId, at: reservation.value.at } : null, blockers: reservation.blockers() }; },
+  "office.backend.dismissUnconfirmedDeliveries": async (p, ws) => {
+    if (!ws.localMaintenance) throw new Error("A direct local maintenance connection is required");
+    await restoredSessionStates;
+    return delivery.dismissUnconfirmed(p.batchIds);
+  },
   "office.backend.reserve": p => reserveBackend({ restored:restoredSessionStates,reservation,controls,store,native },p),
   "office.backend.verify": p => verifyBackend({ restored:restoredSessionStates,reservation,controls,store,delivery },p),
   "office.backend.release": p => reservation.release(p.jobId),
@@ -535,6 +540,8 @@ const server = http.createServer((req, res) => {
 const wss = new WebSocketServer({ server, maxPayload: 256 * 1024 });
 wss.on("connection", (ws, req) => {
   ws.pushIdentity = req.headers[PUSH_IDENTITY_HEADER];
+  ws.localMaintenance = ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress)
+    && req.headers["x-office-local-maintenance"] === "1" && !req.headers.origin;
   let connected = false;
   const send = frame => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(frame)); };
   send({ type: "event", event: "connect.challenge", payload: { nonce: crypto.randomUUID() } });
