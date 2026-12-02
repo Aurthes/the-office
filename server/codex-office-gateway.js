@@ -287,7 +287,7 @@ refresh = new CodexSessionRefresh({ store, native, controls, states: agentStates
   committed: (id, epoch) => { controls.refreshed(id, epoch); predictions.cache.delete(id); broadcast("session.historyReset", { threadId: id, historyEpoch: epoch }); stream.changed(id); },
   changed: (id, operation) => { broadcast("session.refresh", { threadId: id, operation }); changed(); setImmediate(() => delivery.notify(id)); },
 });
-maintenanceRefresh = new CodexMaintenanceRefresh({ refresh, replyContext, account });
+maintenanceRefresh = new CodexMaintenanceRefresh({ refresh, replyContext, account, schedules });
 controls.options.maintenanceHeld = id => reservation.held || maintenanceRefresh.held(id);
 bufferRefresh = new CodexBufferRefresh({ refresh, journal: userSends, delivery, replyContext,
   validate: validateBufferInputs, settle: async () => {},

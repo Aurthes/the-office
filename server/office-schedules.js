@@ -16,7 +16,7 @@ class OfficeSchedules {
     this.dispatchAllowed = dispatchAllowed; this.getSession = getSession; this.canSend = canSend; this.send = send; this.changed = changed; this.now = now;
     this.data = fs.existsSync(this.file) ? JSON.parse(fs.readFileSync(this.file, "utf8")) : { version: 1, tasks: [] };
     if (this.data.version !== 1 || !Array.isArray(this.data.tasks)) throw new Error("Invalid scheduled task state; refusing to overwrite it");
-    this.completions = new Map(); this.ticking = false; this.closed = false;
+    this.completions = new Map(); this.refreshingTurns = new Set(); this.ticking = false; this.closed = false;
     let recovered = false;
     for (const task of this.data.tasks) {
       if (specified(task)) {
@@ -137,6 +137,19 @@ class OfficeSchedules {
     Object.assign(run, { status, error, finishedAt: this.now() });
     delete run.prompt; this.save();
   }
+  holdForRefresh(threadId, turnId) {
+    const run = this.data.tasks.map(latest).find(run => run?.status === "running" && run.threadId === threadId && run.turnId === turnId);
+    if (!run) return;
+    const key = `${threadId}:${turnId}`;
+    this.refreshingTurns.add(key);
+    return continuedTurnId => {
+      this.refreshingTurns.delete(key);
+      if (continuedTurnId) run.turnId = continuedTurnId;
+      const done = this.completions.get(`${threadId}:${run.turnId}`);
+      if (done) this.finish(run, done.status, done.error);
+      else if (continuedTurnId) this.save();
+    };
+  }
   handle(frame) {
     if (frame.method !== "turn/completed") return;
     const { threadId, turn } = frame.params || {};
@@ -145,6 +158,7 @@ class OfficeSchedules {
     const key = `${threadId}:${turn.id}`;
     this.completions.set(key, result);
     if (this.completions.size > 128) this.completions.delete(this.completions.keys().next().value);
+    if (this.refreshingTurns.has(key)) return;
     for (const task of this.data.tasks) {
       const run = latest(task);
       if (run?.status === "running" && run.threadId === threadId && run.turnId === turn.id) this.finish(run, result.status, result.error);

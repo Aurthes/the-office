@@ -45,7 +45,7 @@ export async function runBatch({ call, plan, save }) {
 
 async function main(args) {
   if (args.includes("--help")) {
-    console.log("node scripts/refresh-office-conversations.mjs --actor EMPLOYEE_ID [--idle-only] [--target EMPLOYEE_ID ...] [--output-dir DIR]\nDefault: all current employees including busy, invoking employee last. Returns independent controller PID and result path. Credentials: OFFICE_TASK_GATEWAY_URL and OFFICE_TASK_GATEWAY_TOKEN.\nRead result.json after transport loss; never rerun an uncertain operation. Existing terminal/voice/input/schedule blockers are reported, not bypassed. This command does not restart services or business jobs."); return;
+    console.log("node scripts/refresh-office-conversations.mjs --actor EMPLOYEE_ID [--idle-only] [--target EMPLOYEE_ID ...] [--output-dir DIR]\nDefault: all current employees including busy, invoking employee last. Returns independent controller PID and result path. Credentials: OFFICE_TASK_GATEWAY_URL and OFFICE_TASK_GATEWAY_TOKEN.\nRead result.json after transport loss; never rerun an uncertain operation. Existing workspace terminals stay open. Waiting and future schedules remain scheduled. Voice and unresolved input blockers are reported. This command does not restart services or business jobs."); return;
   }
   if (args[0] === "--controller") {
     const dir = args[1], file = path.join(dir, "result.json"), plan = JSON.parse(fs.readFileSync(path.join(dir, "plan.json"), "utf8"));

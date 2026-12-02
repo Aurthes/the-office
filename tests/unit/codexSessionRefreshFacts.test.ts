@@ -80,3 +80,13 @@ it.each(["queued", "sending", "uncertain"])("keeps native %s originals on their 
  expect(f.reasons(undefined, "manual").join(";")).toContain("belongs to this conversation");
  expect(f.reasons(undefined, "message").join(";")).toContain("belongs to this conversation");
 });
+
+it("allows employee-owned terminals and schedules through maintenance without waiving native input protection", () => {
+  const f = fixture();
+  f.deps.workspace.starts.set("worker", true);
+  f.deps.schedules.data.tasks.push({ threadId: "worker", enabled: true, nextRunAt: 100, runs: [{ status: "running" }] });
+  expect(f.reasons({ maintenance: true }, "manual")).toEqual([]);
+  expect(f.reasons(undefined, "manual")).toHaveLength(3);
+  Object.assign(f.deps.delivery, { hasNativeInput: () => true });
+  expect(f.reasons({ maintenance: true }, "manual").join(";")).toContain("belongs to this conversation");
+});

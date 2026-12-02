@@ -61,6 +61,21 @@ describe("Office scheduled conversation tasks", () => {
     expect(f.deps.send.mock.calls[1][1]).toContain("2026-11-01T13:10:00.000Z");
     expect(new OfficeSchedules(f.directory, f.deps).list().tasks[0]).toMatchObject({ enabled: false, runs: [{ status: "completed" }, { status: "unknown" }] });
   });
+  it.each([true, false])("settles the same scheduled occurrence across refresh (continued=%s)", async continued => {
+    const f = fixture();
+    const { task } = f.scheduler.create(f.config);
+    await f.scheduler.tick();
+    const run = task.runs[0];
+    const original = run.turnId;
+    const settle = f.scheduler.holdForRefresh("chat", original);
+    f.complete(original, "interrupted");
+    expect(run.status).toBe("running");
+    if (continued) f.complete("continued");
+    settle(continued ? "continued" : undefined);
+    expect(task.runs).toHaveLength(1);
+    expect(f.deps.send).toHaveBeenCalledTimes(1);
+    expect(run).toMatchObject({ turnId: continued ? "continued" : original, status: continued ? "completed" : "failed" });
+  });
   it("waits through disconnect/busy checks and a last-moment busy send without advancing the occurrence", async () => {
     const f = fixture(), { task } = f.scheduler.create(f.config);
     f.deps.canSend.mockResolvedValue(false);

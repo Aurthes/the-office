@@ -13,7 +13,7 @@ function fixture(busy = false) {
   const origin={questions:[{id:'original-q',sources:[{threadId:'worker',turnId:'old-turn',itemId:'source'}]}]};
   const store={data:{sessions:[row]},get:()=>row,save:()=>{},companyContext:()=>({role:'Worker'}),todoContext:()=>({phase:'active'}),sessionFolders:()=>['/work'],starting:new Set(),inflight:new Map(),mutableOperations:new Map(),pendingQuestions:()=>[]};
   const controls={state:()=>state,attach:async()=>false,refreshTurn:async()=>{},approvalCount:()=>0,questions:()=>[],cancelRetry:()=>{state.retry=null},client:{call:async(method,p)=>{calls.push({method,p}); if(method==='turn/interrupt'){state.activeTurnId=null;state.turnStatus='interrupted';state.turnVersion++}}},send:async(id,text,requestId,attachments,options)=>{options.dispatchGuard();starts.push({id,text,requestId,options});return {status:'started',turnId:'continued'}}};
-  const native={ready:true,scopeGeneration:1,call:async(method,p)=>{calls.push({method,p});await f.onNative?.(method,p);if(method==='thread/turns/list')return {data:p.threadId==='old'?[{id:'old-turn',status:state.turnStatus}]:[]};if(method==='thread/resume')return {model:'pinned',modelProvider:'openai',reasoningEffort:'high'};if(method==='thread/start')return {thread:{id:'new'},model:'pinned',modelProvider:'openai',reasoningEffort:'high'};if(method==='thread/inject_items')return {};throw Error(method)}};
+  const native={ready:true,scopeGeneration:1,call:async(method,p)=>{calls.push({method,p});await f.onNative?.(method,p);if(method==='thread/turns/list')return {data:p.threadId==='old'&&!f.emptyHistory?[{id:'old-turn',status:state.turnStatus}]:[]};if(method==='thread/resume')return {model:'pinned',modelProvider:'openai',reasoningEffort:'high'};if(method==='thread/start')return {thread:{id:'new'},model:'pinned',modelProvider:'openai',reasoningEffort:'high'};if(method==='thread/inject_items')return {};throw Error(method)}};
   let reasons=[];
   const refresh=new CodexSessionRefresh({store,native,controls,states:{read:()=>saved},facts:()=>reasons,context:{packet:()=>({items:[{type:'developerMessage',content:[{type:'text',text:'saved state/task/identity'}]}]}),taskIds:()=>[]},committed:()=>Object.assign(state,{lastTurnId:null,activeTurnId:null,turnStatus:null,turnVersion:state.turnVersion+1})});
   const maintenance=new CodexMaintenanceRefresh({refresh,replyContext:{current:()=>origin},account:async()=>({loggedIn:true})});
@@ -26,6 +26,16 @@ test('idle advances once and retains employee, State and read-only history witho
   assert.equal(f.row.previousConversations[0].nativeThreadId,'old');assert.deepEqual(f.row.previousConversations[0].turnIds,['old-turn']);assert.equal(f.starts.length,0);
   assert.deepEqual(await f.maintenance.request(f.input),result);assert.equal(f.calls.filter(c=>c.method==='thread/start').length,1);
 });
+test('batch replaces an existing conversation even when it has no turns', async () => {
+  const f = fixture();
+  f.emptyHistory = true;
+  const result = await f.maintenance.request(f.input);
+  assert.equal(result.status, 'completed');
+  assert.equal(f.row.conversationVersion, 2);
+  assert.equal(f.row.codexThreadId, 'new');
+  assert.deepEqual(f.row.previousConversations[0].turnIds, []);
+  assert.equal(f.starts.length, 0);
+});
 test('busy interrupts the observed turn, commits once, sends one control continuation with original Q/source',async()=>{
   const f=fixture(true);f.state.retry={};const result=await f.maintenance.request(f.input);
   assert.equal(result.status,'completed');assert.equal(result.continuation.turnId,'continued');assert.equal(f.state.retry,null);
@@ -33,9 +43,23 @@ test('busy interrupts the observed turn, commits once, sends one control continu
   assert.match(f.starts[0].text,/result.json/);assert.equal(f.row.conversationVersion,2);assert.equal(f.row.refreshNextRequest,null);
   await f.maintenance.request(f.input);assert.equal(f.starts.length,1);
 });
+test('settles scheduled ownership only after a native continuation starts', async () => {
+  const f = fixture(true);
+  const settled = [];
+  f.maintenance.schedules = {
+    holdForRefresh(id, turnId) {
+      assert.equal(id, 'worker');
+      assert.equal(turnId, 'old-turn');
+      return continuedTurnId => settled.push(continuedTurnId);
+    },
+  };
+  const result = await f.maintenance.request(f.input);
+  assert.equal(result.status, 'completed');
+  assert.deepEqual(settled, ['continued']);
+});
 test('idle-only and non-turn blockers do not interrupt or create candidates',async()=>{
-  for(const kind of ['idle-only','terminal','unknown']){
-    const f=fixture(true);if(kind==='idle-only')f.input.mode=kind;else if(kind==='terminal')f.block(['A workspace terminal is starting or active']);else f.state.turnStateKnown=false;
+  for(const kind of ['idle-only','voice','unknown']){
+    const f=fixture(true);if(kind==='idle-only')f.input.mode=kind;else if(kind==='voice')f.block(['A voice call is starting or active']);else f.state.turnStateKnown=false;
     const result=await f.maintenance.request(f.input);assert(['blocked','skipped'].includes(result.status));assert.equal(f.calls.length,0);assert.equal(f.starts.length,0);assert.equal(f.row.codexThreadId,'old');
   }
 });

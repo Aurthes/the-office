@@ -153,7 +153,7 @@ class CodexSessionRefresh {
     let committed = false;
     try {
       if (!row.codexThreadId) return this.put(row, { ...op, status: "completed", noChange: true, finishedAt: this.now(), conversationVersion: version(row) });
-      const trigger = continuation ? { continuation, ...(admission ? { taskAdmission: admission } : {}) } : ["automatic", "task"].includes(p.mode) ? { requestId: p.triggerRequestId, sourceHash: p.triggerHash, nextScope: p.nextScope, ...(p.mode === "task" ? { taskAdmission: admission } : {}) } : null;
+      const trigger = continuation ? { continuation, maintenance: continuation.maintenance === true, ...(admission ? { taskAdmission: admission } : {}) } : ["automatic", "task"].includes(p.mode) ? { requestId: p.triggerRequestId, sourceHash: p.triggerHash, nextScope: p.nextScope, ...(p.mode === "task" ? { taskAdmission: admission } : {}) } : null;
       const reasons = await this.blockers(row.id, trigger, true, p.mode);
       let snap = this.snapshot(row.id);
       if (snap.version !== p.expectedVersion || snap.stateRevision !== p.stateRevision) reasons.push("Reviewed State or conversation version changed");
@@ -187,7 +187,7 @@ class CodexSessionRefresh {
         if (turnIds.length > 200000 || page.nextCursor && page.nextCursor === cursor) throw error("Old history exceeds the verified refresh index bound; no history was discarded");
         cursor = page.nextCursor;
       } while (cursor);
-      if (!turnIds.length) return this.put(row, { ...op, status: "completed", noChange: true, finishedAt: this.now(), conversationVersion: snap.version });
+      if (!turnIds.length && !trigger?.maintenance) return this.put(row, { ...op, status: "completed", noChange: true, finishedAt: this.now(), conversationVersion: snap.version });
       const effective = await this.native.call("thread/resume", { threadId: snap.nativeThreadId, excludeTurns: true }); guard();
       if (typeof effective.model !== "string" || !effective.model || typeof effective.modelProvider !== "string" || !effective.modelProvider
         || !(effective.reasoningEffort === null || typeof effective.reasoningEffort === "string")) throw error("Actual model/provider/effort could not be verified; no defaults were guessed");

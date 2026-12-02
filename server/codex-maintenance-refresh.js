@@ -7,8 +7,8 @@ const fail = message => Object.assign(new Error(message), { nativeDispatchPreven
 // Finite maintenance adapter around the existing refresh transaction. No tool or
 // original message replay; a continuation is a new control input with old Qs.
 class CodexMaintenanceRefresh {
-  constructor({ refresh, replyContext, account, now = Date.now, delay = ms => new Promise(resolve => setTimeout(resolve, ms)) }) {
-    Object.assign(this, { refresh, replyContext, account, now, delay });
+  constructor({ refresh, replyContext, account, schedules, now = Date.now, delay = ms => new Promise(resolve => setTimeout(resolve, ms)) }) {
+    Object.assign(this, { refresh, replyContext, account, schedules, now, delay });
     this.active = new Map();
     for (const row of refresh.store.data.sessions) for (const op of Object.values(row.refreshOperations || {})) {
       if (op.maintenance && ["waiting", "committed", "continuing"].includes(op.status)) {
@@ -49,16 +49,16 @@ class CodexMaintenanceRefresh {
   async run(row, p, fence, op) {
     const { refresh } = this, { controls } = refresh, id = row.id;
     const finish = (status, extra) => refresh.put(row, { ...row.refreshOperations[op.id], status, finishedAt: this.now(), ...extra });
-    let interrupted = false;
+    let interrupted = false, settleScheduledRun;
     try {
-      const reasons = await refresh.blockers(id, null, true, "manual");
+      const reasons = await refresh.blockers(id, { maintenance: true }, true, "manual");
       const state = controls.state(id), boundary = fence.boundary, origin = this.replyContext.current(id);
       const guard = () => {
         const current = refresh.inputBoundary(id);
         if (fence.cancelled || fence.stopped || current.stop !== boundary.stop || current.generation !== boundary.generation) throw fail("Stop or runtime change cancelled maintenance");
       };
       const active = state.activeTurnId;
-      // Non-turn blockers are preserved. A pending retry may be cancelled only
+      // Other non-turn blockers are preserved. A pending retry may be cancelled only
       // after all other facts are known and before acquiring the old turn.
       const allowed = reasons.filter(reason => reason !== "Current execution is active or unconfirmed"
         && !(state.retry && !state.pendingSends && !state.startDispatch && !state.autoStarting && !state.editCommit && !state.editUncertain
@@ -75,6 +75,7 @@ class CodexMaintenanceRefresh {
         op.oldTurnId = active; op.interruptRequestedAt = this.now(); refresh.put(row, { ...op, phase: "interrupting", originContext: origin });
         // Recheck the exact observed turn after all async preflight work.
         if (controls.state(id).activeTurnId !== active) throw fail("Execution changed before interruption");
+        settleScheduledRun = this.schedules?.holdForRefresh(id, active);
         await controls.client.call("turn/interrupt", { threadId: id, turnId: active });
         const until = this.now() + 30000;
         while (true) {
@@ -89,6 +90,7 @@ class CodexMaintenanceRefresh {
       guard();
       const snap = refresh.snapshot(id);
       const adapter = {
+        maintenance: true,
         operation: { ...row.refreshOperations[op.id], originContext: origin, interruption: active ? { turnId: active, status: controls.state(id).turnStatus } : null },
         // No pending input/inbox allowances. Maintenance cannot consume them.
         allowsUser: () => false, ownsUserClaim: () => false, allowsInbox: () => false,
@@ -108,6 +110,8 @@ class CodexMaintenanceRefresh {
         op.continuationRequestId, [], { continuation: true, maintenanceContinuation: true, replyContext: origin, dispatchGuard: guard,
           usage: { purpose: "chat_work", trigger: "maintenanceRefresh", originId: op.id } });
       if (!receipt?.turnId || receipt.status !== "started") return finish("uncertain", { continuation: { ...receipt, requestId: op.continuationRequestId }, reason: "No positive native start receipt; nothing will be resent" });
+      settleScheduledRun?.(receipt.turnId);
+      settleScheduledRun = undefined;
       refresh.put(row, { ...row.refreshOperations[op.id], continuation: { ...receipt, requestId: op.continuationRequestId } });
       guard();
       // The positive continuation restored the explicit Q selection in this
@@ -117,6 +121,7 @@ class CodexMaintenanceRefresh {
     } catch (error) {
       return finish(error.nativeDispatchPrevented ? "cancelled" : "uncertain", { reason: String(error.message).slice(0, 1000), interrupted });
     } finally {
+      settleScheduledRun?.();
       refresh.settleTrigger(id, op.continuationRequestId);
     }
   }

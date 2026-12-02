@@ -27,11 +27,13 @@ function refreshFacts({ store, controls, userSends, delivery, delegation, schedu
     if (source?.taskId === scope.taskId && trigger.nextScope?.taskId === scope.taskId) add("The next phase of the same task is not a separate independent topic");
   }
   if (voice.active?.threadId === id) add("A voice call is starting or active");
-  if (workspace.starts.has(id) || workspace.snapshot(id)?.running) add("A workspace terminal is starting or active");
-  for (const task of schedules.data.tasks.filter(t => t.threadId === id)) {
-    const run = task.runs?.at(-1);
-    if (["waiting", "dispatching", "running", "unknown"].includes(run?.status)) add("A scheduled run is pending, active or unconfirmed");
-    if (task.enabled && task.nextRunAt != null) add("An enabled future schedule has no verified conversation-dependency boundary; keep the schedule unchanged");
+  if (!trigger?.maintenance) {
+    if (workspace.starts.has(id) || workspace.snapshot(id)?.running) add("A workspace terminal is starting or active");
+    for (const task of schedules.data.tasks.filter(t => t.threadId === id)) {
+      const run = task.runs?.at(-1);
+      if (["waiting", "dispatching", "running", "unknown"].includes(run?.status)) add("A scheduled run is pending, active or unconfirmed");
+      if (task.enabled && task.nextRunAt != null) add("An enabled future schedule has no verified conversation-dependency boundary; keep the schedule unchanged");
+    }
   }
   return [...new Set(reasons)];
 }
