@@ -15,13 +15,14 @@ function fixture() {
   const rows = new Map([[task.id,task]]), todos = { rows, raw:(key:string)=>rows.get(key), agents:()=>[{id:"worker",name:"Worker"}] };
   return {root,states,task,todos};
 }
-it("CAS saves exact authored conclusions plus bounded real task facts and survives restart",()=>{
+it("CAS saves exact authored conclusions plus task references and survives restart",()=>{
   const f=fixture(), sections={focus:"Focus",decisions:"An authored conclusion",followUp:"Next action",links:"Original source"};
   const saved=f.states.save(id,{revision:0,sections});
   const guard=preserveTaskState({todos:f.todos,states:f.states},id,saved);
   const current=new AgentStates(f.root,()=>{}).read(id);
   expect(current.sections).toEqual(sections);expect(current.revision).toBe(2);
-  expect(current.continuation.tasks[0]).toMatchObject({taskId:"goal",revision:4,phases:[{id:"p",status:"paused",notes:"Recorded constraint"}],source:"task://goal"});
+  expect(current.continuation.tasks[0]).toMatchObject({taskId:"goal",revision:4,phases:[{id:"p",status:"paused"}],source:"task://goal"});
+  expect(JSON.stringify(current.continuation)).not.toContain("Recorded constraint");
   expect(guard.valid()).toBe(true);f.task.revision++;expect(guard.valid()).toBe(false);
   const edited=f.states.save(id,{revision:current.revision,sections:{...sections,focus:"Changed focus"}});
   expect(edited.continuation).toEqual(current.continuation);
@@ -37,9 +38,24 @@ it("does not create State for empty work and replaces completed task facts inste
   f.todos.rows.set(f.task.id,f.task);preserveTaskState({todos:f.todos,states:f.states},id,f.states.read(id));
   f.todos.rows.clear();preserveTaskState({todos:f.todos,states:f.states},id,f.states.read(id));expect(f.states.read(id).continuation.tasks).toEqual([]);
 });
-it("oversized continuation or CAS conflict never overwrites authored State",()=>{
-  const f=fixture(),saved=f.states.read(id);f.task.phases[0].notes="x".repeat(6000);
-  expect(()=>preserveTaskState({todos:f.todos,states:f.states},id,saved)).toThrow(/exceed/);expect(f.states.read(id)).toEqual(saved);
-  f.task.phases[0].notes="";f.states.save(id,{revision:0,sections:{focus:"New",decisions:"",followUp:"",links:""}});
-  expect(()=>preserveTaskState({todos:f.todos,states:f.states},id,saved)).toThrow(/changed/);expect(f.states.read(id).sections.focus).toBe("New");
+it("keeps task references when authored State uses its full budget",()=>{
+  const f=fixture(), sections={focus:"简".repeat(2000),decisions:"简".repeat(2000),followUp:"简".repeat(2000),links:""};
+  const saved=f.states.save(id,{revision:0,sections});
+  preserveTaskState({todos:f.todos,states:f.states},id,saved);
+  const current=f.states.read(id);
+  expect(current.sections).toEqual(sections);
+  expect(current.continuation.tasks[0]).toMatchObject({taskId:"goal",source:"task://goal",phases:[{id:"p",status:"paused"}]});
+  expect(JSON.stringify(current.continuation)).not.toContain("Recorded constraint");
+  expect(f.todos.raw("goal")?.phases[0].notes).toBe("Recorded constraint");
+  expect(f.states.save(id,{revision:current.revision,sections}).continuation).toEqual(current.continuation);
+  expect(()=>f.states.save(id,{revision:current.revision+1,sections:{...sections,links:"追加"}})).toThrow(/6,000/);
+});
+it("reads saved continuations with legacy phase notes and keeps CAS protection",()=>{
+  const f=fixture(),saved=f.states.read(id);
+  const legacy={version:1,tasks:[{taskId:"goal",code:"T1",title:"Goal",revision:4,roles:["Owner"],source:"task://goal",next:"Read task",phases:[{id:"p",title:"Resume later",status:"paused",notes:"Prior note"}],waitingFor:[]}]};
+  const carried=f.states.saveContinuation(id,{revision:saved.revision,continuation:legacy});
+  expect(new AgentStates(f.root,()=>{}).read(id).continuation).toEqual(legacy);
+  f.states.save(id,{revision:carried.revision,sections:{focus:"New",decisions:"",followUp:"",links:""}});
+  expect(()=>preserveTaskState({todos:f.todos,states:f.states},id,carried)).toThrow(/changed/);
+  expect(f.states.read(id)).toMatchObject({sections:{focus:"New"},continuation:legacy});
 });

@@ -59,6 +59,13 @@ const create = async name => (await client.call('session.create', { name, worksp
 try {
   await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('Gateway startup deadline: '+logs)),8000);child.stdout.on('data',data=>{if(String(data).includes('Independent stdio runtime ready')){clearTimeout(timer);resolve()}});child.once('exit',code=>{clearTimeout(timer);reject(Error('Gateway exited '+code+': '+logs))})});
   const actor=await create('Invoker'),idle=await create('Idle'),busy=await create('Busy'),blocked=await create('Blocked');
+  const notes = 'Synthetic phase detail that stays on the task board';
+  const carried = (await client.call('todo.create', {actorId:busy,ownerId:busy,requestId:'carried-task',title:'Carried task',executionMode:'phases',phases:[{title:'Continue later',notes,assigneeId:busy}]})).todo;
+  const phaseId = carried.phases[0].id;
+  const started = (await client.call('todo.start', {actorId:busy,id:carried.id,phaseId,revision:carried.revision})).todo;
+  await client.call('todo.pause', {actorId:busy,id:carried.id,phaseId,revision:started.revision,reason:'Synthetic paused phase'});
+  const sections = {focus:'a'.repeat(2000),decisions:'b'.repeat(2000),followUp:'c'.repeat(2000),links:''};
+  await client.call('agent.state.save', {actorId:busy,revision:0,sections});
   await client.call('session.send',{threadId:idle,message:'Synthetic idle original source',requestId:'idle-old'});finish();
   await wait(async()=>!(await client.call('session.refresh.status',{actorId:idle})).blockers.length);
   await client.call('session.send',{threadId:busy,message:'Synthetic busy original source',requestId:'busy-old'});
@@ -86,6 +93,13 @@ try {
   const original=selection.knownQuestions.find(row=>row.id===q.answering[0]);assert(original.sources.some(source=>source.excerpt.includes('Synthetic busy original source')));
   const callsAfter=rows(),interrupted=callsAfter.filter(row=>row.method==='turn/interrupt');assert.equal(interrupted.length,2);
   const busyResult=target(busy);const nativeInput=callsAfter.find(row=>row.method==='turn/start'&&row.params.clientUserMessageId===busyResult.operation.continuation.requestId);assert(nativeInput);assert(JSON.stringify(nativeInput.params.input).includes('read-only history'));
+  const state = await client.call('agent.state.get', {actorId:busy});
+  assert.deepEqual(state.sections,sections);
+  const reference = state.continuation.tasks.find(task=>task.taskId===carried.id);
+  assert.equal(reference.source,`task://${carried.id}`);
+  assert.deepEqual(reference.phases,[{id:phaseId,title:'Continue later',status:'paused',notes:''}]);
+  assert.equal((await client.call('todo.get',{id:carried.id})).todo.phases[0].notes,notes);
+  evidence.taskReferencePreserved = true;
   const count=callsAfter.filter(row=>row.method==='thread/start').length;
   await client.call('session.refresh.maintenance',{actorId:actor,threadId:busy,requestId:busyResult.requestId,mode:'include-busy',refreshPolicy:result.refreshPolicy,resultPath:receipt.resultPath});assert.equal(rows().filter(row=>row.method==='thread/start').length,count);
   evidence.result=result;evidence.selfController={launcherExited:true,controllerPid:receipt.pid,invokerLast:true};evidence.originalQuestionPreserved=true;evidence.nativeCounts={interrupts:interrupted.length,candidates:count-4};evidence.status='passed';

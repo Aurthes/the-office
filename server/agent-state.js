@@ -14,7 +14,7 @@ function sections(value, status = 400) {
   }
   return Object.fromEntries(KEYS.map(key => [key, value[key]]));
 }
-function continuation(value, authored, status = 400) {
+function continuation(value, status = 400) {
   if (value == null) return null;
   const str = x => typeof x === "string";
   if (!value || Object.keys(value).some(k => !["version", "tasks", "historySource"].includes(k)) || value.version !== 1 || !Array.isArray(value.tasks)
@@ -23,8 +23,6 @@ function continuation(value, authored, status = 400) {
       || !Array.isArray(t.phases) || t.phases.some(p => !p || !str(p.id) || !str(p.title) || !str(p.status) || !str(p.notes))
       || !Array.isArray(t.waitingFor) || t.waitingFor.some(w => !w || !str(w.employeeId) || !(w.phaseId === null || str(w.phaseId)) || !str(w.kind) || w.employeeName !== undefined && !str(w.employeeName)))
     || value.historySource && (!str(value.historySource.employeeId) || !Number.isSafeInteger(value.historySource.conversationVersion) || value.historySource.conversationVersion < 1 || !(value.historySource.turnId === null || str(value.historySource.turnId)))) fail(status, "Saved task continuation is invalid.");
-  const text = Object.values(authored).join("") + JSON.stringify(value);
-  if (text.length > MAX_CHARS || Buffer.byteLength(text, "utf8") > MAX_BYTES) fail(status, "Agent State and task continuation exceed 6,000 characters / 18,000 UTF-8 bytes. Keep essentials or explicit task references; the old conversation is retained.");
   return value;
 }
 class AgentStates {
@@ -47,7 +45,7 @@ class AgentStates {
       try {
         const record = JSON.parse(note.text);
         if (record.sections && Object.keys(record).every(k => ["sections", "continuation"].includes(k))) {
-          value = sections(record.sections, 503); carried = continuation(record.continuation, value, 503);
+          value = sections(record.sections, 503); carried = continuation(record.continuation, 503);
         } else value = sections(record, 503);
       }
       catch { fail(503, "Saved Agent State is invalid. It has not been replaced."); }
@@ -60,7 +58,7 @@ class AgentStates {
       || !Number.isSafeInteger(input.revision) || input.revision < 0) fail(400, "A valid Agent State revision and sections are required.");
     const value = sections(input.sections);
     const previous = this.read(id); // Never overwrite authored State or managed continuation through Notes.
-    const carried = continuation(previous.continuation, value);
+    const carried = previous.continuation;
     let note;
     try { note = saveAgentNote(id, { text: JSON.stringify(carried ? { sections: value, continuation: carried } : value), revision: input.revision }, this.directory); }
     catch (error) {
@@ -69,7 +67,7 @@ class AgentStates {
     return { id, sections: value, ...(carried ? { continuation: carried } : {}), revision: note.revision, updatedAt: note.updatedAt };
   }
   saveContinuation(id, input) {
-    const previous = this.read(id), value = continuation(input.continuation, previous.sections);
+    const previous = this.read(id), value = continuation(input.continuation);
     if (previous.revision !== input.revision) fail(409, "Agent State changed before saving task continuation.");
     if (JSON.stringify(previous.continuation || null) === JSON.stringify(value) || !previous.continuation && !value.tasks.length) return previous;
     try { saveAgentNote(id, { revision: input.revision, text: JSON.stringify({ sections: previous.sections, continuation: value }) }, this.directory); }

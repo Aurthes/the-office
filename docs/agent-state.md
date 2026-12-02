@@ -37,10 +37,13 @@ symlinked records fail closed; stale revisions never overwrite newer content.
 Locks are per employee; a leftover lock after a crash rejects writes rather than
 silently discarding another writer's lease. State remains readable for recovery.
 
-At each new native turn, the existing Office context injection reads a bounded
-snapshot for the stable employee UUID. The injection receipt is scoped to the
-actual native conversation ID, so rebinding cannot reuse the previous conversation's
-context cache. It includes the revision and explicitly
+At each new native turn, Office context injection reads the authored summary and
+any saved task references for the stable employee UUID. The summary limits apply
+only to the four authored sections. Refresh carries task and phase identities,
+status, and handoff references. Read current details through the task board or
+`office_tasks.todo_get`. Previously saved continuations with phase notes remain
+readable. The injection receipt is scoped to the actual native conversation ID,
+so rebinding cannot reuse the previous conversation's context cache. It includes the revision and explicitly
 labels state as data. Failed reads report unavailable and do not fabricate memory
 or prevent the conversation from starting. Mid-turn edits can be read with MCP;
 there is no automatic summary or model call. Renaming an employee or replacing a
