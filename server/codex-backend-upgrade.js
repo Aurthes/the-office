@@ -7,7 +7,12 @@ async function launchUpgrade(job,patch,{directory,rpc=backendRpc,install=install
  const runtime=await install(job.target,directory);patch({phase:'waiting_idle',error:null});
  let reservation;
  // Same durable job waits for real idle; no model turn or permission guess.
- while(true){reservation=await rpc('office.backend.reserve',{jobId:job.id,expectedVersion:job.from});if(reservation.reserved)break;patch({phase:'waiting_idle',blockers:reservation.blockers});await wait(5000);}
+ while(true){
+  try{reservation=await rpc('office.backend.reserve',{jobId:job.id,expectedVersion:job.from});}
+  catch(e){if(!e.backendDisconnected)throw e;await wait(5000);continue;}
+  if(reservation.reserved)break;
+  patch({phase:'waiting_idle',blockers:reservation.blockers});await wait(5000);
+ }
  let launched=false;
  try{
   patch({phase:'switching',blockers:[],sessions:reservation.sessions});

@@ -273,9 +273,14 @@ export function snapshotNativeState(upgrade) {
     if (!/\.(sqlite|db)(-wal|-shm)?$/.test(name)) continue;
     const file = path.join(home, name), info = fs.lstatSync(file);
     if (!info.isFile() || info.isSymbolicLink()) throw new Error("Unexpected native database entry");
-    size += info.size; if (size > 2 * 1024 ** 3) throw new Error("Native state snapshot exceeds the supported size");
-    fs.copyFileSync(file, path.join(target, name), fs.constants.COPYFILE_EXCL); fs.chmodSync(path.join(target, name), 0o600);
+    size += info.size;
     files.push({ name, bytes: info.size });
+  }
+  const disk = fs.statfsSync(target);
+  if (size > disk.bavail * disk.bsize) throw new Error("Insufficient disk space for the native state snapshot");
+  for (const { name } of files) {
+    fs.copyFileSync(path.join(home, name), path.join(target, name), fs.constants.COPYFILE_EXCL);
+    fs.chmodSync(path.join(target, name), 0o600);
   }
   json(path.join(target, "snapshot.json"), { jobId: upgrade.jobId, takenAt: new Date().toISOString(), files, automaticDowngrade: false });
 }

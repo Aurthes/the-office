@@ -288,7 +288,7 @@ refresh = new CodexSessionRefresh({ store, native, controls, states: agentStates
   changed: (id, operation) => { broadcast("session.refresh", { threadId: id, operation }); changed(); setImmediate(() => delivery.notify(id)); },
 });
 maintenanceRefresh = new CodexMaintenanceRefresh({ refresh, replyContext, account });
-controls.options.maintenanceHeld = id => maintenanceRefresh.held(id);
+controls.options.maintenanceHeld = id => reservation.held || maintenanceRefresh.held(id);
 bufferRefresh = new CodexBufferRefresh({ refresh, journal: userSends, delivery, replyContext,
   validate: validateBufferInputs, settle: async () => {},
   historyItems: (id, inputs, context) => bufferHistoryItems(controls, id, inputs, context),
@@ -401,9 +401,16 @@ const methods = {
     await restoredSessionStates;
     return delivery.dismissUnconfirmed(p.batchIds);
   },
-  "office.backend.reserve": p => reserveBackend({ restored:restoredSessionStates,reservation,controls,store,native },p),
+  "office.backend.reserve": p => reserveBackend({ restored:restoredSessionStates,reservation,store,native },p),
   "office.backend.verify": p => verifyBackend({ restored:restoredSessionStates,reservation,controls,store,delivery },p),
-  "office.backend.release": p => reservation.release(p.jobId),
+  "office.backend.release": p => {
+    const released = reservation.release(p.jobId);
+    for (const [id, state] of controls.states) {
+      if (state.turnStateKnown && !state.activeTurnId) controls.scheduleRetry(id, { id: state.lastTurnId, status: state.turnStatus });
+    }
+    void delegation.flush().catch(error => console.warn("Backend release delivery recovery:", error.message));
+    return released;
+  },
   "office.snapshot": async () => { await restoredSessionStates; const listed = agents(); return { defaultId: listed[0]?.id, mainKey: "main", agents: listed, projects: store.projects(), creationAvailable: native.ready }; },
   "agents.list": async () => methods["office.snapshot"](),
   "project.create": p => store.createProject(p),

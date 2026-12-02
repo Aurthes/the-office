@@ -56,6 +56,20 @@ describe("backend-owned automatic recovery", () => {
     f.emit("failed"); await vi.advanceTimersByTimeAsync(14999); expect(f.starts()).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(1); expect(f.starts()).toHaveLength(2);
   });
+  it("defers an already armed retry during maintenance without consuming its attempt", async () => {
+    const f = fixture();
+    let held = false;
+    f.controls.options.maintenanceHeld = () => held;
+    f.emit("failed");
+    held = true;
+    await vi.advanceTimersByTimeAsync(15000);
+    expect(f.starts()).toHaveLength(0);
+    expect(f.controls.state("id").recovery.attempts).toBe(0);
+    held = false;
+    await f.controls.recover("id");
+    await vi.advanceTimersByTimeAsync(15000);
+    expect(f.starts()).toHaveLength(1);
+  });
   it.each(["serverOverloaded", "policyCapacityUnavailable", "other"])("recognizes the capacity error variant %s", async codexErrorInfo => {
     const f = fixture(); f.emit("failed", { ...capacity, codexErrorInfo });
     await vi.advanceTimersByTimeAsync(15000); expect(f.starts()).toHaveLength(1);

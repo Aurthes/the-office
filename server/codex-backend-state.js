@@ -45,24 +45,16 @@ function backendBlockers({native,store,controls,voice,workspace,delivery,delegat
   if (!native.ready) busy.push("Native backend not ready");
   if (native.pending.size) busy.push("Native operations in flight");
   if (delivery?.inflight.size || delegation?.inflight.size) busy.push("Agent delivery in flight");
-  if (delivery && Object.values(delivery.data.batches).some(batch=>["queued","sending","uncertain"].includes(batch.state))) busy.push("Agent delivery outcome unconfirmed");
+  if (delivery && Object.values(delivery.data.batches).some(batch=>["sending","uncertain"].includes(batch.state))) busy.push("Agent delivery outcome unconfirmed");
   if (store.starting.size || store.inflight.size) busy.push("Session dispatch in flight");
-  const active = store.list().filter(row => ["running", "unknown"].includes(row.status));
-  if (active.length) busy.push(`Active or unconfirmed sessions: ${active.slice(0,5).map(row=>row.name).join(", ").slice(0,600)}${active.length>5?" …":""}`);
-  for (const [sessionId,state] of controls.states) {
-    if (state.activeTurnId || state.pendingSends || state.startDispatch || state.retry || state.autoStarting || state.editCommit || state.editUncertain || !state.turnStateKnown && (state.lastTurnId || [...controls.sends.values()].some(send=>send.id===sessionId))) { busy.push("Turn, retry or unconfirmed input in flight"); break; }
-  }
+  if ([...controls.states.values()].some(state => state.pendingSends || state.startDispatch || state.autoStarting || state.editCommit || state.editUncertain)) busy.push("Session write in flight or unconfirmed");
   if (controls.requests.size || store.list().some(row => store.pendingQuestions(row.id).length)) busy.push("Pending approval or question");
   if (voice?.active) busy.push("Voice call active");
   if (workspace?.starts.size || [...workspace.terminals.values()].some(t=>t.running)) busy.push("Workspace terminal active");
   return busy;
 }
-async function reserveBackend({restored,reservation,controls,store,native},p) {
+async function reserveBackend({restored,reservation,store,native},p) {
  await restored;
-    // Reconcile metadata-only unknown sends before the atomic idle decision;
-    // a concurrent new send still wins through the normal blockers below.
-    const unknown = [...controls.states].filter(([id,s])=>!s.turnStateKnown&&!s.pendingSends&&!s.startDispatch&&(s.lastTurnId||[...controls.sends.values()].some(send=>send.id===id)));
-    for (const [id] of unknown.slice(0,4)) await controls.refreshTurn(id);
     if (store.data.sessions.length>2048) throw new Error("Office session inventory exceeds the bounded upgrade verification limit");
     const result=reservation.reserve(p.jobId,p.expectedVersion,native.identity?.version);
     return { ...result, ...(result.reserved?{home:native.home,nativePid:native.child.pid,sessions:store.data.sessions.map(row=>[row.id,row.codexThreadId||null])}:{}) };

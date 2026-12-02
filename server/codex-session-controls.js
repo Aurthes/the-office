@@ -169,6 +169,10 @@ class CodexSessionControls {
       // rechecks the latest native turn; original inputs are never replayed.
       void Promise.resolve().then(() => {
         if (this.closed || state.retry !== retry) return;
+        if (this.options.maintenanceHeld?.(id)) {
+          state.retryHandledTurnId = null;
+          return;
+        }
         this.saveRecovery(id, { attempts: state.recovery.attempts + 1 });
         return this.send(id, "Continue where you left off.", `retry-${crypto.randomUUID()}`, [], { automaticRetry: retry });
       }).catch(error => { if (state.retry === retry) { state.error = error.message; retry.failed = true; } })

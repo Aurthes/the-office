@@ -124,7 +124,7 @@ export const ZH_CN: Record<string, string> = {
   "Bundled package": "应用随附版本",
   "Selected runtime": "已选择的运行版本",
   "Codex backend updates": "Codex 后端更新",
-  "Checks official stable releases every six hours. Installs only when you click Upgrade; waits for active work, calls and terminals to finish.": "每六小时检查官方稳定版。仅在你点击升级后安装，并等待当前工作、通话和终端结束。",
+  "Checks official stable releases every six hours. Upgrades only when you click Upgrade. The backend can restart during active sessions and waits for calls and terminals to finish.": "每六小时检查官方稳定版。仅在你点击升级后安装。后端可在会话活跃时重启，通话和终端仍需先结束。",
   "Last checked": "上次检查",
   "Not checked yet": "尚未检查",
   "Upgrade status": "升级状态",
