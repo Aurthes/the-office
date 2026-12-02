@@ -42,6 +42,8 @@ const DuckCharacterPanel = dynamic(() => import("@/features/ring-ship/DuckCharac
 type Message = LiveSessionItem;
 type HistoryPage = { conversationVersion?: number; pageVersion?: number; nextPageVersion?: number | null; readOnly?: boolean; historyEnd?: "start" | "unavailable"; historyEpoch?: string; threadId: string; messages: Message[]; nextCursor: string | null };
 type LoadMode = "latest" | "older" | "sync";
+const BOTTOM_TOLERANCE = 1;
+const bottom = (node: HTMLDivElement) => Math.max(0, node.scrollHeight - node.clientHeight);
 function reconcileLocalSends(messages: Message[]) {
   const received = new Set(messages.filter(message => message.role === "user" && !message.delivery && message.clientId).map(message => message.clientId));
   return messages.filter(message => !message.delivery || !received.has(message.clientId));
@@ -201,29 +203,30 @@ export function ExistingSessionPanel({ client, threadId, active = true, onReturn
     });
   }, []);
 
-  useLayoutEffect(() => {
+  const syncScroll = useCallback(() => {
     const node = scroll.current;
-    if (!active || !node || !loaded || !node.clientHeight) return;
-    if (anchor.current) {
+    if (!active || shownMessageTarget || !node?.clientHeight || !loaded) return;
+    if (follow.current) node.scrollTop = bottom(node);
+    else if (anchor.current) {
       node.scrollTop = anchor.current.top + node.scrollHeight - anchor.current.height;
-      anchor.current = null;
-    } else if (follow.current) node.scrollTop = Math.max(0, node.scrollHeight - node.clientHeight);
+    }
+    anchor.current = null;
     lastTop.current = node.scrollTop;
-    setShowLatest(node.scrollHeight - node.clientHeight - node.scrollTop > 60);
-  }, [messages, retired, loaded, active, workspaceOpen, characterOpen]);
+    setShowLatest(!follow.current && bottom(node) - node.scrollTop > BOTTOM_TOLERANCE);
+  }, [active, loaded, shownMessageTarget]);
+
+  useLayoutEffect(() => {
+    syncScroll();
+  }, [syncScroll, messages, retired, workspaceOpen, characterOpen]);
 
   useLayoutEffect(() => {
     const node = scroll.current;
     if (!node || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => {
-      if (!follow.current || !node.clientHeight || !node.clientWidth) return;
-      node.scrollTop = Math.max(0, node.scrollHeight - node.clientHeight);
-      lastTop.current = node.scrollTop;
-    });
+    const observer = new ResizeObserver(syncScroll);
     observer.observe(node);
     if (transcriptContent.current) observer.observe(transcriptContent.current);
     return () => observer.disconnect();
-  }, []);
+  }, [syncScroll]);
 
   useEffect(() => {
     let stopped = false, busy = false, metadataBusy = false, reloadLatest = false;
@@ -267,6 +270,7 @@ export function ExistingSessionPanel({ client, threadId, active = true, onReturn
       if (busy) { if (mode !== "older") reloadLatest = true; return; }
       const readId = ++readVersion, connectionAtRead = connectionVersion;
       busy = true; if (mode !== "sync") setLoading(true); failedMode.current = mode;
+      if (mode === "older") follow.current = false;
       // Keep changes received during the read, including updates to existing IDs.
       const liveBeforeRead = new Map(liveItems.current);
       const previousIds = new Set(messagesRef.current.filter(message => !message.delivery).map(message => message.id));
@@ -297,7 +301,8 @@ export function ExistingSessionPanel({ client, threadId, active = true, onReturn
         }
         conversationVersion.current = result.conversationVersion ?? conversationVersion.current;
         setVisibleVersion(result.conversationVersion);
-        if (mode !== "sync") { anchor.current = before; follow.current = refreshed ? reset.following : mode === "latest"; }
+        if (mode !== "sync") anchor.current = before;
+        if (mode === "latest") follow.current = refreshed ? reset.following : true;
         if (result.readOnly) {
           setRetired(previous => {
             if (!result.pageVersion) return previous;
@@ -444,11 +449,19 @@ export function ExistingSessionPanel({ client, threadId, active = true, onReturn
     <div className="relative flex min-h-0 flex-1 flex-col">
     <div ref={scroll} aria-label={t("Session history")} onScroll={event => {
       if (!active || shownMessageTarget || !event.currentTarget.clientHeight) return;
-      const node = event.currentTarget, movingUp = node.scrollTop < lastTop.current;
-      follow.current = node.scrollHeight - node.scrollTop - node.clientHeight <= 60;
-      setShowLatest(!follow.current);
-      lastTop.current = node.scrollTop;
-      if (movingUp && node.scrollTop < 80) void load.current?.("older");
+      const node = event.currentTarget;
+      const end = bottom(node);
+      const top = Math.min(end, Math.max(0, node.scrollTop));
+      // Browsers can clamp the previous offset when the viewport grows or
+      // the transcript shrinks. Only movement away from that offset pauses follow.
+      const previous = Math.min(end, lastTop.current);
+      const movingUp = top < previous;
+      const atBottom = end - top <= BOTTOM_TOLERANCE;
+      if (movingUp && !atBottom) follow.current = false;
+      else if (top > previous && atBottom) follow.current = true;
+      setShowLatest(!follow.current && !atBottom);
+      lastTop.current = top;
+      if (movingUp && top < 80) void load.current?.("older");
     }} onWheel={event => {
       if (event.deltaY < 0 && event.currentTarget.scrollTop < 80) void load.current?.("older");
     }} onTouchStart={event => { touchY.current = event.touches[0]?.clientY ?? 0; }} onTouchMove={event => {
@@ -473,10 +486,8 @@ export function ExistingSessionPanel({ client, threadId, active = true, onReturn
       </div>
     </div>
     {showLatest ? <button aria-label={t("Go to latest message")} onClick={() => {
-      const node = scroll.current;
-      if (!node) return;
-      follow.current = true; node.scrollTop = Math.max(0, node.scrollHeight - node.clientHeight);
-      lastTop.current = node.scrollTop; setShowLatest(false);
+      follow.current = true;
+      syncScroll();
     }} className="absolute bottom-3 left-1/2 z-10 min-h-10 -translate-x-1/2 rounded-full border border-white/20 bg-[#243346] px-4 text-xs text-white shadow-xl hover:bg-[#30445c]">{t("↓ Latest messages")}</button> : null}
     </div>
     {data?.runtime === "office" ? <OfficeCodexAccount client={client} quiet /> : null}

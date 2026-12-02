@@ -292,7 +292,11 @@ describe("existing session history pagination", () => {
   });
   it("loads one older chunk on upward scroll, blocks overlapping requests, and preserves the viewport when prepending", async () => {
     const older = deferred(); let pages = 0;
-    const call = vi.fn((method: string) => method === "session.inspect" ? Promise.resolve(metadata()) : ++pages === 1 ? Promise.resolve(page("latest", "older")) : older.promise);
+    const call = vi.fn((method: string) => {
+      if (method === "session.inspect") return Promise.resolve(metadata());
+      if (method === "session.history") return ++pages === 1 ? Promise.resolve(page("latest", "older")) : older.promise;
+      return Promise.resolve({});
+    });
     render(React.createElement(ExistingSessionPanel, { client: { call }, threadId: "original" }));
     await screen.findByText("latest");
     const scroller = screen.getByLabelText("Session history"); let height = 1000;
@@ -320,15 +324,66 @@ describe("existing session history pagination", () => {
     await act(async () => events.emit({ event: "session.stream", payload: { connected: true, version: 0, threadId: "original", subscriptionId, activeTurnId: null, approvals: [], items: [] } }));
     const scroller = screen.getByLabelText("Session history");
     Object.defineProperty(scroller, "scrollHeight", { get: () => height });Object.defineProperty(scroller, "clientHeight", { value: 400 });
-    scroller.scrollTop = 400;fireEvent.scroll(scroller);
     const push = (version: number) => events.emit({ event: "session.stream", payload: { connected: true, version, threadId: "original", subscriptionId, activeTurnId: null, approvals: [], items: [{ id: "live", content: `live ${version}`, role: "assistant", phase: "final_answer", status: "inProgress" }] } });
-    await act(async () => push(1));expect(scroller.scrollTop).toBe(400);
+    await act(async () => push(1));expect(scroller.scrollTop).toBe(1000);
+    scroller.scrollTop = 400;fireEvent.scroll(scroller);
+    await act(async () => push(2));expect(scroller.scrollTop).toBe(400);
     expect(screen.getByRole("button", { name: "Go to latest message" })).toBeTruthy();
     const reads = call.mock.calls.filter(([method]) => method === "session.history").length;
     fireEvent.click(screen.getByRole("button", { name: "Go to latest message" }));
     expect(scroller.scrollTop).toBe(1000);expect(screen.queryByRole("button", { name: "Go to latest message" })).toBeNull();
-    height = 1600;await act(async () => push(2));expect(scroller.scrollTop).toBe(1200);
+    height = 1600;await act(async () => push(3));expect(scroller.scrollTop).toBe(1200);
     expect(call.mock.calls.filter(([method]) => method === "session.history")).toHaveLength(reads);
+  });
+  it("keeps following after Enter and layout changes, and resumes after scrolling back", async () => {
+    const events = sessionEvents();
+    let subscriptionId = "", height = 1200, viewport = 400;
+    const call = vi.fn(async (method: string, params: unknown) => {
+      if (method === "session.inspect") return { ...metadata(), controlsAvailable: true };
+      if (method === "session.history") return page("latest", null);
+      if (method === "session.subscribe") subscriptionId = (params as { subscriptionId: string }).subscriptionId;
+      if (method === "session.send") return { status: "started", turnId: "reply-turn" };
+      return {};
+    });
+    render(React.createElement(ExistingSessionPanel, { client: { call, onEvent: events.onEvent }, threadId: "original" }));
+    await screen.findByText("latest");
+    const scroller = screen.getByLabelText("Session history");
+    Object.defineProperty(scroller, "scrollHeight", { get: () => height });
+    Object.defineProperty(scroller, "clientHeight", { get: () => viewport });
+    const push = (version: number, content: string, activeTurnId: string | null = "reply-turn") =>
+      act(async () => events.emit({ event: "session.stream", payload: { connected: true, version, threadId: "original",
+        subscriptionId, activeTurnId, approvals: [], items: [{ id: "live", turnId: "reply-turn", content,
+          role: "assistant", phase: "final_answer", status: "inProgress" }] } }));
+    await push(0, "Earlier reply", null);
+    expect(scroller.scrollTop).toBe(800);
+
+    const input = screen.getByRole("textbox", { name: "Send to session" });
+    fireEvent.change(input, { target: { value: "New request" } });
+    await act(async () => fireEvent.keyDown(input, { key: "Enter", code: "Enter" }));
+    expect(call.mock.calls.filter(([method]) => method === "session.send")).toHaveLength(1);
+
+    // The browser clamps the offset as the composer shrinks. A queued scroll
+    // event can arrive after the transcript grows, before its resize callback.
+    viewport = 460;
+    scroller.scrollTop = 740;
+    fireEvent.scroll(scroller);
+    height = 1500;
+    fireEvent.scroll(scroller);
+    await push(1, "Streaming reply");
+    expect(scroller.scrollTop).toBe(1040);
+    expect(screen.queryByRole("button", { name: "Go to latest message" })).toBeNull();
+
+    scroller.scrollTop = 1020;
+    fireEvent.scroll(scroller);
+    height = 1600;
+    await push(2, "Longer streamed reply");
+    expect(scroller.scrollTop).toBe(1020);
+
+    scroller.scrollTop = 1140;
+    fireEvent.scroll(scroller);
+    height = 1700;
+    await push(3, "Complete reply");
+    expect(scroller.scrollTop).toBe(1240);
   });
   it("ignores a previous session's late history response", async () => {
     const late = deferred(); const call = vi.fn((method: string, p: unknown) => {
