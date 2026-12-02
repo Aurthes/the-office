@@ -47,6 +47,52 @@ it("queue ACK is not a turn ACK; exact native item later settles and archives th
   expect(f.queue.hasNativeInput("head")).toBe(false);
   expect(f.send).toHaveBeenCalledTimes(1);
 });
+it("settles a task notice after the task changes while the notice is queued", async () => {
+  const f = fixture();
+  f.sources.push({
+    id: "notice", recipient: "head", taskId: "task", phaseId: "phase", handoffId: "handoff",
+    state: "pending", hash: "at-dispatch",
+  });
+  f.send.mockResolvedValueOnce({ status: "queued", queueId: "native-q" } as never);
+  await f.queue.flush();
+  const batchId = f.queue.incoming("head").messages[0].batchId;
+  f.sources[0].hash = "after-task-edit";
+  expect(f.queue.incoming("head").messages[0].state).toBe("queued");
+
+  f.queue.observe("head", batchId, { turnId: "actual" });
+
+  expect(f.queue.incoming("head").messages).toEqual([]);
+  expect(f.queue.incoming("head", undefined, ["notice"]).settled).toMatchObject([
+    { uid: "notice", state: "sent", result: { turnId: "actual" } },
+  ]);
+  expect(f.send).toHaveBeenCalledTimes(1);
+});
+it("clears an old unconfirmed task card only when its archived turn matches the original notice", async () => {
+  const f = fixture();
+  const source = {
+    id: "notice", recipient: "head", taskId: "task", phaseId: "phase", handoffId: "handoff",
+    state: "uncertain", hash: "current", error: "Source changed after dispatch",
+  };
+  f.sources.push(source);
+  const receipt = { id: "notice", recipient: "head", state: "sent", batchId: "batch", result: { turnId: "actual" } };
+  const batch = {
+    id: "batch", recipient: "head", state: "sent", result: { turnId: "actual" },
+    members: [{ ...source, phaseId: "other", hash: "original" }],
+  };
+  f.queue.archive.put([["source", receipt], ["batch", batch]]);
+  const restored = new OfficeDelivery(f.options);
+  await restored.flush();
+  expect(restored.incoming("head").messages[0].state).toBe("uncertain");
+
+  batch.members[0].phaseId = "phase";
+  f.queue.archive.put([["batch", batch]]);
+  await restored.flush();
+
+  expect(restored.incoming("head").messages).toEqual([]);
+  expect(restored.summary("head").uncertain).toBe(0);
+  expect(source.error).toBeUndefined();
+  expect(f.send).not.toHaveBeenCalled();
+});
 it("retries retain the immutable original and reject a changed payload", async () => {
   const f = fixture(); f.queue.close();
   f.queue.enqueue(f.input("one", { context: { taskId: "original" } }));

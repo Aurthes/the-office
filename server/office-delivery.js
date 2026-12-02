@@ -6,6 +6,10 @@ const { refreshIntent } = require("./codex-refresh-intent");
 const { DeliveryReceipts, compactReceipt } = require("./office-delivery-receipts");
 
 const hash = value => crypto.createHash("sha256").update(JSON.stringify(value)).digest("hex");
+function sameTaskNotice(original, current) {
+  return original.id === current.id && original.recipient === current.recipient &&
+    original.taskId === current.taskId && original.phaseId === current.phaseId && original.handoffId === current.handoffId;
+}
 function urgency(input) {
   const value = input.urgency === undefined ? "normal" : input.urgency;
   if (!["normal", "urgent"].includes(value)) throw new Error("Choose normal or urgent delivery");
@@ -170,7 +174,7 @@ class OfficeDelivery {
   }
   current(member) {
     if (!member.taskId) return this.data.messages[member.id];
-    return this.sources().find(source => source.taskId === member.taskId && source.handoffId === member.handoffId && source.id === member.id);
+    return this.sources().find(source => sameTaskNotice(member, source));
   }
   apply(batch) {
     if (batch.appliedState === batch.state) return;
@@ -179,7 +183,10 @@ class OfficeDelivery {
       const current = this.current(member);
       if (!current || (current.state === batch.state && current.error === batch.error)) continue; // A recalled/replaced handoff remains historical.
       changed = true;
-      if (current.hash !== member.hash) {
+      // The task can advance after dispatch. A turn receipt confirms the same
+      // notice even when its current task metadata has a different hash.
+      const acceptedNotice = member.taskId && batch.state === "sent" && batch.result?.turnId;
+      if (!acceptedNotice && current.hash !== member.hash) {
         if (member.taskId) this.update(member, "uncertain", "Source changed after dispatch; inspect its original delivery receipt");
         continue;
       }
@@ -265,6 +272,18 @@ class OfficeDelivery {
       }
       this.apply(batch);
     }
+    let changed = false;
+    for (const source of this.sources()) {
+      if (source.recipient !== recipient || source.state !== "uncertain") continue;
+      const receipt = this.archive.get("source", source.id);
+      if (receipt?.recipient !== recipient || receipt.state !== "sent" || !receipt.result?.turnId) continue;
+      const batch = this.archive.get("batch", receipt.batchId);
+      if (batch?.recipient !== recipient || batch.state !== "sent" || batch.result?.turnId !== receipt.result.turnId ||
+          !batch.members.some(member => sameTaskNotice(member, source))) continue;
+      this.update(source, "sent");
+      changed = true;
+    }
+    if (changed) this.changed(recipient);
   }
   hasNativeInput(recipient) {
     return Object.values(this.data.batches).some(row => row.recipient === recipient && ["queued", "sending", "uncertain"].includes(row.state));
