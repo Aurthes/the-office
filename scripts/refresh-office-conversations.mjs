@@ -12,7 +12,8 @@ const ownFile = fileURLToPath(import.meta.url);
 const atomic = (file, value) => { const tmp = file + ".tmp"; fs.writeFileSync(tmp, JSON.stringify(value, null, 2) + "\n", { mode: 0o600 }); fs.renameSync(tmp, file); };
 
 export async function runBatch({ call, plan, save }) {
-  const result = { runId: plan.runId, mode: plan.mode, startedAt: Date.now(), status: "running", targets: [] };
+  const refreshPolicy = { replaceEmpty: true, keepTerminal: true, continueScheduled: true };
+  const result = { runId: plan.runId, mode: plan.mode, refreshPolicy, startedAt: Date.now(), status: "running", targets: [] };
   save(result);
   const inventory = await call("office.snapshot", {});
   const selected = plan.targets?.length ? inventory.agents.filter(row => plan.targets.includes(row.id)) : inventory.agents;
@@ -28,7 +29,7 @@ export async function runBatch({ call, plan, save }) {
     try {
       const before = await call("session.refresh.status", { actorId: plan.actorId, threadId: row.id });
       target.before = { version: before.conversationVersion, nativeThreadId: before.nativeThreadId, stateRevision: before.stateRevision }; save(result);
-      target.operation = await call("session.refresh.maintenance", { actorId: plan.actorId, threadId: row.id, requestId, mode: plan.mode, resultPath: plan.resultPath });
+      target.operation = await call("session.refresh.maintenance", { actorId: plan.actorId, threadId: row.id, requestId, mode: plan.mode, refreshPolicy, resultPath: plan.resultPath });
       target.status = target.operation.status;
       const after = await call("session.refresh.status", { actorId: plan.actorId, threadId: row.id, requestId });
       target.after = { version: after.conversationVersion, nativeThreadId: after.nativeThreadId, stateRevision: after.stateRevision, operation: after.operation };

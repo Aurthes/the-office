@@ -87,7 +87,7 @@ try {
   const callsAfter=rows(),interrupted=callsAfter.filter(row=>row.method==='turn/interrupt');assert.equal(interrupted.length,2);
   const busyResult=target(busy);const nativeInput=callsAfter.find(row=>row.method==='turn/start'&&row.params.clientUserMessageId===busyResult.operation.continuation.requestId);assert(nativeInput);assert(JSON.stringify(nativeInput.params.input).includes('read-only history'));
   const count=callsAfter.filter(row=>row.method==='thread/start').length;
-  await client.call('session.refresh.maintenance',{actorId:actor,threadId:busy,requestId:busyResult.requestId,mode:'include-busy',resultPath:receipt.resultPath});assert.equal(rows().filter(row=>row.method==='thread/start').length,count);
+  await client.call('session.refresh.maintenance',{actorId:actor,threadId:busy,requestId:busyResult.requestId,mode:'include-busy',refreshPolicy:result.refreshPolicy,resultPath:receipt.resultPath});assert.equal(rows().filter(row=>row.method==='thread/start').length,count);
   evidence.result=result;evidence.selfController={launcherExited:true,controllerPid:receipt.pid,invokerLast:true};evidence.originalQuestionPreserved=true;evidence.nativeCounts={interrupts:interrupted.length,candidates:count-4};evidence.status='passed';
 } catch(error){evidence.status='failed';evidence.error=error.stack;process.exitCode=1}
 finally {

@@ -17,7 +17,7 @@ function fixture(busy = false) {
   let reasons=[];
   const refresh=new CodexSessionRefresh({store,native,controls,states:{read:()=>saved},facts:()=>reasons,context:{packet:()=>({items:[{type:'developerMessage',content:[{type:'text',text:'saved state/task/identity'}]}]}),taskIds:()=>[]},committed:()=>Object.assign(state,{lastTurnId:null,activeTurnId:null,turnStatus:null,turnVersion:state.turnVersion+1})});
   const maintenance=new CodexMaintenanceRefresh({refresh,replyContext:{current:()=>origin},account:async()=>({loggedIn:true})});
-  const input={actorId:'worker',threadId:'worker',requestId:'operation',mode:'include-busy',resultPath:'/private/run/result.json'};
+  const input={actorId:'worker',threadId:'worker',requestId:'operation',mode:'include-busy',refreshPolicy:{replaceEmpty:true,keepTerminal:true,continueScheduled:true},resultPath:'/private/run/result.json'};
   const f={row,state,starts,calls,refresh,maintenance,input,origin,saved,block:value=>{reasons=value}};return f;
 }
 test('idle advances once and retains employee, State and read-only history without a model turn',async()=>{
@@ -35,6 +35,12 @@ test('batch replaces an existing conversation even when it has no turns', async 
   assert.equal(f.row.codexThreadId, 'new');
   assert.deepEqual(f.row.previousConversations[0].turnIds, []);
   assert.equal(f.starts.length, 0);
+  const legacy = fixture();
+  legacy.emptyHistory = true;
+  delete legacy.input.refreshPolicy;
+  const unchanged = await legacy.maintenance.request(legacy.input);
+  assert.equal(unchanged.noChange, true);
+  assert.equal(legacy.row.codexThreadId, 'old');
 });
 test('busy interrupts the observed turn, commits once, sends one control continuation with original Q/source',async()=>{
   const f=fixture(true);f.state.retry={};const result=await f.maintenance.request(f.input);
@@ -56,6 +62,7 @@ test('settles scheduled ownership only after a native continuation starts', asyn
   const result = await f.maintenance.request(f.input);
   assert.equal(result.status, 'completed');
   assert.deepEqual(settled, ['continued']);
+  assert.throws(() => f.maintenance.request({ ...f.input, refreshPolicy: { continueScheduled: false } }), /request ID conflict/);
 });
 test('idle-only and non-turn blockers do not interrupt or create candidates',async()=>{
   for(const kind of ['idle-only','voice','unknown']){
@@ -86,7 +93,7 @@ test('CLI snapshots selected inventory, runs invoker last, reads after loss with
     if(method==='session.refresh.status')return {conversationVersion:1,nativeThreadId:'old',stateRevision:0};
     mutations.push(p);if(p.threadId==='busy')throw Error('lost transport');return {status:p.threadId==='blocked'?'blocked':'completed'};
   }});
-  assert.deepEqual(mutations.map(p=>p.threadId),['busy','blocked','self']);assert(mutations.every(p=>p.mode==='include-busy'));assert.equal(result.targets[0].status,'uncertain');assert.equal(result.targets[1].status,'blocked');assert.equal(result.status,'finished');assert(saved.some(value=>value.targets.some(t=>t.status==='requesting')));
+  assert.deepEqual(mutations.map(p=>p.threadId),['busy','blocked','self']);assert(mutations.every(p=>p.mode==='include-busy'));assert.deepEqual(mutations[0].refreshPolicy,{replaceEmpty:true,keepTerminal:true,continueScheduled:true});assert.equal(result.targets[0].status,'uncertain');assert.equal(result.targets[1].status,'blocked');assert.equal(result.status,'finished');assert(saved.some(value=>value.targets.some(t=>t.status==='requesting')));
 });
 
 test('pending automatic recovery continues once in include-busy but idle-only leaves it alone',async()=>{

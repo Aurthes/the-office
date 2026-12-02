@@ -2,6 +2,7 @@
 const crypto = require("node:crypto");
 const { version } = require("./codex-conversations");
 const terminal = value => ["completed", "failed", "interrupted"].includes(value);
+const policyKeys = ["replaceEmpty", "keepTerminal", "continueScheduled"];
 const fail = message => Object.assign(new Error(message), { nativeDispatchPrevented: true });
 
 // Finite maintenance adapter around the existing refresh transaction. No tool or
@@ -23,7 +24,16 @@ class CodexMaintenanceRefresh {
     if (!p.actorId || !refresh.store.get(p.actorId)) throw Error("Choose the invoking Office employee");
     if (!/^[a-zA-Z0-9_-]{1,80}$/.test(p.requestId || "")) throw Error("Choose a stable maintenance request ID (1–80 letters, digits, _ or -)");
     if (!["include-busy", "idle-only"].includes(p.mode)) throw Error("Choose include-busy or idle-only");
-    const hash = crypto.createHash("sha256").update(JSON.stringify([p.actorId, p.mode, p.resultPath || null])).digest("hex");
+    const requested = p.refreshPolicy;
+    if (requested !== undefined && (!requested || typeof requested !== "object" || Array.isArray(requested)
+        || Object.keys(requested).some(key => !policyKeys.includes(key) || typeof requested[key] !== "boolean"))) {
+      throw Error("Refresh policy accepts boolean replaceEmpty, keepTerminal and continueScheduled choices");
+    }
+    const refreshPolicy = requested === undefined ? undefined
+      : Object.fromEntries(policyKeys.map(key => [key, requested[key] === true]));
+    const identity = [p.actorId, p.mode, p.resultPath || null];
+    if (refreshPolicy) identity.push(refreshPolicy);
+    const hash = crypto.createHash("sha256").update(JSON.stringify(identity)).digest("hex");
     const old = row.refreshOperations?.[p.requestId];
     if (old) {
       if (!old.maintenance || old.maintenanceHash !== hash) throw Error("Maintenance request ID conflict");
@@ -32,7 +42,7 @@ class CodexMaintenanceRefresh {
     if (refresh.held(row.id) || row.refreshNextRequest) return Promise.resolve({ status: "blocked", reasons: ["Another refresh or reserved continuation owns this employee"] });
     const fence = { id: p.requestId, employeeId: row.id, mode: "manual", maintenance: true, taskIds: new Set(), hash, cancelled: false, boundary: refresh.inputBoundary(row.id), pendingRetry: Boolean(refresh.controls.state(row.id).retry) };
     refresh.fences.set(row.id, fence);
-    const op = { id: p.requestId, maintenance: true, maintenanceHash: hash, mode: "manual", selectionMode: p.mode,
+    const op = { id: p.requestId, maintenance: true, maintenanceHash: hash, mode: "manual", selectionMode: p.mode, ...(refreshPolicy ? { refreshPolicy } : {}),
       status: "waiting", startedAt: this.now(), oldVersion: version(row), oldNativeThreadId: row.codexThreadId || null,
       continuationRequestId: p.requestId + "-continue", resultPath: p.resultPath || null };
     try { refresh.put(row, op); }
@@ -51,7 +61,7 @@ class CodexMaintenanceRefresh {
     const finish = (status, extra) => refresh.put(row, { ...row.refreshOperations[op.id], status, finishedAt: this.now(), ...extra });
     let interrupted = false, settleScheduledRun;
     try {
-      const reasons = await refresh.blockers(id, { maintenance: true }, true, "manual");
+      const reasons = await refresh.blockers(id, { refreshPolicy: op.refreshPolicy }, true, "manual");
       const state = controls.state(id), boundary = fence.boundary, origin = this.replyContext.current(id);
       const guard = () => {
         const current = refresh.inputBoundary(id);
@@ -75,7 +85,7 @@ class CodexMaintenanceRefresh {
         op.oldTurnId = active; op.interruptRequestedAt = this.now(); refresh.put(row, { ...op, phase: "interrupting", originContext: origin });
         // Recheck the exact observed turn after all async preflight work.
         if (controls.state(id).activeTurnId !== active) throw fail("Execution changed before interruption");
-        settleScheduledRun = this.schedules?.holdForRefresh(id, active);
+        if (op.refreshPolicy?.continueScheduled) settleScheduledRun = this.schedules?.holdForRefresh(id, active);
         await controls.client.call("turn/interrupt", { threadId: id, turnId: active });
         const until = this.now() + 30000;
         while (true) {
@@ -90,7 +100,7 @@ class CodexMaintenanceRefresh {
       guard();
       const snap = refresh.snapshot(id);
       const adapter = {
-        maintenance: true,
+        refreshPolicy: op.refreshPolicy,
         operation: { ...row.refreshOperations[op.id], originContext: origin, interruption: active ? { turnId: active, status: controls.state(id).turnStatus } : null },
         // No pending input/inbox allowances. Maintenance cannot consume them.
         allowsUser: () => false, ownsUserClaim: () => false, allowsInbox: () => false,
