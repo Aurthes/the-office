@@ -70,6 +70,53 @@ test("rejects unauthenticated and cross-origin writes, unknown departments, enco
   }
 });
 
+test("replaces one file in place while readers keep a coherent generation", { timeout: 5000 }, async t => {
+  const { request, post, restart, origin, root } = await fixture(t, { maxEntries: 1, maxTotal: 128 });
+  const old = "<title>Old DAG</title><a href='guide.md'>Guide</a>";
+  const next = "<title>New DAG</title><a href='guide.md#resources'>Resource contract</a>";
+  const { entry } = await (await post(A + "?name=dag.html", "application/octet-stream", old)).json();
+  const item = A + "/" + entry.id;
+  const put = (scope, body, from = origin, authorized = true) => request(scope, {
+    method: "PUT", headers: { origin: from, "content-type": "application/octet-stream" }, body,
+  }, authorized);
+  assert.equal((await put(item, next, origin, false)).status, 401);
+  assert.equal((await put(item, next, "https://evil.example")).status, 403);
+  assert.equal((await put(B + "/" + entry.id, next)).status, 404);
+  assert.equal((await put(item, "x".repeat(129))).status, 507);
+  assert.equal(await (await request(item)).text(), old);
+
+  const rename = fs.renameSync;
+  const metadata = path.join(root, A, entry.id, "entry.json");
+  fs.renameSync = (source, target) => {
+    if (target === metadata) throw new Error("fixture commit failure");
+    return rename(source, target);
+  };
+  try { assert.equal((await put(item, next)).status, 503); }
+  finally { fs.renameSync = rename; }
+  assert.equal(await (await request(item)).text(), old);
+
+  const [update, ...reads] = await Promise.all([
+    put(item, next), ...Array.from({ length: 8 }, () => request(item + "?format=json")),
+  ]);
+  assert.equal(update.status, 200);
+  for (const read of reads) {
+    assert.equal(read.status, 200);
+    const { title, content } = await read.json();
+    assert.equal(content, title === "Old DAG" ? old : next);
+    assert.ok(["Old DAG", "New DAG"].includes(title));
+  }
+  restart();
+  const rows = (await (await request(A)).json()).entries;
+  assert.equal(rows.length, 1);
+  assert.deepEqual(rows[0], { ...entry, size: Buffer.byteLength(next), title: "New DAG", sha256: rows[0].sha256 });
+  assert.notEqual(rows[0].sha256, entry.sha256);
+  assert.equal(await (await request(item)).text(), next);
+  const preview = await request(item + "?preview=1");
+  assert.match(preview.headers.get("content-security-policy"), /sandbox allow-scripts/);
+  assert.equal(await preview.text(), next);
+  assert.equal((await (await put(item, next)).json()).alreadySaved, true);
+});
+
 test("bounds size, total capacity and concurrent uploads; aborted and crash-staged entries never publish", async t => {
   const { root, request, post, restart, port, origin } = await fixture(t, { maxFile: 8, maxTotal: 32, maxEntries: 5 });
   assert.equal((await post(A + "?name=large", "application/octet-stream", "123456789")).status, 413);

@@ -20,6 +20,7 @@ const fail = (status, message) => { throw Object.assign(new Error(message), { st
 const missing = () => fail(404, "Library entry unavailable.");
 const invalid = () => fail(400, "Invalid library entry.");
 const readFlags = fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK;
+const contentPath = (folder, entry) => path.join(folder, entry.id, entry.generation ? "content-" + entry.generation : "content");
 
 function managedDepartments() {
   return new Promise((resolve, reject) => {
@@ -91,7 +92,11 @@ function rowAt(folder, id) {
     if (entry.id !== id || typeof entry.createdAt !== "string") throw new Error("Invalid library record");
     const fields = { id, name: displayName(entry.name), createdAt: entry.createdAt };
     if (entry.kind === "link") return { ...fields, kind: "link", url: externalLink(entry.url) };
-    if (entry.kind === "file" && Number.isSafeInteger(entry.size) && entry.size >= 0 && entry.size <= 20 * MiB) return { ...fields, kind: "file", size: entry.size, ...(typeof entry.sha256 === "string" && /^[a-f0-9]{64}$/.test(entry.sha256) ? {sha256:entry.sha256} : {}) };
+    if (entry.kind === "file" && Number.isSafeInteger(entry.size) && entry.size >= 0 && entry.size <= 20 * MiB &&
+        (entry.generation === undefined || (typeof entry.generation === "string" && UUID.test(entry.generation)))) {
+      return { ...fields, kind: "file", size: entry.size, ...(typeof entry.sha256 === "string" && /^[a-f0-9]{64}$/.test(entry.sha256) ? {sha256:entry.sha256} : {}),
+        ...(entry.generation ? { generation: entry.generation } : {}) };
+    }
     throw new Error("Invalid library record");
   } finally { fs.closeSync(fd); }
 }
@@ -120,7 +125,7 @@ function createDepartmentLibrary({
     const key=folder+'/'+entry.id;
     if(!legacyHashes.has(key)) {
       const pending=(async()=>{
-        const file=regular(path.join(directory(path.join(folder,entry.id)),"content"));
+        const file=regular(contentPath(folder,entry));
         if(file.size!==entry.size){fs.closeSync(file.fd);missing();}
         const hash=createHash('sha256');
         for await(const chunk of fs.createReadStream(null,{fd:file.fd}))hash.update(chunk);
@@ -131,10 +136,10 @@ function createDepartmentLibrary({
     }
     return legacyHashes.get(key);
   }
-  function capacity(entry) {
+  function capacity(entry, previous) {
     let count=0,occupied=0;
     for(const department of folders())for(const row of entries(department)){count++;if(row.kind==='file')occupied+=row.size;}
-    if(count>=maxEntries||occupied+(entry.kind==='file'?entry.size:0)>maxTotal)fail(507,"Library storage is full.");
+    if((!previous && count>=maxEntries)||occupied-(previous?.size ?? 0)+(entry.kind==='file'?entry.size:0)>maxTotal)fail(507,"Library storage is full.");
   }
   async function remove(folder,id) {
     return mutate(folder,async()=>{
@@ -160,13 +165,13 @@ function createDepartmentLibrary({
       if (item.isDirectory() && (departmentId(item.name) || (companyEnabled && item.name === companyFolder))) yield path.join(root, item.name);
     }
   }
-  function describeFile(folder, entry) {
+  function describeFile(folder, { generation, ...entry }, openedFile) {
     if(entry.kind !== 'file')return entry;
     let file;
-    try { file=regular(path.join(folder,entry.id,'content'));if(file.size!==entry.size||file.size>maxFile)return entry;
+    try { file=openedFile || regular(contentPath(folder,{ ...entry, generation }));if(file.size!==entry.size||file.size>maxFile)return entry;
       const bytes=Buffer.alloc(Math.min(file.size,65536));fs.readSync(file.fd,bytes,0,bytes.length,0);
       return {...entry,...documentInfo(entry.name,bytes.toString('utf8'))};
-    }catch{return entry;}finally{if(file)fs.closeSync(file.fd);}
+    }catch{return entry;}finally{if(file&&!openedFile)fs.closeSync(file.fd);}
   }
   function initialize() {
     directory(root, true);
@@ -187,14 +192,14 @@ function createDepartmentLibrary({
       if (item.isDirectory() && UUID.test(item.name)) yield rowAt(folder, item.name);
     }
   }
-  async function save(req, folder, url) {
+  async function save(req, folder, url, replacementId) {
     const contentType = req.headers["content-type"];
     const isFile = contentType === "application/octet-stream";
-    if (!isFile && contentType !== "application/json") fail(415, "Unsupported library upload.");
+    if (!isFile && (replacementId || contentType !== "application/json")) fail(415, "Unsupported library upload.");
     const limit = isFile ? maxFile : 8192;
     const length = req.headers["content-length"];
     if (length !== undefined && (!/^\d+$/.test(length) || Number(length) > limit)) fail(413, "File or link is too large.");
-    const name = isFile ? displayName(url.searchParams.get("name")) : null;
+    const name = isFile && !replacementId ? displayName(url.searchParams.get("name")) : null;
     const reservation = isFile ? Number(length ?? limit) : 0;
     if (writes >= 3) fail(429, "Library uploads are busy. Try again shortly.");
     writes++;
@@ -224,6 +229,26 @@ function createDepartmentLibrary({
         entry = { id, name: displayName(input?.name || new URL(link).hostname), kind: "link", url: link, createdAt };
       }
       return await mutate(folder,async()=>{
+        if (replacementId) {
+          let previous;
+          try { previous = rowAt(folder, replacementId); }
+          catch (error) { if (error.code === "ENOENT") missing(); throw error; }
+          if (previous.kind !== "file") missing();
+          if (previous.sha256 === entry.sha256) return { entry: describeFile(folder, previous), alreadySaved: true };
+          const updated = { ...previous, size: entry.size, sha256: entry.sha256, generation: id };
+          capacity(updated, previous);
+          const metadata = path.join(staging, "entry.json");
+          fs.writeFileSync(metadata, JSON.stringify(updated), { flag: "wx", mode: 0o600, flush: true });
+          const next = contentPath(folder, updated);
+          fs.renameSync(path.join(staging, "content"), next);
+          // Readers open the selected generation before yielding. Publishing
+          // its metadata is the single point at which new readers switch.
+          try { fs.renameSync(metadata, path.join(folder, replacementId, "entry.json")); }
+          catch (error) { try { fs.unlinkSync(next); } catch {} throw error; }
+          legacyHashes.delete(folder + "/" + replacementId);
+          try { fs.unlinkSync(contentPath(folder, previous)); } catch {}
+          return { entry: describeFile(folder, updated), alreadySaved: false };
+        }
         for(const existing of entries(folder)) {
           if(existing.kind!==entry.kind)continue;
           const equal=entry.kind==='link'?existing.url===entry.url:existing.size===entry.size&&await fileHash(folder,existing)===entry.sha256;
@@ -246,24 +271,25 @@ function createDepartmentLibrary({
   }
   async function serve(req, res, url, department, id) {
     if ((department === null ? !companyEnabled : !departmentId(department)) || (id && !UUID.test(id))) missing();
-    if (req.method !== "GET" && (req.method !== "POST" || id) && (req.method !== "DELETE" || !id)) fail(405, "Method not allowed.");
+    if (req.method !== "GET" && (id ? !["PUT", "DELETE"].includes(req.method) : req.method !== "POST")) fail(405, "Method not allowed.");
     // Studio's proxy and access gates authenticate the request before this handler.
     // Their Origin policy rejects mismatches. The write additionally requires Origin.
-    if (["POST","DELETE"].includes(req.method) && !req.headers.origin) fail(403, "Library writes must come from this Office.");
+    if (["POST","PUT","DELETE"].includes(req.method) && !req.headers.origin) fail(403, "Library writes must come from this Office.");
     if (department !== null) await authorize(department);
     initialize();
     const folder = path.join(root, department ?? companyFolder);
     if (req.method === "POST") { const result=await save(req,folder,url);return json(res,result.alreadySaved?200:201,result); }
+    if (req.method === "PUT") return json(res,200,await save(req,folder,url,id));
     if (req.method === "DELETE") return json(res,200,await remove(folder,id));
     if (!id) return json(res, 200, { entries: [...entries(folder)].map(entry=>describeFile(folder,entry)).sort((a, b) => b.createdAt.localeCompare(a.createdAt)) });
     let file, entry;
     try {
       entry = rowAt(directory(folder), id);
       if (entry.kind !== "file") missing();
-      file = regular(path.join(folder, id, "content"));
+      file = regular(contentPath(folder, entry));
     } catch (error) { if (error.code === "ENOENT" || error.code === "ELOOP") missing(); throw error; }
     if (file.size !== entry.size) { fs.closeSync(file.fd); missing(); }
-    const info=describeFile(folder,entry);
+    const info=describeFile(folder,entry,file);
     if(url.searchParams.get('format')==='json') {
       try {if(!info.previewKind)fail(415,'Preview unavailable for this file. Download it instead.');
         const bytes=await new Promise((resolve,reject)=>fs.readFile(file.fd,(error,bytes)=>error?reject(error):resolve(bytes)));if(bytes.length!==entry.size)missing();
