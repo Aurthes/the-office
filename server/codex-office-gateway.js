@@ -42,6 +42,7 @@ const { CodexMessageSearch } = require("./codex-message-search");
 const { OfficeCompany, WORKFLOW, TASK_WORKFLOW } = require("./office-company");
 const { OfficeDelegation, taskNotification, directMessage } = require("./office-delegation");
 const { OfficeReplyContext, taskReplyContext, sourceOf } = require("./office-reply-context");
+const { libraryAccess } = require("./office-library-access");
 
 const token = process.env.CLAW3D_GATEWAY_TOKEN;
 if (!token) throw new Error("CLAW3D_GATEWAY_TOKEN is required");
@@ -334,6 +335,10 @@ const methods = {
   },
   "todo.organization": p => company.context(p.actorId, p),
   "todo.department_assets": p => company.departmentAssets(p),
+  "library.access": (p, ws) => {
+    if (!ws.localAgent) throw new Error("Use the Office agent Library tool.");
+    return libraryAccess(p, id => store.get(id), token, process.env.CLAW3D_STUDIO_PORT || 3033);
+  },
   "todo.company_tools": p => company.companyTools(p),
   "todo.recruit": p => company.recruit(p),
   "todo.delegate": p => delegation.delegate(p),
@@ -547,8 +552,8 @@ const server = http.createServer((req, res) => {
 const wss = new WebSocketServer({ server, maxPayload: 256 * 1024 });
 wss.on("connection", (ws, req) => {
   ws.pushIdentity = req.headers[PUSH_IDENTITY_HEADER];
-  ws.localMaintenance = ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress)
-    && req.headers["x-office-local-maintenance"] === "1" && !req.headers.origin;
+  ws.localAgent = ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress) && !req.headers.origin;
+  ws.localMaintenance = ws.localAgent && req.headers["x-office-local-maintenance"] === "1";
   let connected = false;
   const send = frame => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(frame)); };
   send({ type: "event", event: "connect.challenge", payload: { nonce: crypto.randomUUID() } });

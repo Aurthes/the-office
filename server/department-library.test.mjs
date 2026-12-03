@@ -6,6 +6,8 @@ import path from "node:path";
 import { test } from "node:test";
 import { createDepartmentLibrary } from "./department-library.js";
 import { createProxyBoundary } from "./proxy-boundary.js";
+import { allowsLibraryAccess, libraryAccess } from "./office-library-access.js";
+import { handle } from "./office-todo-mcp.js";
 const A = "11111111-1111-4111-8111-111111111111", B = "22222222-2222-4222-8222-222222222222";
 const token = "isolated-fixture-credential-value";
 const boundary = createProxyBoundary({ token, publicOrigins: ["https://office.example"] });
@@ -16,7 +18,7 @@ async function fixture(t, limits = {}) {
   const options = { root, lookupDepartments: async () => new Set([A, B]), ...limits };
   let library = createDepartmentLibrary(options);
   const server = http.createServer((req, res) => {
-    const rejected = boundary(req);
+    const rejected = allowsLibraryAccess(req, token) ? 0 : boundary(req);
     if (rejected) { res.writeHead(rejected).end(); return; }
     if (!library(req, res)) res.writeHead(404).end();
   });
@@ -232,4 +234,52 @@ test("company library uses the same write boundary and a separate persistent col
   assert.equal((await duplicate.json()).entry.id, entry.id);
   assert.equal((await fetch(route + "/" + entry.id, { method: "DELETE", headers: { ...headers, origin } })).status, 200);
   assert.equal((await (await request(A)).json()).entries.length, 1);
+});
+
+test("Office agents manage Library files by membership and retain the original entry ID", { timeout: 5000 }, async t => {
+  const { port } = await fixture(t, { companyEnabled: true });
+  const agents = new Map([
+    ["author", { projectId: A }], ["peer", { projectId: A }],
+    ["outsider", { projectId: B }], ["archived", { projectId: A, archived: true }],
+  ]);
+  const call = (method, input) => {
+    assert.equal(method, "library.access");
+    return libraryAccess(input, id => agents.get(id), token, port);
+  };
+  const grant = async (actorId, scope, action, extra = {}) => {
+    const result = await handle({ method: "tools/call", params: { name: "library_access", arguments: { actorId, scope, action, ...extra } } }, { call });
+    const content = result.content[0].text;
+    return result.isError ? content : JSON.parse(content);
+  };
+  function request(permission, body, query = "") {
+    return fetch(permission.url + query, {
+      method: permission.method, headers: { ...permission.headers, ...(body ? { "content-type": "application/octet-stream" } : {}) }, body,
+    });
+  }
+  const author = await grant("author", "department", "upload");
+  const saved = await request(author, "First version", "?name=plan.txt");
+  assert.equal(saved.status, 201);
+  const { entry } = await saved.json();
+  const peer = await grant("peer", "department", "replace", { entryId: entry.id });
+  assert.equal((await request(peer, "Peer revision")).status, 200);
+  const listing = await request(await grant("author", "department", "list"));
+  assert.deepEqual((await listing.json()).entries.map(item => item.id), [entry.id]);
+  const download = await request(await grant("author", "department", "download", { entryId: entry.id }));
+  assert.equal(await download.text(), "Peer revision");
+  assert.match(await grant("outsider", "department", "replace", { departmentId: A, entryId: entry.id }), /members/);
+  assert.match(await grant("archived", "company", "list"), /active/);
+  const outsideOwnScope = await grant("outsider", "department", "replace", { entryId: entry.id });
+  assert.equal((await request(outsideOwnScope, "Other department")).status, 404);
+  assert.equal((await request({ ...peer, method: "DELETE" })).status, 401);
+  assert.equal((await request({ ...peer, url: peer.url.replace(A, B) }, "Other department")).status, 401);
+  assert.equal((await request({ ...peer, headers: { ...peer.headers, "x-office-library-grant": peer.headers["x-office-library-grant"] + "x" } }, "Tampered")).status, 401);
+  const expired = libraryAccess({ actorId: "peer", scope: "department", action: "list" }, id => agents.get(id), token, port, Date.now() - 121_000);
+  assert.equal((await request(expired)).status, 401);
+
+  const companyUpload = await grant("author", "company", "upload");
+  const companyItem = (await (await request(companyUpload, "Company file", "?name=policy.txt")).json()).entry;
+  const companyPeer = await grant("outsider", "company", "replace", { entryId: companyItem.id });
+  assert.equal((await request(companyPeer, "Company revision")).status, 200);
+  const companyDelete = await grant("peer", "company", "delete", { entryId: companyItem.id });
+  assert.equal((await request(companyDelete)).status, 200);
 });

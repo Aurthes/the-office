@@ -4,6 +4,7 @@ const next = require("next");
 
 const { createBackendUpdates } = require("./codex-backend-updates");
 const { createDepartmentLibrary } = require("./department-library");
+const { allowsLibraryAccess } = require("./office-library-access");
 const { createInstallAssets } = require("./install-assets");
 const { createAccessGate } = require("./access-gate");
 const { createAccountMonitorProxy } = require("./account-monitor-proxy");
@@ -152,30 +153,20 @@ async function main() {
 
   const httpsCert = useHttps ? await generateHttpsCert() : null;
 
-  const createServer = () =>
-    useHttps
-      ? https.createServer(httpsCert, (req, res) => {
-          const rejected = proxyBoundary(req); if (rejected) { res.writeHead(rejected); res.end("Access rejected"); return; }
-          if (!sameOrigin(req)) { res.writeHead(403); res.end("Origin rejected"); return; }
-          if (accessGate.handleHttp(req, res)) return;
-          if (backendUpdates(req, res)) return;
-          if (departmentLibrary(req, res)) return;
-          if (installAssets(req, res)) return;
-          if (accountMonitor(req, res)) return;
-          if (mmPnl(req, res)) return;
-          handle(req, res);
-        })
-      : http.createServer((req, res) => {
-          const rejected = proxyBoundary(req); if (rejected) { res.writeHead(rejected); res.end("Access rejected"); return; }
-          if (!sameOrigin(req)) { res.writeHead(403); res.end("Origin rejected"); return; }
-          if (accessGate.handleHttp(req, res)) return;
-          if (backendUpdates(req, res)) return;
-          if (departmentLibrary(req, res)) return;
-          if (installAssets(req, res)) return;
-          if (accountMonitor(req, res)) return;
-          if (mmPnl(req, res)) return;
-          handle(req, res);
-        });
+  const handleHttp = (req, res) => {
+    if (process.env.CLAW3D_CODEX_GATEWAY === "1" && sameOrigin(req) &&
+        allowsLibraryAccess(req, process.env.CLAW3D_GATEWAY_TOKEN) && departmentLibrary(req, res)) return;
+    const rejected = proxyBoundary(req); if (rejected) { res.writeHead(rejected); res.end("Access rejected"); return; }
+    if (!sameOrigin(req)) { res.writeHead(403); res.end("Origin rejected"); return; }
+    if (accessGate.handleHttp(req, res)) return;
+    if (backendUpdates(req, res)) return;
+    if (departmentLibrary(req, res)) return;
+    if (installAssets(req, res)) return;
+    if (accountMonitor(req, res)) return;
+    if (mmPnl(req, res)) return;
+    handle(req, res);
+  };
+  const createServer = () => useHttps ? https.createServer(httpsCert, handleHttp) : http.createServer(handleHttp);
 
   const servers = hostnames.map(() => createServer());
 
