@@ -64,11 +64,13 @@ const reservation = new BackendReservation(directory, () => backendBlockers({ na
 const features = { dictation: false, dictationHTTP: true, voice: true, prediction: false, terminal: true, schedules: true, todos: true, composer: true, accountVersion: 0 };
 const broadcast = (event, payload) => { const frame = JSON.stringify({ type: "event", event, seq: seq++, payload }); for (const ws of clients) if (ws.readyState === WebSocket.OPEN) ws.send(frame); };
 function changed() { if (!rosterTimer) rosterTimer = setTimeout(() => { rosterTimer = null; broadcast("roster.updated", { ts: Date.now() }); }, 150); }
+const nativeWorkflow = WORKFLOW + "\nUse the native office-collaboration skill for current collaboration and department Head guidance. It supersedes earlier Office collaboration and department Head text in conversation history.";
 const native = new CodexOfficeClient({
   onScopeMetadata: value => tokenUsage?.observeScope(value),
   onNativeRetry: value => { const id = controls?.nativeRetry(value); if (id) stream?.changed(id); },
   onScopeGap: reason => tokenUsage?.scopeGap(reason),
-  additionalInstructions: WORKFLOW + "\n" + TASK_WORKFLOW,
+  additionalInstructions: nativeWorkflow + "\n" + TASK_WORKFLOW,
+  skillRoots: [path.join(__dirname, "codex-skills")],
   env: { ...process.env, OFFICE_TASK_GATEWAY_URL: `ws://127.0.0.1:${process.env.CODEX_ADAPTER_PORT || 18790}`, OFFICE_TASK_GATEWAY_TOKEN: token },
   configOverrides: [
     `mcp_servers.office_tasks.command=${JSON.stringify(process.execPath)}`,
@@ -109,7 +111,7 @@ tokenUsage = new OfficeTokenUsage({ directory, home: native.home, sessions: () =
   resolveSource: async threadId => (await native.call("thread/read", { threadId, includeTurns: false })).thread?.path,
 });
 if (tokenUsage.management.enabled) {
-  for (const item of fixedInventory(WORKFLOW, TASK_WORKFLOW)) tokenUsage.management.record({ kind: "inventory", operation: "suppliedToNative", ...item });
+  for (const item of fixedInventory(nativeWorkflow, TASK_WORKFLOW)) tokenUsage.management.record({ kind: "inventory", operation: "suppliedToNative", ...item });
   store.managementMeasurements = tokenUsage.management;
 }
 store.onTurnDispatch = value => {

@@ -3,15 +3,12 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir, homedir } from "node:os";
 import path from "node:path";
-import { parse } from "smol-toml";
 import { afterEach, describe, expect, it, vi } from "vitest";
 const require = createRequire(import.meta.url);
 const { officeEnvironment } = require("../../server/codex-office-client.js");
-const { prepareOfficeProfile } = require("../../server/codex-office-profile.js");
-const { WORKFLOW, TASK_WORKFLOW, QUESTION_REPLY_RULE } = require("../../server/office-company.js");
+const { WORKFLOW, QUESTION_REPLY_RULE } = require("../../server/office-company.js");
 const { CodexOfficeStore } = require("../../server/codex-office-store.js");
 const { CodexSessionControls } = require("../../server/codex-session-controls.js");
-const { OFFICE_COLLABORATION_GUIDELINE, DEPARTMENT_HEAD_GUIDELINE, ETA_FOLLOWUP_RULE } = require("../../server/office-head-guideline.js");
 const { ceo: CEO_ID } = require("../../src/lib/office/identities.json");
 const roots: string[] = [];
 afterEach(() => { roots.splice(0).forEach(root => rmSync(root, { recursive: true, force: true })); });
@@ -34,43 +31,6 @@ async function session(f: ReturnType<typeof fixture>) {
   return (await f.store.createSession({ name: "Own chat", projectId: project.id, requestId: "session" })).threadId;
 }
 describe("independent Office runtime", () => {
-  it("delivers colleague collaboration guidance to workers and promoted Heads in the existing context", async () => {
-    const f = fixture(), id = await session(f), source = path.join(f.root, "source-config"); mkdirSync(source);
-    const profile = prepareOfficeProfile(f.directory, { CODEX_HOME: source, HOME: f.root }, WORKFLOW + "\n" + TASK_WORKFLOW);
-    const shared = parse(profile.overrides.filter((_: string, index: number) => index % 2 === 1).join("\n")).developer_instructions as string;
-    let title = "Worker"; f.store.companyContext = vi.fn(() => ({ agentId: id, title }));
-    await f.store.call("turn/start", { threadId: id, input: [] });
-    title = "Head"; await f.store.call("turn/start", { threadId: id, input: [] });
-    const payloads = f.client.call.mock.calls.filter(([method]) => method === "thread/inject_items").map(([, params]) =>
-      (params as { items: Array<{ content: Array<{ text: string }> }> }).items[0].content[0].text);
-    const worker = shared + "\n" + payloads[0], head = shared + "\n" + payloads[1];
-    expect(shared).not.toContain(OFFICE_COLLABORATION_GUIDELINE);
-    expect(shared.split("Direct user instructions authorize the addressed agent")).toHaveLength(2);
-    for (const text of [worker, head]) {
-      expect(text).toContain("do not require extra Head approval");
-      expect(text).toContain("not execution permission");
-      expect(text).not.toContain("target is not your direct report, explain the routing gap");
-      expect(text.split(OFFICE_COLLABORATION_GUIDELINE)).toHaveLength(2);
-      expect(text).toContain("replaces earlier communication wording");
-      expect(text).toContain("Don't use messages as an execution log.");
-      expect(text).toContain("Keep full records in the task or linked evidence");
-      expect(text).toContain("Ask only for the missing fact, not a complete restatement.");
-      expect(text).toContain("preserve its original-message link through question_context and reply metadata");
-      expect(text).toContain("Do not copy their UUIDs or URLs into prose unless needed to disambiguate");
-      expect(text).not.toContain("every public response must identify");
-      expect(text).not.toContain("Use shared context and send only meaningful changes.");
-      expect(text).toContain("Q/original-message links and material negative results");
-      expect(text).toContain("Workers own each authorized phase end to end");
-      expect(text).toContain("Use todo_review to accept with evidence or return gaps to the worker");
-      expect(text).not.toContain("Keep handoffs and reports concise: scope, constraints, acceptance, result and evidence paths");
-    }
-    expect(worker).not.toContain(DEPARTMENT_HEAD_GUIDELINE);
-    expect(head.split(DEPARTMENT_HEAD_GUIDELINE)).toHaveLength(2);
-    expect(head).toContain("delegate complete outcomes, not step-by-step instructions");
-    expect(DEPARTMENT_HEAD_GUIDELINE).toContain("leave implementation and checks to executors and independent reviewers");
-    expect(f.store.companyContext).toHaveBeenCalledTimes(2);
-    expect(f.client.call.mock.calls.map(([method]) => method)).toEqual(["thread/start", "thread/inject_items", "turn/start", "thread/inject_items", "turn/start"]);
-  });
   it("keeps purpose metadata outside native requests and tags both start and steer acknowledgements", async () => {
     const f = fixture(), id = await session(f), capture = vi.fn(); f.store.onTurnDispatch = capture;
     await f.store.call("turn/start", { threadId: id, input: [] }, { purpose: "automation", trigger: "schedule", originId: "run" });
@@ -121,46 +81,6 @@ describe("independent Office runtime", () => {
     expect(f.client.call.mock.calls.filter(([method]) => method === "thread/start")).toHaveLength(1);
   });
 
-  it.each(["Head", "Manager", "主管", "经理", "部门经理"])("includes the shared guideline for the current %s role in the existing developer context", async title => {
-    const f = fixture(), id = await session(f);
-    const company = { agentId: id, title, canRecruit: false, directReports: [] };
-    f.store.companyContext = vi.fn(() => company);
-    await f.store.call("turn/start", { threadId: id, input: [] });
-    const injection = f.client.call.mock.calls.find(([method]) => method === "thread/inject_items")![1] as { items: Array<{ role: string; content: Array<{ text: string }> }> };
-    expect(injection.items).toHaveLength(2); expect(injection.items[0].role).toBe("developer");
-    expect(injection.items[1].content[0].text).toContain(QUESTION_REPLY_RULE);
-    const text = injection.items[0].content[0].text;
-    expect(JSON.parse(text.split("\n")[1]).company).toEqual(company);
-    expect(text.endsWith("\n" + DEPARTMENT_HEAD_GUIDELINE)).toBe(true);
-    expect(text.split(DEPARTMENT_HEAD_GUIDELINE)).toHaveLength(2);
-    expect(text).toContain("inactive for other roles or unavailable role data");
-    expect(text).toContain("replaces earlier Head role definitions");
-    expect(DEPARTMENT_HEAD_GUIDELINE).toContain("leave implementation and checks to executors and independent reviewers");
-    expect(f.store.companyContext).toHaveBeenCalledExactlyOnceWith(id);
-    expect(f.client.call.mock.calls.map(([method]) => method)).toEqual(["thread/start", "thread/inject_items", "turn/start"]);
-  });
-
-  it.each([
-    { title: "Worker", canRecruit: true, directReports: [{ id: "report" }] },
-    { title: "CEO", canRecruit: true, directReports: [{ id: "report" }] },
-    { title: "Head", unavailable: true },
-    { canRecruit: true },
-    { title: null },
-    { title: 42 },
-    null,
-  ])("does not infer a Head role from unavailable or non-Head company data: %j", async company => {
-    const f = fixture(), id = await session(f); f.store.companyContext = () => company;
-    await f.store.call("turn/start", { threadId: id, input: [] });
-    expect(JSON.stringify(f.client.call.mock.calls)).not.toContain(DEPARTMENT_HEAD_GUIDELINE);
-  });
-
-  it("excludes the CEO identity even if its reported title is Head", async () => {
-    const f = fixture(); f.store.ensureCeo();
-    f.store.companyContext = () => ({ agentId: CEO_ID, title: "Head" });
-    await f.store.call("turn/start", { threadId: CEO_ID, input: [] });
-    expect(JSON.stringify(f.client.call.mock.calls)).not.toContain(DEPARTMENT_HEAD_GUIDELINE);
-  });
-
   it("reuses the Head context hash on the second turn and after a store restart", async () => {
     const f = fixture(), id = await session(f);
     const companyContext = vi.fn(() => ({ agentId: id, title: "Head" })); f.store.companyContext = companyContext;
@@ -175,7 +95,7 @@ describe("independent Office runtime", () => {
     expect(f.client.call.mock.calls.map(([method]) => method)).toEqual(["thread/start", "thread/inject_items", "turn/start", "turn/start", "turn/start"]);
   });
 
-  it("captures the Head role with company JSON before awaiting native startup, then removes it on demotion", async () => {
+  it("captures company role facts before native startup and updates them on demotion", async () => {
     const f = fixture(), id = await session(f), company = { agentId: id, title: "Head" };
     f.store.companyContext = vi.fn(() => company);
     const original = f.client.call.getMockImplementation()!;
@@ -185,10 +105,10 @@ describe("independent Office runtime", () => {
     });
     const injections = () => f.client.call.mock.calls.filter(([method]) => method === "thread/inject_items");
     await f.store.call("turn/start", { threadId: id, input: [] });
-    const first = JSON.stringify(injections()[0]); expect(first).toContain(DEPARTMENT_HEAD_GUIDELINE); expect(first).not.toContain("Worker");
+    const first = JSON.stringify(injections()[0]); expect(first).toContain("Head"); expect(first).not.toContain("Worker");
     const headHash = f.store.get(id).projectContext;
     await f.store.call("turn/start", { threadId: id, input: [] });
-    expect(JSON.stringify(injections()[1])).toContain("Worker"); expect(JSON.stringify(injections()[1])).not.toContain(DEPARTMENT_HEAD_GUIDELINE);
+    expect(JSON.stringify(injections()[1])).toContain("Worker");
     expect(f.store.get(id).projectContext).not.toBe(headHash);
     await f.store.call("turn/start", { threadId: id, input: [] }); expect(injections()).toHaveLength(2);
     expect(f.store.companyContext).toHaveBeenCalledTimes(3);
@@ -200,117 +120,19 @@ describe("independent Office runtime", () => {
     await f.store.call("turn/start", { threadId: id, input: [] });
     const injections = () => f.client.call.mock.calls.filter(([method]) => method === "thread/inject_items");
     const payload = (injections()[0][1] as { items: Array<{ content: Array<{ text: string }> }> }).items[0].content[0].text;
-    // Previous releases cached only this JSON, excluding workflow instructions.
-    const legacy = payload.split("\n").find(line => line.startsWith('{"project":'));
-    expect(legacy).toBeTruthy(); f.store.get(id).projectContext = legacy; f.store.save();
+    const legacy = payload + "\n\nCurrent Office collaboration guideline:\nStanding prose";
+    f.store.get(id).projectContext = createHash("sha256").update(legacy).digest("hex");
+    f.store.save();
     const restored = new CodexOfficeStore(f.directory, f.client);
     restored.companyContext = f.store.companyContext;
     await restored.call("turn/start", { threadId: id, input: [] });
     expect(injections()).toHaveLength(2);
     expect(JSON.stringify(injections()[1])).toContain("Current Office project context");
-    expect(JSON.stringify(injections()[1])).toContain(OFFICE_COLLABORATION_GUIDELINE);
+    expect(JSON.stringify(injections()[1])).not.toMatch(/Current Office collaboration guideline|Current Department Head identity|Treat agents as capable colleagues|You are a department manager/);
+    expect(JSON.parse(payload.split("\n")[1]).company).toEqual({ agentId: id, title });
     expect(JSON.stringify(injections()[1])).not.toContain("Office question workflow:");
     await restored.call("turn/start", { threadId: id, input: [] });
     expect(injections()).toHaveLength(2);
-  });
-
-  it.each(["Worker", "Head"])("refreshes the prior full %s rule hash once with closure responsibilities", async title => {
-    const f = fixture(), id = await session(f);
-    f.store.companyContext = vi.fn(() => ({ agentId: id, title }));
-    await f.store.call("turn/start", { threadId: id, input: [] });
-    const injections = () => f.client.call.mock.calls.filter(([method]) => method === "thread/inject_items");
-    const payload = (injections()[0][1] as { items: Array<{ content: Array<{ text: string }> }> }).items[0].content[0].text;
-    const asyncRule = " " + ETA_FOLLOWUP_RULE;
-    const dependencyRule = "Keep dependency inputs, completion conditions and next-step responsibility current in the task. Follow up on missing or failed pickup using recorded delivery and execution state, not conversational acknowledgements. ";
-    expect(payload.split(asyncRule)).toHaveLength(2);
-    expect(payload.includes(dependencyRule)).toBe(title === "Head");
-    const previous = payload.replace(asyncRule, "").replace(dependencyRule, "").replace("coordinate people and parallel work", "coordinate people, dependencies and parallel work");
-    expect(previous).not.toBe(payload);
-    f.store.get(id).projectContext = createHash("sha256").update(previous).digest("hex"); f.store.save();
-    const restored = new CodexOfficeStore(f.directory, f.client); restored.companyContext = f.store.companyContext;
-    const startAt = f.client.call.mock.calls.length;
-    await restored.call("turn/start", { threadId: id, input: [] });
-    const refreshed = (injections()[1][1] as { items: Array<{ content: Array<{ text: string }> }> }).items[0].content[0].text;
-    expect(refreshed).toBe(payload);
-    await restored.call("turn/start", { threadId: id, input: [] });
-    const restarted = new CodexOfficeStore(f.directory, f.client); restarted.companyContext = f.store.companyContext;
-    await restarted.call("turn/start", { threadId: id, input: [] });
-    expect(injections()).toHaveLength(2);
-    expect(f.client.call.mock.calls.slice(startAt).map(([method]) => method)).toEqual(["thread/inject_items", "turn/start", "turn/start", "turn/start"]);
-    expect(f.store.companyContext).toHaveBeenCalledTimes(4);
-  });
-
-  it.each(["Worker", "Head"])("refreshes the prior %s context with direct-contact guidance once", async title => {
-    const f = fixture(), id = await session(f);
-    f.store.companyContext = vi.fn(() => ({ agentId: id, title }));
-    await f.store.call("turn/start", { threadId: id, input: [] });
-    const injections = () => f.client.call.mock.calls.filter(([method]) => method === "thread/inject_items");
-    const payload = (injections()[0][1] as { items: Array<{ content: Array<{ text: string }> }> }).items[0].content[0].text;
-    const rule = " To contact another Agent, use office_tasks.session_send with your own actorId rather than scripting raw session.send; ordinary contact does not require task delegation.";
-    expect(payload.split(rule)).toHaveLength(2);
-    expect(payload).toContain("recoverable job");
-    expect(payload.includes(DEPARTMENT_HEAD_GUIDELINE)).toBe(title === "Head");
-    f.store.get(id).projectContext = createHash("sha256").update(payload.replace(rule, "")).digest("hex"); f.store.save();
-    const restored = new CodexOfficeStore(f.directory, f.client); restored.companyContext = f.store.companyContext;
-    const startAt = f.client.call.mock.calls.length;
-    await restored.call("turn/start", { threadId: id, input: [] });
-    expect((injections()[1][1] as { items: Array<{ content: Array<{ text: string }> }> }).items[0].content[0].text).toBe(payload);
-    await restored.call("turn/start", { threadId: id, input: [] });
-    const restarted = new CodexOfficeStore(f.directory, f.client); restarted.companyContext = f.store.companyContext;
-    await restarted.call("turn/start", { threadId: id, input: [] });
-    expect(injections()).toHaveLength(2);
-    expect(f.client.call.mock.calls.slice(startAt).map(([method]) => method)).toEqual(["thread/inject_items", "turn/start", "turn/start", "turn/start"]);
-    expect(f.store.companyContext).toHaveBeenCalledTimes(4);
-  });
-
-  it.each(["Worker", "Head"])("refreshes Head feedback only for %s while preserving shared Worker guidance", async title => {
-    // Head feedback stays out of the shared Worker rule; later authorized
-    // shared changes (such as scheduled wakeups) need not freeze the old hash.
-    expect(OFFICE_COLLABORATION_GUIDELINE).not.toContain("point out the specific passages");
-    const f = fixture(), id = await session(f);
-    f.store.companyContext = vi.fn(() => ({ agentId: id, title }));
-    await f.store.call("turn/start", { threadId: id, input: [] });
-    const injections = () => f.client.call.mock.calls.filter(([method]) => method === "thread/inject_items");
-    const payload = (injections()[0][1] as { items: Array<{ content: Array<{ text: string }> }> }).items[0].content[0].text;
-    const rule = "Return gaps to workers; when reports contain irrelevant detail or repeated bookkeeping, point out the specific passages for their author to trim.";
-    expect(payload.includes(rule)).toBe(title === "Head");
-    expect(payload).toContain("office_tasks.session_send"); expect(payload).toContain("recoverable job");
-    if (title === "Head") expect(payload.split(rule)).toHaveLength(2);
-    const previous = payload.replace(rule, "Return gaps to workers and reuse valid checks.");
-    f.store.get(id).projectContext = createHash("sha256").update(previous).digest("hex"); f.store.save();
-    const restored = new CodexOfficeStore(f.directory, f.client); restored.companyContext = f.store.companyContext;
-    const startAt = f.client.call.mock.calls.length;
-    await restored.call("turn/start", { threadId: id, input: [] });
-    if (title === "Head") expect((injections()[1][1] as { items: Array<{ content: Array<{ text: string }> }> }).items[0].content[0].text).toBe(payload);
-    await restored.call("turn/start", { threadId: id, input: [] });
-    const restarted = new CodexOfficeStore(f.directory, f.client); restarted.companyContext = f.store.companyContext;
-    await restarted.call("turn/start", { threadId: id, input: [] });
-    expect(injections()).toHaveLength(title === "Head" ? 2 : 1);
-    expect(f.client.call.mock.calls.slice(startAt).map(([method]) => method)).toEqual([...(title === "Head" ? ["thread/inject_items"] : []), "turn/start", "turn/start", "turn/start"]);
-    expect(f.store.companyContext).toHaveBeenCalledTimes(4);
-  });
-
-  it.each(["Worker", "Head"])("refreshes the old asynchronous %s rule once with callable schedule guidance", async title => {
-    const f = fixture(), id = await session(f);
-    f.store.companyContext = vi.fn(() => ({ agentId: id, title }));
-    await f.store.call("turn/start", { threadId: id, input: [] });
-    const injections = () => f.client.call.mock.calls.filter(([method]) => method === "thread/inject_items");
-    const payload = (injections()[0][1] as { items: Array<{ content: Array<{ text: string }> }> }).items[0].content[0].text;
-    const current = ETA_FOLLOWUP_RULE;
-    expect(payload.split(current)).toHaveLength(2);
-    expect(payload).toContain("office_tasks.session_send");
-    expect(payload.includes(DEPARTMENT_HEAD_GUIDELINE)).toBe(title === "Head");
-    const old = "For background work, keep a recoverable job and a realistic remaining ETA. Before yielding, register and read back an Office schedule for the same executor at half the remaining ETA using office_tasks.schedule_create and schedule_list. On waking, inspect the same job without restarting it; revise the ETA from measured progress and rearm the same id with schedule_update, or continue from its result/failure. Disable obsolete wakeups and use schedule_delete after their active turn ends. Keep the original task and question; report unavailable tools or uncertain delivery rather than claiming a status file is a wakeup.";
-    f.store.get(id).projectContext = createHash("sha256").update(payload.replace(current, old)).digest("hex"); f.store.save();
-    const restored = new CodexOfficeStore(f.directory, f.client); restored.companyContext = f.store.companyContext;
-    const startAt = f.client.call.mock.calls.length;
-    await restored.call("turn/start", { threadId: id, input: [] });
-    expect((injections()[1][1] as { items: Array<{ content: Array<{ text: string }> }> }).items[0].content[0].text).toBe(payload);
-    await restored.call("turn/start", { threadId: id, input: [] });
-    const restarted = new CodexOfficeStore(f.directory, f.client); restarted.companyContext = f.store.companyContext;
-    await restarted.call("turn/start", { threadId: id, input: [] });
-    expect(injections()).toHaveLength(2);
-    expect(f.client.call.mock.calls.slice(startAt).map(([method]) => method)).toEqual(["thread/inject_items", "turn/start", "turn/start", "turn/start"]);
   });
 
   it("captures the incoming batch context by exact client ID once before native dispatch", async () => {
@@ -325,8 +147,6 @@ describe("independent Office runtime", () => {
     expect(f.store.questionContext).toHaveBeenCalledExactlyOnceWith(id, "batch-client");
     const injected = f.client.call.mock.calls.filter(([method]) => method === "thread/inject_items");
     expect(JSON.stringify(injected)).toContain("h-a"); expect(JSON.stringify(injected)).toContain("h-b");
-    expect(OFFICE_COLLABORATION_GUIDELINE).toContain("Choose one synthesis owner");
-    expect(OFFICE_COLLABORATION_GUIDELINE).toContain("end the turn rather than staying active");
   });
 
   it("batches independently cached Q and project context without queries or repeated organization data", async () => {
@@ -760,346 +580,6 @@ describe("independent Office runtime", () => {
 });
 
 
-it.each(["Worker", "Head"])("refreshes unchanged-progress %s guidance through the existing hash once", async title => {
-  const f = fixture(), id = await session(f);
-  f.store.companyContext = vi.fn(() => ({ agentId: id, title }));
-  await f.store.call("turn/start", { threadId: id, input: [] });
-  const injections = () => f.client.call.mock.calls.filter(([method]) => method === "thread/inject_items");
-  const payload = (injections()[0][1] as { items: Array<{ content: Array<{ text: string }> }> }).items[0].content[0].text;
-  const current = "Use the existing work and review chain. Don't use messages as an execution log. Send results, decisions, or things that need action. Put routine progress in the task. Escalate substantive disagreements or blockers directly when needed. Answer requested updates.";
-  const previous = "Keep complete execution and verification records in the task or linked evidence; send the outcome, decisive facts, material limits and any needed decision.";
-  const head = "Keep the big picture when reports get absorbed in details.", oldHead = "Keep your own replies focused on what affects the decision.";
-  expect(payload.split(current)).toHaveLength(2);
-  expect(payload.includes(head)).toBe(title === "Head");
-  expect(payload).toContain("If D <= 5 minutes");
-  expect(payload).toContain("If D > 5 minutes");
-  expect(payload).toContain("Inspect the same job at each wake");
-  expect(payload).toContain("office_tasks.session_send");
-  expect(payload).toContain("real constraints");
-  const prior = payload.replace(current, previous).replace(head, oldHead);
-  expect(prior).not.toBe(payload);
-  f.store.get(id).projectContext = createHash("sha256").update(prior).digest("hex"); f.store.save();
-  const restored = new CodexOfficeStore(f.directory, f.client); restored.companyContext = f.store.companyContext;
-  const startAt = f.client.call.mock.calls.length;
-  await restored.call("turn/start", { threadId: id, input: [] });
-  expect((injections()[1][1] as { items: Array<{ content: Array<{ text: string }> }> }).items[0].content[0].text).toBe(payload);
-  await restored.call("turn/start", { threadId: id, input: [] });
-  const restarted = new CodexOfficeStore(f.directory, f.client); restarted.companyContext = f.store.companyContext;
-  await restarted.call("turn/start", { threadId: id, input: [] });
-  expect(injections()).toHaveLength(2);
-  expect(f.client.call.mock.calls.slice(startAt).map(([method]) => method)).toEqual(["thread/inject_items", "turn/start", "turn/start", "turn/start"]);
-  expect(f.store.companyContext).toHaveBeenCalledTimes(4);
-});
-
-
-it.each(["Worker", "Head"])("refreshes goal-mismatch %s guidance once and retains the cached context", async title => {
-  const f = fixture(), id = await session(f);
-  f.store.companyContext = () => ({ agentId: id, title });
-  await f.store.call("turn/start", { threadId: id, input: [] });
-  const injections = () => f.client.call.mock.calls.filter(([method]) => method === "thread/inject_items");
-  const payload = (injections()[0][1] as { items: Array<{ content: Array<{ text: string }> }> }).items[0].content[0].text;
-  const rule = "If the work clearly no longer matches the stated task or subtask goal, flag the mismatch rather than fitting it into the existing grouping. Heads correct the task definition or grouping; workers raise it with their Head.";
-  expect(payload.split(rule)).toHaveLength(2);
-  const prior = payload.replace(" " + rule, "");
-  expect(prior).not.toBe(payload);
-  f.store.get(id).projectContext = createHash("sha256").update(prior).digest("hex"); f.store.save();
-  const restored = new CodexOfficeStore(f.directory, f.client); restored.companyContext = f.store.companyContext;
-  await restored.call("turn/start", { threadId: id, input: [] });
-  expect((injections()[1][1] as { items: Array<{ content: Array<{ text: string }> }> }).items[0].content[0].text).toBe(payload);
-  await restored.call("turn/start", { threadId: id, input: [] });
-  const restarted = new CodexOfficeStore(f.directory, f.client); restarted.companyContext = f.store.companyContext;
-  await restarted.call("turn/start", { threadId: id, input: [] });
-  expect(injections()).toHaveLength(2);
-});
-
-
-it.each(["Worker", "Head"])("refreshes purposeful intermediate-report %s guidance once without losing requested updates", async title => {
-  const f = fixture(), id = await session(f);
-  f.store.companyContext = () => ({ agentId: id, title });
-  await f.store.call("turn/start", { threadId: id, input: [] });
-  const injections = () => f.client.call.mock.calls.filter(([method]) => method === "thread/inject_items");
-  const payload = (injections()[0][1] as { items: Array<{ content: Array<{ text: string }> }> }).items[0].content[0].text;
-  const shared = "Don't use messages as an execution log. Send results, decisions, or things that need action. Put routine progress in the task.";
-  const requested = "Answer requested updates.";
-  const manager = "Manage outcomes and consequential decisions; leave implementation and checks to executors and independent reviewers. Intervene when changed requirements, material risk, ownership gaps or repeated failures require a decision, using the latest task state.";
-  expect(payload).toContain(shared); expect(payload).toContain(requested);
-  expect(payload.includes(manager)).toBe(title === "Head");
-  expect(payload).toContain("Escalate substantive disagreements or blockers directly when needed");
-  expect(payload).not.toContain("start receipt");
-  const prior = payload.replace(shared, "Before sending, distill what the recipient needs to decide or act, using shared context.").replace(requested, "answer requested or agreed updates and preserve necessary handoffs.").replace(" " + manager, "");
-  f.store.get(id).projectContext = createHash("sha256").update(prior).digest("hex"); f.store.save();
-  const restored = new CodexOfficeStore(f.directory, f.client); restored.companyContext = f.store.companyContext;
-  await restored.call("turn/start", { threadId: id, input: [] });
-  expect((injections()[1][1] as { items: Array<{ content: Array<{ text: string }> }> }).items[0].content[0].text).toBe(payload);
-  await restored.call("turn/start", { threadId: id, input: [] });
-  const restarted = new CodexOfficeStore(f.directory, f.client); restarted.companyContext = f.store.companyContext;
-  await restarted.call("turn/start", { threadId: id, input: [] });
-  expect(injections()).toHaveLength(2);
-});
-
-
-it.each(["Worker", "Head"])("replaces the immediately prior single ETA point for %s once", async title => {
- const f=fixture(), id=await session(f); f.store.companyContext=()=>({agentId:id,title});
- await f.store.call("turn/start",{threadId:id,input:[]});
- const injections=()=>f.client.call.mock.calls.filter(([m])=>m==="thread/inject_items");
- const payload=(injections()[0][1] as {items:Array<{content:Array<{text:string}>}>}).items[0].content[0].text;
- expect(payload.split(ETA_FOLLOWUP_RULE)).toHaveLength(2);
- const prior=payload.replace(ETA_FOLLOWUP_RULE, "For background work, keep a recoverable job and a realistic remaining ETA. Before yielding, register and read back an Office schedule for the same executor using office_tasks.schedule_create with invocations:[now + half the remaining ETA] and schedule_list. On waking, inspect the same job without restarting it; revise the ETA from measured progress and replace the same id\u2019s invocations with one new future time using schedule_update, or continue from its result/failure. Clear or disable obsolete wakeups and use schedule_delete after their active turn ends. Keep the original task and question; report unavailable tools or uncertain delivery rather than claiming a status file is a wakeup.");
- expect(prior).not.toBe(payload); f.store.get(id).projectContext=createHash("sha256").update(prior).digest("hex");f.store.save();
- const restored=new CodexOfficeStore(f.directory,f.client);restored.companyContext=f.store.companyContext;
- await restored.call("turn/start",{threadId:id,input:[]});
- expect((injections()[1][1] as {items:Array<{content:Array<{text:string}>}>}).items[0].content[0].text).toBe(payload);
- await restored.call("turn/start",{threadId:id,input:[]});
- const again=new CodexOfficeStore(f.directory,f.client);again.companyContext=f.store.companyContext;
- await again.call("turn/start",{threadId:id,input:[]});expect(injections()).toHaveLength(2);
-});
-
-it.each(["Head", "Manager", "CEO", "Worker"])("refreshes the prior %s manager-synthesis rule once on its existing thread and then caches it", async title => {
-  const f = fixture();
-  const id = title === "CEO" ? (f.store.ensureCeo(), CEO_ID) : await session(f);
-  f.store.companyContext = () => ({ agentId: id, title, canRecruit: false });
-  const rule = "Managers, including the CEO, turn team reports into their own judgment and the key facts, risks and decisions the recipient needs. Distill requests downward too; do not simply relay messages.";
-  await f.store.call("turn/start", { threadId: id, input: [] });
-  const injections = () => f.client.call.mock.calls.filter(([method]) => method === "thread/inject_items");
-  const payload = (injections()[0][1] as { items: Array<{ role: string; content: Array<{ text: string }> }> }).items[0].content[0].text;
-  expect(payload.split(rule)).toHaveLength(2);
-  expect(payload.includes(DEPARTMENT_HEAD_GUIDELINE)).toBe(["Head", "Manager"].includes(title));
-  expect(payload).not.toContain("Keep your own replies focused on decisions; do not relay routine status again.");
-  expect(JSON.parse(payload.split("\n")[1]).company.canRecruit).toBe(false);
-  const oldShared = OFFICE_COLLABORATION_GUIDELINE.replace(rule + " ", "").replace("using shared context. Send intermediate", "using shared context; send intermediate");
-  const oldHead = DEPARTMENT_HEAD_GUIDELINE.replace(" Manage outcomes", " Keep your own replies focused on decisions; do not relay routine status again. Manage outcomes");
-  f.store.get(id).projectContext = createHash("sha256").update(payload.replace(OFFICE_COLLABORATION_GUIDELINE, oldShared).replace(DEPARTMENT_HEAD_GUIDELINE, oldHead)).digest("hex"); f.store.save();
-  const nativeThreadId = f.store.get(id).codexThreadId;
-  const restored = new CodexOfficeStore(f.directory, f.client); restored.companyContext = f.store.companyContext;
-  await restored.call("turn/start", { threadId: id, input: [] });
-  const updated = injections()[1][1] as { threadId: string; items: Array<{ role: string; content: Array<{ text: string }> }> };
-  expect(updated.threadId).toBe(nativeThreadId); expect(updated.items[0].role).toBe("developer"); expect(updated.items[0].content[0].text).toBe(payload);
-  await restored.call("turn/start", { threadId: id, input: [] });
-  const reloaded = new CodexOfficeStore(f.directory, f.client); reloaded.companyContext = f.store.companyContext;
-  await reloaded.call("turn/start", { threadId: id, input: [] });
-  expect(injections()).toHaveLength(2);
-  expect(f.client.call.mock.calls.filter(([method]) => method === "thread/start")).toHaveLength(1);
-});
-
-it.each(["CEO", "Head", "Manager", "Worker"])("refreshes answer-progress guidance for %s once on the existing thread, then reuses its hash", async title => {
-  const f = fixture();
-  const id = title === "CEO" ? (f.store.ensureCeo(), CEO_ID) : await session(f);
-  f.store.companyContext = () => ({ agentId: id, title, canRecruit: false });
-  const current = "When answering, state what the evidence establishes. Do not stop at ruling out a cause or saying it is unconfirmed; if still unknown, give the next concrete check and what it would resolve. Ask only for the missing fact, not a complete restatement.";
-  const old = "If a key fact is missing, ask for it rather than requiring a complete restatement.";
-  const injections = () => f.client.call.mock.calls.filter(([method]) => method === "thread/inject_items");
-  await f.store.call("turn/start", { threadId: id, input: [] });
-  const nativeThread = f.store.get(id).codexThreadId;
-  const payload = (injections()[0][1] as { items: Array<{ role: string; content: Array<{ text: string }> }> }).items[0].content[0].text;
-  expect(payload.split(current)).toHaveLength(2); expect(payload).not.toContain(old);
-  expect(payload.includes(DEPARTMENT_HEAD_GUIDELINE)).toBe(["Head", "Manager"].includes(title));
-  expect(JSON.parse(payload.split("\n")[1]).company).toEqual({ agentId: id, title, canRecruit: false });
-  f.store.get(id).projectContext = createHash("sha256").update(payload.replace(current, old)).digest("hex"); f.store.save();
-  const restored = new CodexOfficeStore(f.directory, f.client); restored.companyContext = f.store.companyContext;
-  await restored.call("turn/start", { threadId: id, input: [] });
-  const updated = injections()[1][1] as { threadId: string; items: Array<{ role: string; content: Array<{ text: string }> }> };
-  expect(updated.threadId).toBe(nativeThread); expect(updated.items[0].role).toBe("developer"); expect(updated.items[0].content[0].text).toBe(payload);
-  await restored.call("turn/start", { threadId: id, input: [] });
-  const restarted = new CodexOfficeStore(f.directory, f.client); restarted.companyContext = f.store.companyContext;
-  await restarted.call("turn/start", { threadId: id, input: [] });
-  expect(injections()).toHaveLength(2);
-  expect(f.client.call.mock.calls.filter(([method]) => method === "thread/start")).toHaveLength(1);
-});
-it.each(["Worker", "Head"])("loads single-report/receipt semantics into %s once on an existing session without extra queries", async title => {
-  const f = fixture(), id = await session(f); f.store.companyContext = () => ({ agentId: id, title });
-  await f.store.call("turn/start", { threadId: id, input: [] });
-  const injections = () => f.client.call.mock.calls.filter(([method]) => method === "thread/inject_items");
-  const payload = (injections()[0][1] as { items: Array<{ content: Array<{ text: string }> }> }).items[0].content[0].text;
-  expect(payload).toContain("Formally report the conclusion once");
-  expect(payload).toContain("follow-ups give only new facts"); expect(payload).toContain("sent does not prove read, actual startup or completion");
-  expect(payload).not.toContain("worker-turn receipt");
-  expect(payload.includes("using recorded delivery and execution state, not conversational acknowledgements")).toBe(title === "Head");
-  const old = payload.replace("Formally report the conclusion once", "send conclusions").replace("actual execution state confirm pickup", "worker-turn receipt confirm pickup");
-  f.store.get(id).projectContext = createHash("sha256").update(old).digest("hex"); f.store.save();
-  const restored = new CodexOfficeStore(f.directory, f.client); restored.companyContext = f.store.companyContext;
-  const count = injections().length; await restored.call("turn/start", { threadId: id, input: [] });
-  expect(injections()).toHaveLength(count + 1);
-  await restored.call("turn/start", { threadId: id, input: [] }); expect(injections()).toHaveLength(count + 1);
-  expect(f.client.call.mock.calls.every(([method]) => ["thread/start", "thread/inject_items", "turn/start"].includes(method))).toBe(true);
-});
-
-
-it.each(["CEO", "Head", "Manager", "Worker"])("loads balanced model-first guidance for %s and refreshes the prior hash once", async title => {
-  const f = fixture();
-  const id = title === "CEO" ? (f.store.ensureCeo(), CEO_ID) : await session(f);
-  f.store.companyContext = () => ({ agentId: id, title, canRecruit: false });
-  const rule = "Before changing code, understand the underlying concepts, relationships, states and invariants. Model the underlying problem correctly rather than encoding individual cases. Then choose a proportionate implementation for current and near-term goals, weighing design benefit against change, complexity, migration, validation, risk and rework, not the smallest diff. A pragmatic local fix may be appropriate; state its limitations and do not mistake it for the underlying model. Avoid speculative generality or automatic promises to refactor later. Decide clear trade-offs yourself; ask the user when a consequential trade-off is unclear. Align changes to goals, business behavior, interfaces, permissions or major design first. Routine model corrections within agreed scope need no separate approval or design report.";
-  const prior = "Take the shortest reliable path: reuse valid results and skip unnecessary code, checks, reads, and process.";
-  const injections = () => f.client.call.mock.calls.filter(([method]) => method === "thread/inject_items");
-  await f.store.call("turn/start", { threadId: id, input: [] });
-  const nativeThread = f.store.get(id).codexThreadId;
-  const payload = (injections()[0][1] as { items: Array<{ role: string; content: Array<{ text: string }> }> }).items[0].content[0].text;
-  expect(payload.split(rule)).toHaveLength(2); expect(payload).not.toContain(prior);
-  expect(payload).toContain("Model the underlying problem correctly rather than encoding individual cases.");
-  expect(payload).toContain("A pragmatic local fix may be appropriate; state its limitations");
-  expect(payload).toContain("migration, validation, risk and rework, not the smallest diff");
-  expect(payload).not.toContain("Keep a sound model; fix a flawed one instead of layering exceptions.");
-  expect(payload).not.toContain("least costly sound change");
-  expect(payload.includes(DEPARTMENT_HEAD_GUIDELINE)).toBe(["Head", "Manager"].includes(title));
-  expect(JSON.parse(payload.split("\n")[1]).company).toEqual({ agentId: id, title, canRecruit: false });
-  f.store.get(id).projectContext = createHash("sha256").update(payload.replace(rule, prior)).digest("hex"); f.store.save();
-  const restored = new CodexOfficeStore(f.directory, f.client); restored.companyContext = f.store.companyContext;
-  await restored.call("turn/start", { threadId: id, input: [] });
-  const updated = injections()[1][1] as { threadId: string; items: Array<{ role: string; content: Array<{ text: string }> }> };
-  expect(updated.threadId).toBe(nativeThread); expect(updated.items[0].role).toBe("developer"); expect(updated.items[0].content[0].text).toBe(payload);
-  await restored.call("turn/start", { threadId: id, input: [] });
-  const restarted = new CodexOfficeStore(f.directory, f.client); restarted.companyContext = f.store.companyContext;
-  await restarted.call("turn/start", { threadId: id, input: [] });
-  expect(injections()).toHaveLength(2);
-  expect(f.client.call.mock.calls.filter(([method]) => method === "thread/start")).toHaveLength(1);
-});
-
-
-it.each(["CEO", "Head", "Manager", "Worker"])("delivers behavioral-contract testing, edge-case scope and rework principles to %s and refreshes old cached context only once", async title => {
-  const f = fixture();
-  const id = title === "CEO" ? (f.store.ensureCeo(), CEO_ID) : await session(f);
-  f.store.companyContext = () => ({ agentId: id, title, canRecruit: false });
-  const rules = ["After the core plan is agreed, agents/quorum must ask about any undiscussed or unspecified edge case before adding defenses: explain the case, unhandled impact, depth options, extra cost and recommendation. Await the user's depth decision for affected work; continue independent core work. Unchosen defenses are not core acceptance criteria.", "After two substantive rework rounds on the same problem, every agent must proactively invoke the existing quorum skill to reassess shared assumptions and planning/execution gaps, then revise the route before continuing. Routine edits and planned experiments are not rework; do not count tool or test calls.", "When a mistake recurs, prefer a proportionate structural safeguard such as a type, validation or automation over another reminder; retain concise guidance where judgment is required.", "Derive tests from agreed behavior: inputs, observable results/side effects and invariants—not the current call graph. Behavior-preserving refactors should preserve behavioral assertions; protocol, interaction and performance requirements count when they are part of the contract. In existing source review, check that fixtures and expected values follow that contract and assertions catch a meaningful violation without rejecting an equivalent implementation.", "which agreed behavior is protected, what meaningful bug would be caught, and whether a different conforming implementation would pass"];
-  const injections = () => f.client.call.mock.calls.filter(([method]) => method === "thread/inject_items");
-  await f.store.call("turn/start", { threadId: id, input: [] });
-  const payload = (injections()[0][1] as { items: Array<{ role: string; content: Array<{ text: string }> }> }).items[0].content[0].text;
-  for (const rule of rules) expect(payload.split(rule)).toHaveLength(2);
-  expect(payload).toContain("state its limitations and do not mistake it for the underlying model");
-  const nativeThread = f.store.get(id).codexThreadId;
-  f.store.get(id).projectContext = createHash("sha256").update(payload.replace(rules[3], "Test observable behavior: catch broken results or effects while allowing behavior-preserving internal changes.").replace("agreed behavioral coverage, interfaces/dependencies and contract-consistent fixtures/expected values: which agreed behavior is protected, what meaningful bug would be caught, and whether a different conforming implementation would pass; then", "coverage, interfaces/dependencies and fixture assumptions, then")).digest("hex"); f.store.save();
-  const restored = new CodexOfficeStore(f.directory, f.client); restored.companyContext = f.store.companyContext;
-  await restored.call("turn/start", { threadId: id, input: [] });
-  const updated = injections()[1][1] as { threadId: string; items: Array<{ role: string; content: Array<{ text: string }> }> };
-  expect(updated.threadId).toBe(nativeThread); expect(updated.items[0].role).toBe("developer"); expect(updated.items[0].content[0].text).toBe(payload);
-  await restored.call("turn/start", { threadId: id, input: [] });
-  expect(injections()).toHaveLength(2);
-  expect(f.client.call.mock.calls.filter(([method]) => method === "thread/start")).toHaveLength(1);
-});
-
-it.each(["CEO", "Head", "Manager", "Worker"])("refreshes the approved outcome and communication rules for %s once after restore without changing review or native thread", async title => {
-  const f = fixture();
-  const id = title === "CEO" ? (f.store.ensureCeo(), CEO_ID) : await session(f);
-  f.store.companyContext = () => ({ agentId: id, title, canRecruit: false });
-  const replacements: Array<[string, string]> = [["Use the existing work and review chain. Send a message when new information changes the recipient's decision or action, reports a meaningful outcome, failure or material risk, or answers a requested update. Escalate substantive disagreements or blockers directly when needed. Keep other progress in the task and reference shared context rather than repeat it.", "Use the existing work and review chain. Don't use messages as an execution log. Send results, decisions, or things that need action. Put routine progress in the task. Escalate substantive disagreements or blockers directly when needed. Answer requested updates."], [" Before sending, distill what the recipient needs to decide or act, using shared context.", ""]];
-  const rules = ["Use the existing work and review chain. Don't use messages as an execution log. Send results, decisions, or things that need action. Put routine progress in the task. Escalate substantive disagreements or blockers directly when needed. Answer requested updates.", "Keep dependency inputs, completion conditions and next-step responsibility current in the task. Follow up on missing or failed pickup using recorded delivery and execution state, not conversational acknowledgements.", "Manage outcomes and consequential decisions; leave implementation and checks to executors and independent reviewers. Intervene when changed requirements, material risk, ownership gaps or repeated failures require a decision, using the latest task state."];
-  await f.store.call("turn/start", { threadId: id, input: [] });
-  const injections = () => f.client.call.mock.calls.filter(([method]) => method === "thread/inject_items");
-  const payload = (injections()[0][1] as { items: Array<{ content: Array<{ text: string }> }> }).items[0].content[0].text;
-  expect(payload.split(rules[0])).toHaveLength(2);
-  const manager = ["Head", "Manager"].includes(title);
-  for (const rule of rules.slice(1)) expect(payload.includes(rule)).toBe(manager);
-  expect(payload).toContain("Escalate substantive disagreements or blockers directly when needed.");
-  expect(WORKFLOW).toContain("Use todo_review to accept with evidence or return gaps to the worker");
-  expect(payload).toContain("sent does not prove read, actual startup or completion");
-  expect(payload).toContain("Use urgent with a concrete urgentReason");
-  for (const [old, current] of replacements) if (old !== current && old) expect(payload).not.toContain(old);
-  let previous = payload;
-  for (const [old, current] of replacements) {
-    if (current) previous = previous.replace(current, old);
-    else previous = previous.replace(" Managers, including the CEO,", old + " Managers, including the CEO,");
-  }
-  expect(previous).not.toBe(payload);
-  const nativeThreadId = f.store.get(id).codexThreadId;
-  f.store.get(id).projectContext = createHash("sha256").update(previous).digest("hex"); f.store.save();
-  const restored = new CodexOfficeStore(f.directory, f.client); restored.companyContext = f.store.companyContext;
-  await restored.call("turn/start", { threadId: id, input: [] });
-  const update = injections()[1][1] as { threadId: string; items: Array<{ role: string; content: Array<{ text: string }> }> };
-  expect(update.threadId).toBe(nativeThreadId); expect(update.items[0].role).toBe("developer"); expect(update.items[0].content[0].text).toBe(payload);
-  await restored.call("turn/start", { threadId: id, input: [] });
-  const again = new CodexOfficeStore(f.directory, f.client); again.companyContext = f.store.companyContext;
-  await again.call("turn/start", { threadId: id, input: [] });
-  expect(injections()).toHaveLength(2);
-  expect(f.client.call.mock.calls.filter(([method]) => method === "thread/start")).toHaveLength(1);
-});
-
-it.each(["CEO", "Head", "Manager", "Worker"])("delivers two-sided autonomy to %s on its existing thread once and keeps restored context cached", async title => {
-  const f = fixture();
-  const id = title === "CEO" ? (f.store.ensureCeo(), CEO_ID) : await session(f);
-  f.store.companyContext = () => ({ agentId: id, title, canRecruit: false });
-  const shared = "Give the goal, success conditions and real constraints, not step-by-step instructions. Let the executor decide how; don't add coordination steps or approvals for imagined risks. Before asking a colleague to get involved, ask what you need from them and whether you can reasonably solve it yourself. If you don't need their help or decision, keep working.";
-  const head = "Keep goals, success conditions and real boundaries current in the task; delegate complete outcomes, not step-by-step instructions.";
-  const oldShared = "State the goal, what changed, and real constraints; let the executor choose how.";
-  const oldHead = "Keep the big question, success conditions and fixed boundaries clear in the task; delegate the next complete outcome and relevant changes instead of repeating the plan or shared workflow.";
-  await f.store.call("turn/start", { threadId: id, input: [] });
-  const injections = () => f.client.call.mock.calls.filter(([method]) => method === "thread/inject_items");
-  const payload = (injections()[0][1] as { items: Array<{ content: Array<{ text: string }> }> }).items[0].content[0].text;
-  expect(payload.split(shared)).toHaveLength(2);
-  expect(payload.includes(head)).toBe(["Head", "Manager"].includes(title));
-  expect(payload).not.toContain(oldShared); expect(payload).not.toContain(oldHead);
-  expect(payload).toContain("Don't use messages as an execution log. Send results, decisions, or things that need action. Put routine progress in the task.");
-  expect(payload).toContain("Escalate substantive disagreements or blockers directly when needed.");
-  expect(payload).toContain("Answer requested updates.");
-  const nativeThreadId = f.store.get(id).codexThreadId;
-  const previous = payload.replace(shared, oldShared).replace(head, oldHead);
-  f.store.get(id).projectContext = createHash("sha256").update(previous).digest("hex"); f.store.save();
-  const restored = new CodexOfficeStore(f.directory, f.client); restored.companyContext = f.store.companyContext;
-  await restored.call("turn/start", { threadId: id, input: [] });
-  const update = injections()[1][1] as { threadId: string; items: Array<{ role: string; content: Array<{ text: string }> }> };
-  expect(update.threadId).toBe(nativeThreadId); expect(update.items[0].role).toBe("developer"); expect(update.items[0].content[0].text).toBe(payload);
-  await restored.call("turn/start", { threadId: id, input: [] });
-  const again = new CodexOfficeStore(f.directory, f.client); again.companyContext = f.store.companyContext;
-  await again.call("turn/start", { threadId: id, input: [] });
-  expect(injections()).toHaveLength(2);
-  expect(f.client.call.mock.calls.filter(([method]) => method === "thread/start")).toHaveLength(1);
-});
-
-it.each(["CEO", "Head", "Manager", "Worker"])("loads complete-iteration economics for %s once on an old thread then reuses restored cache", async title => {
-  const f = fixture();
-  const id = title === "CEO" ? (f.store.ensureCeo(), CEO_ID) : await session(f);
-  f.store.companyContext = () => ({ agentId: id, title, canRecruit: false });
-  const rule = "Choose build/test timing for the agreed complete task iteration, not a few edits renamed a candidate or batch. Minimize implementation time plus every expensive cycle's fixed overhead and expected rework. Normally finish implementation, test changes and known integration, get one quick independent colleague source review of coverage, interfaces/dependencies and fixture assumptions, then batch findings before build/test. Reuse valid review of unchanged content; it is not Head approval. After failure, collect usable errors, check common assumptions and batch repairs. Use an earlier cheapest experiment only when its unknown changes remaining implementation decisions and expected avoided rework exceeds its added overhead; local validity or earlier feedback alone is insufficient. Keep source/dependencies fixed during validation and choose necessary checks yourself. Reuse valid results and skip unnecessary code, checks, reads and process.";
-  const priorRule = "Reuse valid results and skip unnecessary code, checks, reads and process.";
-  await f.store.call("turn/start", { threadId: id, input: [] });
-  const injections = () => f.client.call.mock.calls.filter(([method]) => method === "thread/inject_items");
-  const payload = (injections()[0][1] as { items: Array<{ content: Array<{ text: string }> }> }).items[0].content[0].text;
-  expect(payload.split(rule)).toHaveLength(2);
-  expect(payload).toContain("Don't use messages as an execution log.");
-  expect(payload).toContain("Let the executor decide how");
-  const nativeThreadId = f.store.get(id).codexThreadId;
-  f.store.get(id).projectContext = createHash("sha256").update(payload.replace(rule, priorRule)).digest("hex"); f.store.save();
-  const restored = new CodexOfficeStore(f.directory, f.client); restored.companyContext = f.store.companyContext;
-  await restored.call("turn/start", { threadId: id, input: [] });
-  const update = injections()[1][1] as { threadId: string; items: Array<{ role: string; content: Array<{ text: string }> }> };
-  expect(update.threadId).toBe(nativeThreadId); expect(update.items[0].role).toBe("developer"); expect(update.items[0].content[0].text).toBe(payload);
-  await restored.call("turn/start", { threadId: id, input: [] });
-  const again = new CodexOfficeStore(f.directory, f.client); again.companyContext = f.store.companyContext;
-  await again.call("turn/start", { threadId: id, input: [] });
-  expect(injections()).toHaveLength(2);
-  expect(f.client.call.mock.calls.filter(([method]) => method === "thread/start")).toHaveLength(1);
-});
-
-it.each(["CEO", "Head", "Manager", "Worker"])("refreshes decomposition and test-duration discipline for %s on the existing thread once with restored cache", async title => {
-  const f = fixture();
-  const id = title === "CEO" ? (f.store.ensureCeo(), CEO_ID) : await session(f);
-  f.store.companyContext = () => ({ agentId: id, title, canRecruit: false });
-  const shared = "Decompose only as far as needed to choose an action and evaluate its outcome. Use each result to update the parent conclusion and next action; drop branches that no longer advance the goal.";
-  const head = "Keep the big picture when reports get absorbed in details. Help them cut through noise and focus on the most consequential unresolved question. Break complex problems into tractable subquestions, use their results to advance the parent goal, and leave implementation to the executor.";
-  const timing = 'Ordinary unit cases must finish within 10ms, internal performance tests within 100ms, and genuine high-pressure stress tests within 1s. Set external-connection test budgets from their actual dependencies before running; never relabel tests afterward. These are performance requirements, not suite/build or hang timeouts. Generally avoid tests over 1s; diagnose every over-1s result and route it to the appropriate owner for review. For a slow or timed-out test, keep its name, wall time, threshold and available output; first use the cheapest check to distinguish implementation, fixture or dependency waits from shared runner or resource contention. Fix what you own; hand a substantive cross-owner issue once to Infra for shared infrastructure or the relevant team for business tests, and follow it through. Do not blindly wait, retry, raise timeouts or relabel tests afterward. Rerun only the affected tests after a fix or evidence of a transient cause, and never report slow or timed-out tests as a clean pass. A performance overrun or controller wait timeout does not justify killing a healthy job.';
-  const priorHead = "Ask the right questions: break the problem into subquestions that advance their parent, prioritizing the most important.";
-  await f.store.call("turn/start", { threadId: id, input: [] });
-  const injections = () => f.client.call.mock.calls.filter(([method]) => method === "thread/inject_items");
-  const payload = (injections()[0][1] as { items: Array<{ content: Array<{ text: string }> }> }).items[0].content[0].text;
-  expect(payload.split(shared)).toHaveLength(2);
-  expect(payload.split(timing)).toHaveLength(2);
-  expect(payload.includes(head)).toBe(["Head", "Manager"].includes(title));
-  expect(payload).not.toContain(priorHead);
-  expect(payload).not.toContain("Judge progress against the original goal and choose the next question.");
-  expect(payload).toContain("agreed complete task iteration");
-  expect(payload).toContain("Don't use messages as an execution log.");
-  const nativeThreadId = f.store.get(id).codexThreadId;
-  const previous = payload.replace(" " + timing, "").replace(" " + shared, "").replace(head, priorHead).replace(" Return gaps to workers;", " Judge progress against the original goal and choose the next question. Return gaps to workers;");
-  f.store.get(id).projectContext = createHash("sha256").update(previous).digest("hex"); f.store.save();
-  const restored = new CodexOfficeStore(f.directory, f.client); restored.companyContext = f.store.companyContext;
-  await restored.call("turn/start", { threadId: id, input: [] });
-  const update = injections()[1][1] as { threadId: string; items: Array<{ role: string; content: Array<{ text: string }> }> };
-  expect(update.threadId).toBe(nativeThreadId); expect(update.items[0].role).toBe("developer"); expect(update.items[0].content[0].text).toBe(payload);
-  await restored.call("turn/start", { threadId: id, input: [] });
-  const again = new CodexOfficeStore(f.directory, f.client); again.companyContext = f.store.companyContext;
-  await again.call("turn/start", { threadId: id, input: [] });
-  expect(injections()).toHaveLength(2);
-  expect(f.client.call.mock.calls.filter(([method]) => method === "thread/start")).toHaveLength(1);
-});
-
 it("loads the same saved Agent State into a clean replacement native conversation without changing Office identity", async () => {
   const f = fixture(), id = await session(f);
   const { AgentStates } = require("../../server/agent-state");
@@ -1126,32 +606,4 @@ it("loads the same saved Agent State into a clean replacement native conversatio
   expect((injected[0][1] as {threadId:string}).threadId).toBe(first);
   expect((injected[1][1] as {threadId:string}).threadId).toBe("replacement-native");
   expect(restarted.read(id)).toMatchObject({ id, revision: 1, sections });
-});
-
-
-it.each(["CEO", "Head", "Manager", "Worker"])("delivers iteration elapsed reporting to %s on its old thread once and reuses restored cache", async title => {
-  const f = fixture();
-  const id = title === "CEO" ? (f.store.ensureCeo(), CEO_ID) : await session(f);
-  f.store.companyContext = () => ({ agentId: id, title, canRecruit: false });
-  const rule = "At the end of each completed task iteration, report total elapsed wall time and a short breakdown of the large blocks that occurred (coding, reasoning/evidence, builds, tests, network stalls, discussion/waiting for replies or other work). Reuse timestamps; label estimates and unknowns. Explain parallel overlap without adding it to the total; do not dump unclassified time into reasoning or count teammates' time as your own.";
-  await f.store.call("turn/start", { threadId: id, input: [] });
-  const injections = () => f.client.call.mock.calls.filter(([method]) => method === "thread/inject_items");
-  const payload = (injections()[0][1] as { items: Array<{ content: Array<{ text: string }> }> }).items[0].content[0].text;
-  expect(payload.split(rule)).toHaveLength(2);
-  expect(payload).toContain("Ordinary unit cases must finish within 10ms");
-  expect(payload).toContain("Decompose only as far as needed");
-  expect(payload).toContain("Don't use messages as an execution log.");
-  const nativeThreadId = f.store.get(id).codexThreadId;
-  const previous = payload.replace(" " + rule, "");
-  expect(previous).not.toBe(payload);
-  f.store.get(id).projectContext = createHash("sha256").update(previous).digest("hex"); f.store.save();
-  const restored = new CodexOfficeStore(f.directory, f.client); restored.companyContext = f.store.companyContext;
-  await restored.call("turn/start", { threadId: id, input: [] });
-  const update = injections()[1][1] as { threadId: string; items: Array<{ role: string; content: Array<{ text: string }> }> };
-  expect(update.threadId).toBe(nativeThreadId); expect(update.items[0].role).toBe("developer"); expect(update.items[0].content[0].text).toBe(payload);
-  await restored.call("turn/start", { threadId: id, input: [] });
-  const again = new CodexOfficeStore(f.directory, f.client); again.companyContext = f.store.companyContext;
-  await again.call("turn/start", { threadId: id, input: [] });
-  expect(injections()).toHaveLength(2);
-  expect(f.client.call.mock.calls.filter(([method]) => method === "thread/start")).toHaveLength(1);
 });

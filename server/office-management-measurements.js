@@ -57,10 +57,13 @@ function fixedInventory(workflow, task) {
 function packetParts(packet) {
   const text = packet.contextText, start = text.indexOf("\n{");
   let context = null;
-  if (start >= 0) { try { context = JSON.parse(text.slice(start + 1, text.indexOf("\n\nCurrent Office collaboration guideline:", start))); } catch { /* residual remains unassigned */ } }
-  const todoBytes = context?.tasks ? bytes(json(context.tasks)) : 0;
   const sharedMarker = "\n\nCurrent Office collaboration guideline:";
-  const sharedStart = text.indexOf(sharedMarker);
+  const sharedStart = text.indexOf(sharedMarker, start);
+  if (start >= 0) {
+    try { context = JSON.parse(text.slice(start + 1, sharedStart < 0 ? text.length : sharedStart)); }
+    catch { /* Residual remains unassigned. */ }
+  }
+  const todoBytes = context?.tasks ? bytes(json(context.tasks)) : 0;
   const sharedBytes = sharedStart < 0 ? 0 : bytes(text.slice(sharedStart));
   const projectBytes = context ? bytes(json(Object.fromEntries(Object.entries(context).filter(([k]) => k !== "tasks")))) : 0;
   const total = bytes(text);

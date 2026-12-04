@@ -53,7 +53,15 @@ it('autonomous input binds exact captured Q/source/task before answers; later mu
  const q=selected.context.questions[0];
  const context={questions:[q],deliveries:[{taskId:'task',phaseId:'phase',handoffId:'handoff',sender:{id:'sender'}}]};
  f.store.questionContext=()=>f.replies.forModel(f.row.id,'dispatch');
+ f.store.todoContext=()=>({todoId:'current-task',runningPhaseId:'current-phase'});
  await f.controls.enqueue(f.row.id,'Result','dispatch',context,f.originals);
+ const queueCall=f.native.call.mock.calls.find(([method])=>method==='thread/queue/add');
+ const input=queueCall?.[1].input as Array<{text:string}>;
+ const snapshot=JSON.parse(input.at(-1)!.text.replace(/^<office_message_identity>|<\/office_message_identity>$/g,'')).capturedContext;
+ expect(snapshot.project).toContain('current-task');
+ expect(snapshot.questions).toContain(q.id);
+ expect(snapshot.questions).toContain('origin');
+ expect(snapshot.project).not.toMatch(/Current Office collaboration guideline|Current Department Head identity|Treat agents as capable colleagues|You are a department manager/);
  const onTurn=vi.fn();f.store.onTurnDispatch=onTurn;
  f.replies.record(f.row.id,{id:'other:human',turnId:'other',role:'user',content:'Unrelated human input'});
  const mapped=f.store.handle({method:'item/started',params:{threadId:'native',turnId:'autonomous',item:{type:'userMessage',id:'input',clientId:'dispatch',content:[{type:'text',text:'Result'}]}}});

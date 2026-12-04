@@ -32,11 +32,12 @@ function officeEnvironment(home, environment = process.env) {
 
 // One Office-owned child, with public stdio RPC and no App attachment or daemon.
 class CodexOfficeClient {
-  constructor({ home, binary, env = process.env, configOverrides = [], additionalInstructions = "", onFrame = () => {}, onScopeMetadata = () => {}, onNativeRetry, onScopeGap = () => {} }) {
+  constructor({ home, binary, env = process.env, configOverrides = [], additionalInstructions = "", skillRoots = [], onFrame = () => {}, onScopeMetadata = () => {}, onNativeRetry, onScopeGap = () => {} }) {
     const isolated = officeEnvironment(home, env);
     this.scopeGeneration = randomUUID();
     this.home = isolated.home; this.ready = false; this.pending = new Map(); this.serial = 0;
     this.profile = prepareOfficeProfile(this.home, env, additionalInstructions);
+    this.skillRoots = [...new Set([...this.profile.skillRoots, ...skillRoots])];
     const command = binary || env.CLAW3D_CODEX_BIN;
     this.command = command; this.identity = null; this.executionEnvironment = isolated.env;
     const launcher = command ? [] : [require.resolve("@openai/codex/bin/codex.js")];
@@ -73,7 +74,7 @@ class CodexOfficeClient {
   async initialize() {
     const result = await this.call("initialize", { clientInfo: { name: "the_office", title: "The Office", version: "1" }, capabilities: { experimentalApi: true } });
     this.child.stdin.write(JSON.stringify({ method: "initialized" }) + "\n");
-    if (this.profile.skillRoots.length) await this.call("skills/extraRoots/set", { extraRoots: this.profile.skillRoots });
+    if (this.skillRoots.length) await this.call("skills/extraRoots/set", { extraRoots: this.skillRoots });
     try { this.identity = await runtimeIdentity(this.command, {env:this.executionEnvironment,cwd:this.home}); }
     catch { this.identity = { version:null, source:"unverified-runtime", startedAt:Date.now() }; }
     if (!this.child.pid || this.child.exitCode !== null || this.child.signalCode !== null || this.child.stdin.destroyed) throw new Error("Office Codex exited while initializing");
