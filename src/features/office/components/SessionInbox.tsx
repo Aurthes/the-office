@@ -14,6 +14,7 @@ export function SessionInbox({ client, threadId, nativeClientIds }: { client: Se
   const [page, setPage] = useState<InboxPage | null>(null);
   const [error, setError] = useState("");
   const known = useRef<InboxMessage[]>([]);
+  const [matchedBatches, setMatchedBatches] = useState(() => new Set<string>());
   const [limit, setLimit] = useState(1);
   useEffect(() => {
     let stopped = false, busy = false, dirty = false;
@@ -46,7 +47,12 @@ export function SessionInbox({ client, threadId, nativeClientIds }: { client: Se
     const gap = client.onGap?.(() => void read());
     return () => { stopped = true; off?.(); status?.(); gap?.(); };
   }, [client, threadId, limit]);
-  const messages = page?.recipient === threadId ? page.messages.filter(message => !message.batchId || !nativeClientIds.includes(message.batchId)) : [];
+  const inboxMessages = page?.recipient === threadId ? page.messages : [];
+  const newMatches = inboxMessages.flatMap(({ batchId }) =>
+    batchId && !matchedBatches.has(batchId) && nativeClientIds.includes(batchId) ? [batchId] : []);
+  // A later transcript page can omit an item that already replaced its inbox card.
+  if (newMatches.length) setMatchedBatches(new Set([...matchedBatches, ...newMatches]));
+  const messages = inboxMessages.filter(({ batchId }) => !batchId || !matchedBatches.has(batchId));
   if (!messages.length && !error) return null;
   return <section aria-label={t("Received messages")} className="space-y-2" data-session-inbox={threadId}>
     {error ? <p role="alert" className="text-xs text-amber-200">{t("Could not load received messages")} · {error}</p> : null}

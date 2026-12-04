@@ -1,6 +1,7 @@
 import React from 'react';
 import {render, screen, cleanup, act} from '@testing-library/react';
 import {afterEach, expect, it, vi} from 'vitest';
+import {ExistingSessionPanel} from '../../src/features/office/components/ExistingSessionPanel';
 import {SessionInbox} from '../../src/features/office/components/SessionInbox';
 afterEach(cleanup);
 it('shows received input while Stop remains untouched; event ACK bridges native history and then deduplicates',async()=>{
@@ -18,6 +19,59 @@ it('shows received input while Stop remains untouched; event ACK bridges native 
  view.rerender(React.createElement(SessionInbox,{client,threadId:'target',nativeClientIds:['batch']}));
  expect(screen.queryByText('Important message')).toBeNull();expect(call.mock.calls.every(([method])=>method==='session.inbox')).toBe(true);
 });
+
+it('keeps a matched receipt hidden when a transcript reload omits its native item', async () => {
+ const threadId = 'target';
+ const receipt = {uid: 'original', message: 'Earlier agent input', state: 'pending'};
+ const nativeItem = {id: 'native', role: 'user', content: receipt.message, clientId: 'batch'};
+ let accepted = false;
+ let historyEpoch = 'initial';
+ let history = [{id: 'initial', role: 'assistant', content: 'Initial transcript'}];
+ type Listener = (event: {event: string; payload?: unknown}) => void;
+ const subscribers = new Set<Listener>();
+ const client = {
+  onEvent(listener: Listener) {
+   subscribers.add(listener);
+   return () => { subscribers.delete(listener); };
+  },
+  async call(method: string, params: unknown) {
+   if (method === 'session.inspect') return {id: threadId, name: 'Target', status: 'idle'};
+   if (method === 'session.history') return {threadId, historyEpoch, messages: history, nextCursor: null};
+   if (method === 'session.inbox') {
+    const {known} = params as {known: string[]};
+    const settled = accepted && known.includes(receipt.uid) ? [{uid: receipt.uid, state: 'sent', batchId: 'batch'}] : [];
+    return {recipient: threadId, messages: accepted ? [] : [receipt], settled};
+   }
+   return {};
+  },
+ };
+ const emit = (event: string, payload: unknown) => act(async () => {
+  for (const listener of subscribers) listener({event, payload});
+ });
+ const reload = async (epoch: string, messages: typeof history) => {
+  historyEpoch = epoch;
+  history = messages;
+  await emit('session.historyReset', {threadId, historyEpoch});
+ };
+
+ render(React.createElement(ExistingSessionPanel, {client, threadId}));
+ await screen.findByText('Initial transcript');
+ expect(await screen.findByText('Not yet submitted to the model')).toBeVisible();
+ accepted = true;
+ await emit('office.delivery', {recipientId: threadId});
+ expect(screen.getByText('Native turn accepted')).toBeVisible();
+ expect(screen.getByText(receipt.message)).toBeVisible();
+
+ await reload('with-native-item', [nativeItem]);
+ expect(screen.getByText(receipt.message)).toBeVisible();
+ expect(screen.queryByLabelText('Received messages')).toBeNull();
+
+ await reload('edited-resend', [{id: 'new', role: 'user', content: 'Edited resend'}]);
+ expect(screen.getByText('Edited resend')).toBeVisible();
+ expect(screen.queryByText(receipt.message)).toBeNull();
+ expect(screen.queryByLabelText('Received messages')).toBeNull();
+});
+
 it('keeps uncertain model receipt explicit and never replays it',async()=>{
  const call=vi.fn(async()=>({recipient:'target',messages:[{uid:'unknown',message:'Saved input',state:'uncertain'}]}));
  render(React.createElement(SessionInbox,{client:{call},threadId:'target',nativeClientIds:[]}));
