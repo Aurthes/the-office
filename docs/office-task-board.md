@@ -2,7 +2,12 @@
 
 The monitoring room has one independent task whiteboard, on the rear wall away from the main PNL screen. It opens the global task board. Department work cabins have no whiteboards. The main screen retains its strategy/PNL monitoring action. The board shows a department → to-do → phase tree, or a compact list. Filters select department, status, owner, unassigned work and search; department totals remain global. Every task has an optional agent owner, an ordered phase plan and editable documentation.
 
-Chat messages do not automatically create tasks or start timers. Agents first classify intent. Casual conversation, status checks, clarification and general factual questions need no task, even if answering uses a lookup tool. Actual requested work, such as research, implementation, investigation, execution or producing an artifact, must create or reuse a task before execution. A task represents one user goal. Related questions, phases and follow-ups belong to that record: queue time, callback and email options for one support case are parts of one goal. Agents check recent records, including completed tasks, before creating work. Continuing a completed goal adds or reopens a phase and preserves time. Uncertain scope is clarified with the user before creating or splitting records. A final chat reply does not by itself complete the overall goal. Existing history is not automatically imported or reclassified.
+Create a new task card for each new actionable user request by default. Reuse a card only when the user explicitly asks to continue that card or the work is clearly part of its existing agreed outcome. A shared topic or project is insufficient. If the request is actionable and the fit is uncertain, create a new card.
+
+- A request to verify the fix already promised on an existing card belongs to that card.
+- A request to investigate a different bug in the same feature gets its own card.
+
+Agents classify the request before creating a card or starting a timer. Casual conversation, status checks, clarification and general factual questions need no task, even when answering uses a lookup tool. A clear continuation of a completed card can add or reopen a phase while preserving its history and time. A final chat reply does not by itself complete the overall goal. Existing history is not automatically imported or reclassified.
 
 The board's **Start with agent** explicitly sends a specific task to an idle agent; **Start timer** only starts timing. A busy agent is not interrupted by the board. Scheduled messages use the same intent rules; they do not create duplicate tasks just because another message was delivered.
 
