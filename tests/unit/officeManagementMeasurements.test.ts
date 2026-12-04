@@ -46,7 +46,8 @@ it("reconciles exact UTF8 dynamic packet parts with shared/wrapper separated",()
  const parts=packetParts(packet);
  expect(parts.bytes).toBe(bytes(packet.contextText));expect(parts.todoBytes).toBe(bytes(JSON.stringify({todoId:"测试",phases:[1]})));
  expect(parts.todoBytes+parts.sharedBytes+parts.projectBytes+parts.wrapperBytes).toBe(parts.bytes);
- expect(parts.wrapperBytes).toBeGreaterThan(0);
+ expect(parts.wrapperBytes).toBeGreaterThan(0);expect(parts.sharedBytes).toBe(0);
+ expect(parts.missingReason).toBeUndefined();
 });
 it("drops content and refuses caller-invented native joins",async()=>{
  const directory=root(),meter=new ManagementMeasurements({directory,run:"test",now:()=>Date.parse("2026-11-28T12:00Z")});
