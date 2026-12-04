@@ -11,7 +11,7 @@ import { useNativeDictation } from "./useNativeDictation";
 import { useDictationShortcut } from "./useDictationShortcut";
 import { dictationShortcutLabel } from "./dictationShortcutSettings";
 import { useUiText } from "@/lib/i18n/ui-language";
-import { recoveryLabel, SessionRecoveryDetails, type RecoveryState } from "./SessionRecovery";
+import { recoveryLabel, SessionRecoveryDetails, type RecoveryState, type SessionStreamError } from "./SessionRecovery";
 import { SessionRunTimer } from "./SessionRunTimer";
 import { useSessionComposer } from "./useSessionComposer";
 import { Mention, MentionsInput } from "react-mentions-ts";
@@ -93,8 +93,8 @@ export function SessionControls({ client, threadId, active = true, onItems, onHi
   const [busy, setBusy] = useState(false);
   const [settingsBusy, setSettingsBusy] = useState(false);
   const [error, setError] = useState("");
-  const [connectionError, setConnectionError] = useState("");
-  const faultLabel = recoveryLabel(state, connectionError);
+  const [streamError, setStreamError] = useState<SessionStreamError | null>(null);
+  const faultLabel = recoveryLabel(state, streamError);
   useEffect(() => { onRecoveryChange?.(faultLabel ? t(faultLabel) : null); }, [faultLabel, onRecoveryChange, t]);
   const [notice, setNotice] = useState("");
   const [commandResult, setCommandResult] = useState("");
@@ -251,6 +251,7 @@ export function SessionControls({ client, threadId, active = true, onItems, onHi
     // The gateway has one chat stream per socket. Cached panels keep their
     // layout, but only the visible conversation may own that stream.
     setState(null);
+    setStreamError(null);
     if (!active) return;
     let stopped = false, pending = false, retry = false, connected = true, version = -1, bootstrapping = true, bootstrapHasItems = false, resuming = false;
     let subscriptionId: string | null = null;
@@ -271,7 +272,7 @@ export function SessionControls({ client, threadId, active = true, onItems, onHi
       }
       for (const item of changed) items.set(item.id, item);
       while (items.size > 128) items.delete(items.keys().next().value!);
-      version = result.version; setState({ ...result, items: changed }); setConnectionError("");
+      version = result.version; setState({ ...result, items: changed }); setStreamError(null);
       // The initial stream is a bounded cache, not a page in timeline order.
       // A history owner reads canonical order after attachment; subsequent
       // frames are genuinely new changes and may be merged into that page.
@@ -286,7 +287,7 @@ export function SessionControls({ client, threadId, active = true, onItems, onHi
       if (stopped || !connected) return;
       if (pending) { retry = true; return; }
       pending = true; retry = false; version = -1; bootstrapping = true; bootstrapHasItems = false; items.clear();
-      setConnectionError("");
+      setStreamError(null);
       resuming = subscribedThread.current === threadId; subscribedThread.current = threadId;
       const id = crypto.randomUUID(); subscriptionId = id;
       try {
@@ -299,7 +300,8 @@ export function SessionControls({ client, threadId, active = true, onItems, onHi
         }
       } catch (cause) {
         if (!stopped && subscriptionId === id) {
-          setState(null); setConnectionError(cause instanceof Error ? cause.message : "Live connection failed");
+          setState(null);
+          setStreamError({ kind: "subscription", message: cause instanceof Error ? cause.message : "Could not open the Codex session" });
         }
       } finally {
         pending = false;
@@ -313,8 +315,12 @@ export function SessionControls({ client, threadId, active = true, onItems, onHi
     });
     const unsubscribeStatus = client.onStatus?.(status => {
       connected = status === "connected";
-      if (connected) void subscribe();
-      else { subscriptionId = null; setState(null); setConnectionError("Browser → Office disconnected. Reconnecting…"); }
+      if (connected) { void subscribe(); return; }
+      subscriptionId = null;
+      setState(null);
+      if (status === "disconnected") {
+        setStreamError({ kind: "transport", message: "Browser → Office disconnected. Reconnecting…" });
+      }
     });
     const unsubscribeGap = client.onGap?.(() => { void subscribe(); });
     const onVisible = () => { if (document.visibilityState === "visible") void subscribe(); };
@@ -527,8 +533,8 @@ export function SessionControls({ client, threadId, active = true, onItems, onHi
     {commandResult ? <section aria-label={t("Command result")} className="relative mt-2 rounded-lg border border-white/15 bg-black/15 p-3"><button aria-label={t("Close command result")} onClick={() => setCommandResult("")} className="absolute right-1 top-1 grid min-h-9 min-w-9 place-items-center"><X size={13} /></button><pre className="max-h-44 overflow-auto whitespace-pre-wrap break-words pr-7 text-xs text-white/70">{commandResult}</pre></section> : null}
     {voice.error && voice.threadId === threadId ? <p role="alert" className="mt-2 break-words text-xs text-amber-100">{t(voice.error)}</p> : null}
     {error ? <p role="alert" className="mt-2 break-words text-[10px] text-amber-100">{t(error)}</p> : null}
-    <SessionRecoveryDetails state={state} connectionError={connectionError} seconds={retrySeconds} />
-    {connectionError ? <p className="mt-1 text-xs text-amber-100"><button className="underline" onClick={() => void refresh.current?.()}>{t("Reconnect")}</button></p> : null}
+    <SessionRecoveryDetails state={state} streamError={streamError} seconds={retrySeconds} />
+    {streamError ? <p className="mt-1 text-xs text-amber-100"><button className="underline" onClick={() => void refresh.current?.()}>{t(streamError.kind === "transport" ? "Reconnect" : "Retry opening session")}</button></p> : null}
     </div>
   </div>;
 }

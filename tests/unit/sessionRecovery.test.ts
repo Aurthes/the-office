@@ -49,6 +49,7 @@ it("distinguishes browser/Office disconnection and ignores stale snapshots when 
   const f = fixture("first"); await act(async () => f.push({ modelRecovery })); const old = f.scope();
   await act(async () => f.statuses.forEach(handler => handler("disconnected")));
   expect(screen.getByText("Browser → Office disconnected. Reconnecting…")).toBeInTheDocument();
+  expect(f.props.onRecoveryChange).toHaveBeenLastCalledWith("Office connection problem");
   expect(screen.queryByText("Codex is working…")).toBeNull();
   f.view.rerender(React.createElement(SessionControls, { ...f.props, threadId: "second" }));
   await waitFor(() => expect(f.scope().threadId).toBe("second"));
@@ -80,4 +81,17 @@ it("shows the first observed native retry count and actual reason instead of Wor
 it("shows a cross-fd retry observation honestly without calling it confirmed current waiting or Working", async () => {
  const f = fixture("observed"); await act(async () => f.push({ modelRecovery: { ...modelRecovery, phase: "retry_observed", source: "native-diagnostic", additionalDetails: "HTTP 429", attempt: 1, maxAttempts: 5 } }));
  expect(screen.getAllByText("Native retry observed · Current wait unconfirmed").length).toBeGreaterThan(0); expect(screen.queryByText("Codex is working…")).toBeNull(); expect(screen.getByText("HTTP 429")).toBeInTheDocument();
+});
+
+it("shows the original Codex policy error even when the core supplies additional details", async () => {
+  const f = fixture("policy-failure");
+  const message = "The response was blocked by a misalignment policy violation.";
+  const additionalDetails = "The model request ended before completion.";
+  await act(async () => f.push({ modelRecovery: {
+    ...modelRecovery, phase: "failed", code: "other", source: "native-error", message, additionalDetails, willRetry: false,
+  } }));
+  expect(screen.getByRole("alert")).toHaveTextContent(message);
+  expect(screen.getByRole("alert")).toHaveTextContent(additionalDetails);
+  expect(f.props.onRecoveryChange).toHaveBeenLastCalledWith("Model request failed");
+  expect(screen.queryByRole("button", { name: "Reconnect" })).toBeNull();
 });

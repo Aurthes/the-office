@@ -86,3 +86,15 @@ it("a stale status read cannot erase a newer fault or restore a fault after real
   resolve({ data: [{ id: "current", status: "failed", error: { message: "Stale fault" } }] }); await second;
   expect(f.controls.snapshot("id")).toMatchObject({ activeTurnId: "current", modelRecovery: null });
 });
+
+it("projects the native policy error and its details as a model failure", () => {
+  const f = fixture();
+  const message = "The response was blocked by a misalignment policy violation.";
+  const additionalDetails = "The model request ended before completion.";
+  f.controls.handle({ method: "error", params: { threadId: "id", turnId: "current", willRetry: false,
+    error: { codexErrorInfo: "other", message, additionalDetails },
+  } });
+  expect(f.controls.snapshot("id")).toMatchObject({ connected: true, modelRecovery: {
+    phase: "failed", code: "other", source: "native-error", message, additionalDetails, willRetry: false,
+  } });
+});

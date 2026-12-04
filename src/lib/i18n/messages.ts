@@ -138,6 +138,8 @@ export const ZH_CN: Record<string, string> = {
 
   "Model request problem · Retrying…": "模型请求异常 · 正在重试…",
   "Office connection problem": "Office 连接异常",
+  "Could not open the Codex session": "无法打开 Codex 会话",
+  "Retry opening session": "重试打开会话",
   "Office · Retrying the session…": "Office · 正在恢复会话…",
   "Office · Waiting to retry": "Office · 等待重试",
   "Office · Automatic retry failed": "Office · 自动重试失败",

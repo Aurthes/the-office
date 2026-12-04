@@ -232,13 +232,15 @@ describe("shared-session composer", () => {
     fireEvent.change(input, { target: { value: "Text still works" } });
     expect(input).toHaveValue("Text still works");
   });
-  it("shows a failed connection honestly and enables the same composer after reconnecting", async () => {
+  it("shows a session open failure and enables the same composer after retrying", async () => {
     const call = vi.fn().mockRejectedValueOnce(new Error("Required MCP unavailable")).mockResolvedValue(snapshot);
     render(React.createElement(SessionControls, { client: { call }, threadId: "cold-original", onItems: vi.fn() }));
-    await screen.findAllByText("Office connection problem");
+    await screen.findAllByText("Could not open the Codex session");
+    expect(screen.queryByText("Office connection problem")).toBeNull();
+    expect(screen.getByText("Required MCP unavailable")).toBeInTheDocument();
     expect(screen.queryByText("Connecting to Codex…")).toBeNull();
     expect((screen.getByLabelText("Send to session") as HTMLTextAreaElement).disabled).toBe(true);
-    fireEvent.click(screen.getByRole("button", { name: "Reconnect" }));
+    fireEvent.click(screen.getByRole("button", { name: "Retry opening session" }));
     await waitFor(() => expect((screen.getByLabelText("Send to session") as HTMLTextAreaElement).disabled).toBe(false));
     expect(screen.queryByText("Required MCP unavailable")).toBeNull();
     expect(call.mock.calls.map(([method]) => method)).toEqual(["session.attach", "session.attach"]);
