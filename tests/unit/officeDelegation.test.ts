@@ -15,7 +15,7 @@ afterEach(() => directories.splice(0).forEach(directory => rmSync(directory, { r
 async function fixture() {
   const root = mkdtempSync(path.join(os.tmpdir(), "office-handoff-")); directories.push(root);
   const workspace = path.join(root, "workspace"); mkdirSync(workspace);
-  const client = { ready: true, call: vi.fn(async (method: string) => method === "thread/start" ? { thread: { id: "native-existing" } } : { turn: { id: "turn" } }) };
+  const client = { ready: true, call: vi.fn(async (...[method]: [method: string, params?: unknown]) => method === "thread/start" ? { thread: { id: "native-existing" } } : { turn: { id: "turn" } }) };
   const store = new CodexOfficeStore(path.join(root, "office"), client); store.ensureCeo();
   const make = async (name: string) => (await store.createSession({ name, workspace, requestId: name })).threadId;
   const manager = await make("Manager"), worker = await make("Worker"), peer = await make("Peer");
@@ -141,18 +141,22 @@ describe("real-session Office delegation", () => {
     const row = f.store.get(f.manager); row.codexThreadId = "native-existing";
     await f.store.call("turn/start", { threadId: f.manager, input: [] });
     await f.store.call("turn/start", { threadId: f.manager, input: [] });
-    expect(f.client.call.mock.calls.filter(([method]: [string]) => method === "thread/inject_items")).toHaveLength(1);
-    expect(f.client.call.mock.calls.some(([method]: [string]) => method === "thread/start")).toBe(false);
+    expect(f.client.call.mock.calls.filter(([method]) => method === "thread/inject_items")).toHaveLength(1);
+    expect(f.client.call.mock.calls.some(([method]) => method === "thread/start")).toBe(false);
     f.graph[f.worker].reportsTo = [CEO]; f.saveGraph();
     await f.store.call("turn/start", { threadId: f.manager, input: [] });
-    const injections = f.client.call.mock.calls.filter(([method]: [string]) => method === "thread/inject_items");
+    const injections = f.client.call.mock.calls.filter(([method]) => method === "thread/inject_items");
     expect(injections).toHaveLength(2); expect(JSON.stringify(injections[1])).toContain('directReports\\":[]');
   });
   it("supplies current role facts for native guidance after promotion, demotion and missing data", async () => {
     const f = await fixture(); f.store.companyContext = vi.fn((id: string) => f.company.forTurn(id));
-    const injections = () => f.client.call.mock.calls.filter(([method]: [string]) => method === "thread/inject_items");
+    const injections = () => f.client.call.mock.calls.filter(([method]) => method === "thread/inject_items");
     const start = (id: string) => f.store.call("turn/start", { threadId: id, input: [] });
-    const currentCompany = () => JSON.parse(injections().at(-1)![1].items[0].content[0].text.split("\n")[1]).company;
+    const currentCompany = () => {
+      const request = injections().at(-1)?.[1] as { items: Array<{ content: Array<{ text: string }> }> } | undefined;
+      if (!request) throw new Error("Expected a native context injection");
+      return JSON.parse(request.items[0].content[0].text.split("\n")[1]).company;
+    };
     await start(f.manager); expect(currentCompany().title).toBe(f.company.forTurn(f.manager).title);
     await start(f.worker); expect(currentCompany().title).toBe("Worker");
     f.graph[f.worker].title = "Head"; f.saveGraph();
