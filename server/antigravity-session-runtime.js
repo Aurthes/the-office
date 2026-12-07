@@ -26,7 +26,7 @@ const QUEUE_MODES = Object.freeze([
   Object.freeze({ id: "queue", name: "Queue", allowed: true }),
   Object.freeze({ id: "steer", name: "Steer", allowed: true }),
 ]);
-const DEFAULT_QUEUE_MODE = "queue";
+const DEFAULT_QUEUE_MODE = "steer";
 const isQueueMode = value => value === "queue" || value === "steer";
 const stopReasons = new Set(["end_turn", "cancelled", "max_tokens", "max_turn_requests", "refusal"]);
 const features = Object.freeze({ dictation: false, dictationHTTP: false, voice: false,

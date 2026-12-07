@@ -76,9 +76,9 @@ it("discovers only in a disposable session, saves the model/level pair and keeps
   expect(initial).toMatchObject({
     queueModeAvailable: true,
     queueModes: [{ id: "queue", name: "Queue", allowed: true }, { id: "steer", name: "Steer", allowed: true }],
-    current: { queueMode: "queue" },
-    effective: { queueMode: "queue" },
-    defaults: { queueMode: "queue" },
+    current: { queueMode: "steer" },
+    effective: { queueMode: "steer" },
+    defaults: { queueMode: "steer" },
   });
   const discovery = f.paramsByCall.length;
   expect(f.paramsByCall.map(x => [x.method, x.sessionId])).toEqual([
@@ -193,29 +193,29 @@ it("persists queueMode separately without opening a session or mutating Codex se
   expect(choices).toMatchObject({
     queueModeAvailable: true,
     queueModes: [{ id: "queue", name: "Queue", allowed: true }, { id: "steer", name: "Steer", allowed: true }],
-    current: { queueMode: "queue" },
-    effective: { queueMode: "queue" },
-    defaults: { queueMode: "queue" },
+    current: { queueMode: "steer" },
+    effective: { queueMode: "steer" },
+    defaults: { queueMode: "steer" },
   });
   const discovery = f.paramsByCall.length;
   await expect(f.runtime.settingsUpdate(f.row.id, { queueMode: "invalid" }, f.guard, false)).rejects.toThrow("queue mode");
-  await expect(f.runtime.settingsUpdate(f.row.id, { queueMode: "steer" }, () => { throw new Error("target changed"); }, false)).rejects.toThrow("target changed");
+  await expect(f.runtime.settingsUpdate(f.row.id, { queueMode: "queue" }, () => { throw new Error("target changed"); }, false)).rejects.toThrow("target changed");
   expect(f.save).not.toHaveBeenCalled();
 
-  await f.runtime.settingsUpdate(f.row.id, { queueMode: "steer" }, f.guard, false);
+  await f.runtime.settingsUpdate(f.row.id, { queueMode: "queue" }, f.guard, false);
   expect(f.save).toHaveBeenCalledWith({ durable: true });
-  expect((f.row as { antigravityQueueMode?: string }).antigravityQueueMode).toBe("steer");
+  expect((f.row as { antigravityQueueMode?: string }).antigravityQueueMode).toBe("queue");
   expect(f.row.antigravityModel).toBeUndefined();
   expect(f.row.settings).toEqual(original);
   expect(f.runtime.sessions.size).toBe(0);
   expect(f.paramsByCall).toHaveLength(discovery);
   expect(await f.runtime.settingsChoices(f.row.id, false)).toMatchObject({
-    current: { queueMode: "steer" },
-    effective: { queueMode: "steer" },
-    defaults: { queueMode: "queue" },
+    current: { queueMode: "queue" },
+    effective: { queueMode: "queue" },
+    defaults: { queueMode: "steer" },
   });
 
   f.save.mockImplementationOnce(() => { throw new Error("disk full"); });
-  await expect(f.runtime.settingsUpdate(f.row.id, { queueMode: "queue" }, f.guard, false)).rejects.toThrow("disk full");
-  expect((f.row as { antigravityQueueMode?: string }).antigravityQueueMode).toBe("steer");
+  await expect(f.runtime.settingsUpdate(f.row.id, { queueMode: "steer" }, f.guard, false)).rejects.toThrow("disk full");
+  expect((f.row as { antigravityQueueMode?: string }).antigravityQueueMode).toBe("queue");
 });

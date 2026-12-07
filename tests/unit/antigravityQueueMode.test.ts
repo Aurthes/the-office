@@ -189,8 +189,9 @@ function createRuntimeFixture({ refreshHeld = false }: { refreshHeld?: boolean }
   };
 }
 
-it("defaults to Queue mode: busy human sends reuse OfficeDelivery and drain FIFO as fresh turns on turnEnded", async () => {
+it("in Queue mode, busy human sends reuse OfficeDelivery and drain FIFO as fresh turns on turnEnded", async () => {
   const f = createRuntimeFixture();
+  await f.runtime.settingsUpdate(f.row.id, { queueMode: "queue" }, () => {}, true);
   const first = await f.userSend("First turn", "req-1");
   expect(first).toMatchObject({ status: "submitted" });
   await vi.waitFor(() => expect(f.prompts).toHaveLength(1));
@@ -207,7 +208,7 @@ it("defaults to Queue mode: busy human sends reuse OfficeDelivery and drain FIFO
   });
   expect(opened.answering).toHaveLength(1);
 
-  // Busy sends in default Queue mode do NOT inject into Turn 1.
+  // Busy sends in Queue mode do NOT inject into Turn 1.
   const q1 = await f.userSend("Queued follow-up 1", "req-2");
   const q1Dup = await f.userSend("Queued follow-up 1", "req-2");
   expect(q1).toEqual({ status: "queued", journalId: "req-2" });
@@ -255,9 +256,9 @@ it("defaults to Queue mode: busy human sends reuse OfficeDelivery and drain FIFO
   ]);
 });
 
-it("preserves active-turn Steer behavior when queueMode is set to steer", async () => {
+it("defaults to Steer mode and preserves active-turn Steer behavior", async () => {
   const f = createRuntimeFixture();
-  await f.runtime.settingsUpdate(f.row.id, { queueMode: "steer" }, () => {}, true);
+  expect(f.runtime.queueModeOf(f.row)).toBe("steer");
 
   const first = await f.userSend("Initial prompt", "steer-1");
   await vi.waitFor(() => expect(f.prompts).toHaveLength(1));
@@ -287,6 +288,7 @@ it("preserves active-turn Steer behavior when queueMode is set to steer", async 
 
 it("queues attachments while busy in Queue mode and dispatches them as blocks on the next fresh turn", async () => {
   const f = createRuntimeFixture();
+  await f.runtime.settingsUpdate(f.row.id, { queueMode: "queue" }, () => {}, true);
   process.env.CLAW3D_UPLOAD_DIR = path.join(f.root, "uploads");
   process.env.CLAW3D_GATEWAY_TOKEN = "test-upload-token";
   const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aRfkAAAAASUVORK5CYII=", "base64");
@@ -319,6 +321,7 @@ it("queues attachments while busy in Queue mode and dispatches them as blocks on
 
 it("respects pending approvals, Stop, disconnect, and refresh fences for queued human messages", async () => {
   const f = createRuntimeFixture();
+  await f.runtime.settingsUpdate(f.row.id, { queueMode: "queue" }, () => {}, true);
   const first = await f.userSend("Turn 1", "safe-1");
   await vi.waitFor(() => expect(f.prompts).toHaveLength(1));
 

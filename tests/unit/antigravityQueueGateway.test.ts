@@ -131,45 +131,47 @@ it("wires Antigravity queueMode settings and busy Queue vs Steer through codex-o
       ready: true,
       queueModeAvailable: true,
       queueModes: [{ id: "queue", name: "Queue", allowed: true }, { id: "steer", name: "Steer", allowed: true }],
-      current: { queueMode: "queue" },
-      effective: { queueMode: "queue" },
-      defaults: { queueMode: "queue" },
+      current: { queueMode: "steer" },
+      effective: { queueMode: "steer" },
+      defaults: { queueMode: "steer" },
     });
 
-    // Busy send under default Queue mode queues via OfficeDelivery and drains after Turn 1 finishes.
+    // Busy send under default Steer mode injects immediately into active turn.
     const t1 = await client.call("session.send", { threadId, message: "Gateway turn 1", requestId: "gw-1" });
     expect(t1).toMatchObject({ status: "submitted" });
     await vi.waitFor(() => expect(readPrompts()).toHaveLength(1));
 
-    const queued = await client.call("session.send", { threadId, message: "Gateway queued 2", requestId: "gw-2" });
-    expect(queued).toEqual({ status: "queued", journalId: "gw-2" });
-    expect(readPrompts()).toHaveLength(1);
-
-    process.kill(Number(fs.readFileSync(pidFile, "utf8")), "SIGUSR1");
+    const steered = await client.call("session.send", { threadId, message: "Gateway steer 2", requestId: "gw-2" });
+    expect(steered).toEqual({ status: "submitted", turnId: t1.turnId });
     await vi.waitFor(() => expect(readPrompts()).toHaveLength(2));
-    expect(readPrompts()[1].params.prompt[0].text).toContain("Gateway queued 2");
 
-    // Finish Turn 2 cleanly.
+    // Finish both prompts in Turn 1 cleanly.
+    process.kill(Number(fs.readFileSync(pidFile, "utf8")), "SIGUSR1");
     process.kill(Number(fs.readFileSync(pidFile, "utf8")), "SIGUSR1");
     await vi.waitFor(async () => expect((await client.call("session.attach", { threadId })).activeTurnId).toBeNull());
 
-    // Switch to Steer mode and verify busy send injects immediately into active turn.
-    await client.call("session.settings.update", { threadId, provider: "antigravity", settings: { queueMode: "steer" } });
-    const steerChoices = await client.call("session.settings.choices", { threadId, provider: "antigravity" });
-    expect(steerChoices).toMatchObject({
-      current: { queueMode: "steer" },
-      effective: { queueMode: "steer" },
-      defaults: { queueMode: "queue" },
+    // Switch to Queue mode and verify busy send queues via OfficeDelivery and drains after Turn 2 finishes.
+    await client.call("session.settings.update", { threadId, provider: "antigravity", settings: { queueMode: "queue" } });
+    const queueChoices = await client.call("session.settings.choices", { threadId, provider: "antigravity" });
+    expect(queueChoices).toMatchObject({
+      current: { queueMode: "queue" },
+      effective: { queueMode: "queue" },
+      defaults: { queueMode: "steer" },
     });
 
-    const t3 = await client.call("session.send", { threadId, message: "Gateway turn 3", requestId: "gw-3" });
+    const t2 = await client.call("session.send", { threadId, message: "Gateway turn 2", requestId: "gw-3" });
+    expect(t2).toMatchObject({ status: "submitted" });
     await vi.waitFor(() => expect(readPrompts()).toHaveLength(3));
-    const steered = await client.call("session.send", { threadId, message: "Gateway steer 4", requestId: "gw-4" });
-    expect(steered).toEqual({ status: "submitted", turnId: t3.turnId });
-    await vi.waitFor(() => expect(readPrompts()).toHaveLength(4));
 
-    // Switch back to Queue mode, enqueue while active, then Stop -> queued message stays held.
-    await client.call("session.settings.update", { threadId, provider: "antigravity", settings: { queueMode: "queue" } });
+    const queued = await client.call("session.send", { threadId, message: "Gateway queued 4", requestId: "gw-4" });
+    expect(queued).toEqual({ status: "queued", journalId: "gw-4" });
+    expect(readPrompts()).toHaveLength(3);
+
+    process.kill(Number(fs.readFileSync(pidFile, "utf8")), "SIGUSR1");
+    await vi.waitFor(() => expect(readPrompts()).toHaveLength(4));
+    expect(readPrompts()[3].params.prompt[0].text).toContain("Gateway queued 4");
+
+    // While active in Queue mode, enqueue another message then Stop -> queued message stays held.
     const held = await client.call("session.send", { threadId, message: "Hold on stop", requestId: "gw-5" });
     expect(held).toEqual({ status: "queued", journalId: "gw-5" });
     await client.call("session.stop", { threadId });
