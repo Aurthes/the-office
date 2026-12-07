@@ -51,3 +51,42 @@ it('clears the warning after setting an input aside and keeps its saved body acc
   await waitFor(() => expect(p.onRestore).toHaveBeenCalledWith(payload));
   expect(p.client.call.mock.calls.some(([method]) => method === 'session.send' || method === 'session.sends.resend')).toBe(false);
 });
+
+it('requires confirmation to discard a set-aside copy and preserves the warning for other records', async () => {
+  const p = props(), copy = { ...row, dismissed: true, canDiscard: true };
+  const other = { ...row, id: 'other', preview: 'Another uncertain input' };
+  let removed = false;
+  p.client.call.mockImplementation(async (method, value) => {
+    if (method === 'session.sends.list') return { threadId: params(value).threadId, items: removed ? [other] : [copy, other], nextCursor: null };
+    if (method === 'session.sends.discard') { removed = true; return {}; }
+    throw new Error('Unexpected mutation');
+  });
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+  try {
+    render(React.createElement(SavedUserInputs, { ...p, summary: { version: 1, count: 2, dismissedCount: 1, reviewCount: 1 } }));
+    openReview();
+    const discard = await screen.findByRole('button', { name: /^Discard$/ });
+    fireEvent.click(discard);
+    expect(p.client.call.mock.calls.filter(([method]) => method !== 'session.sends.list')).toEqual([]);
+    expect(screen.getByText(copy.preview)).toBeVisible();
+    fireEvent.click(discard);
+    await screen.findByText('Saved copy discarded. Chat history was not changed.');
+    expect(screen.queryByText(copy.preview)).toBeNull();
+    expect(screen.getByText(other.preview)).toBeVisible();
+    expect(screen.getByText('Delivery unconfirmed · 1')).toBeVisible();
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('delivery was unconfirmed'));
+    expect(p.client.call.mock.calls.filter(([method]) => method !== 'session.sends.list')).toEqual([
+      ['session.sends.discard', { threadId: 'a', requestId: 'original', confirmed: true }],
+    ]);
+  } finally { confirm.mockRestore(); }
+});
+
+it.each([['queued', false], ['queued-paused', false], ['unknown', true]])(
+  'does not offer Discard for state %s with active=%s', async (state, activeTurn) => {
+    const p = props();
+    p.client.call.mockResolvedValue({ threadId: 'a', items: [{ ...row, state, canDiscard: true }], nextCursor: null });
+    render(React.createElement(SavedUserInputs, { ...p, activeTurn }));
+    openReview();
+    await screen.findByText(row.preview);
+    expect(screen.queryByRole('button', { name: /^Discard$/ })).toBeNull();
+  });

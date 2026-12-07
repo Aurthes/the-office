@@ -80,11 +80,14 @@ const replyContext = new OfficeReplyContext(directory);
 const clients = new Set(); let seq = 0, rosterTimer, stopping = false, controls, stream, store, workspace, terminal, voice, login, schedules, composer, todos, dictate, delegation, tokenUsage, delivery, refresh, bufferRefresh, maintenanceRefresh;
 let restoredSessionStates = Promise.resolve(), native;
 const versions = new Map();
-const userSends = new OfficeUserSends(directory, { generation: () => native?.scopeGeneration, changed: id => {
+const userSends = new OfficeUserSends(directory, { generation: () => native?.scopeGeneration, changed: (id, change) => {
   if (!controls || !id) return;
   const state = controls.state(id); state.version++;
-  if (userSends.blocked(id)) controls.cancelRetry(id);
-  else { if (state.turnStateKnown && !state.activeTurnId) controls.scheduleRetry(id, { id: state.lastTurnId, status: state.turnStatus }); }
+  // Discard only changes the saved-copy view; it is not a retry or Stop.
+  if (change !== "discard") {
+    if (userSends.blocked(id)) controls.cancelRetry(id);
+    else if (state.turnStateKnown && !state.activeTurnId) controls.scheduleRetry(id, { id: state.lastTurnId, status: state.turnStatus });
+  }
   stream?.changed(id); changed();
 } });
 // An OpenAI backend maintenance record is not an Office-wide pause.
@@ -528,7 +531,7 @@ const userSessionSend = createUserSessionSend({ store, runtime, refresh, automat
 const nativeConversationMethods = new Set([
   "session.refresh.maintenance", "session.refresh.from", "session.refresh.status", "session.refresh.checkpoint", "session.refresh",
   "session.fork",
-  "session.sends.list", "session.sends.read", "session.sends.reconcile", "session.sends.resend", "session.sends.dismiss",
+  "session.sends.list", "session.sends.read", "session.sends.reconcile", "session.sends.resend", "session.sends.dismiss", "session.sends.discard",
   "session.edit.prepare", "session.edit.commit", "session.composer.options", "session.compact", "session.mcp",
   "session.question.reply",
   "session.workspace.list", "session.workspace.read", "session.prediction",
@@ -697,6 +700,27 @@ const methods = {
   "session.sends.read": p => { store.get(p.threadId); return userSends.read(p.threadId, p.requestId); },
   "session.sends.reconcile": async p => { store.get(p.threadId); await controls.refreshTurn(p.threadId); return reconcileUserSends(p.threadId); },
   "session.sends.dismiss": p => { store.get(p.threadId); return userSends.dismiss(p.threadId, p.requestId); },
+  "session.sends.discard": async p => {
+    const { threadId, requestId } = p;
+    store.get(threadId);
+    if (p.confirmed !== true) throw unavailable("Discard without explicit confirmation");
+    const row = userSends.get(threadId, requestId);
+    if (row?.discardedAt || !userSends.canDiscard(row)) return userSends.discard(threadId, requestId);
+    // Check the exact native binding without running the recovery reconciler
+    // or mutating any other saved records.
+    const owner = runtime.forId(threadId), binding = store.get(threadId).codexThreadId;
+    if (!owner.ready() || !owner.native) throw unavailable("Discard while the conversation backend is offline");
+    const latest = binding ? (await owner.native.call("thread/turns/list", { threadId: binding, limit: 1,
+      itemsView: "notLoaded", sortDirection: "desc" })).data[0] : null;
+    const state = controls.state(threadId);
+    if (!owner.ready() || owner !== runtime.forId(threadId) || binding !== store.get(threadId).codexThreadId ||
+        latest && !["completed", "failed", "interrupted"].includes(latest.status) ||
+        state.activeTurnId || state.pendingSends || state.startDispatch ||
+        store.starting.has(threadId) || refresh.held(threadId) ||
+        [...controls.userSending.values()].some(send => send.threadId === threadId))
+      throw unavailable("Discard until the conversation is idle");
+    return userSends.discard(threadId, requestId);
+  },
   "session.sends.resend": p => resendUserInput({ store, userSends, controls, native, account, reconcileUserSends }, p),
   "session.send": async p => {
     if (Object.hasOwn(p, "actorId")) {

@@ -3,7 +3,7 @@ const { userUsage } = require("./office-token-usage");
 async function resendUserInput({ store, userSends, controls, account, reconcileUserSends }, p) {
   if (p.confirmed !== true || p.requestId === p.originalId) throw new Error('Explicitly confirm resending with a new request ID.');
   store.get(p.threadId); const original = userSends.get(p.threadId, p.originalId);
-  if (!original) throw new Error('Saved input was not found.');
+  if (!original || original.discardedAt) throw new Error('Saved input is no longer available.');
   if (original.replacedBy) { if (original.replacedBy !== p.requestId) throw new Error('This input already has a recovery send. Check that item.'); return userSends.receipt(userSends.get(p.threadId, p.requestId)); }
   if (original.state === 'confirmed') return { status: 'confirmed', journalId: p.originalId };
   if (!(await account()).loggedIn) throw new Error('Sign in to Codex for Office before sending');
