@@ -66,3 +66,11 @@ it("normalizes completed historical native actions without inspecting command/ou
   const item = { id: "i", type: "commandExecution", command: "raw preserved", aggregatedOutput: "SECRET", commandActions: [{ type: "read", path: "/code/a.ts" }], status: "completed" };
   expect(sessionItem(item, "t")).toMatchObject({ content: "raw preserved", workSummary: { key: "Reading files", target: "a.ts" }, status: "completed" });
 });
+
+it("classifies git worktree, rev-parse, hashed office_tasks MCP calls, and direct file tools for Codex", () => {
+  expect(workAction({ type: "commandExecution", command: "git worktree add /Users/ys/workspace/.worktrees/claw3d/t387-codex-polish -b t387-codex-polish b8c92be" })).toEqual({ key: "Managing worktrees", target: "t387-codex-polish" });
+  expect(workAction({ type: "commandExecution", command: "git worktree list" })).toEqual({ key: "Managing worktrees" });
+  expect(workAction({ type: "commandExecution", command: "git -C /Users/ys/workspace/claw3d rev-parse origin/main" })).toEqual({ key: "Inspecting source history", target: "claw3d" });
+  expect(workAction({ type: "mcpToolCall", server: "office_tasks_8f3da5ef", tool: "todo_get", arguments: { id: "T387" } })).toEqual({ key: "Reading task", target: "T387" });
+  expect(workAction({ type: "dynamicToolCall", tool: "read_file", arguments: { Path: "/repo/src/SessionTranscript.tsx" } })).toEqual({ key: "Reading files", target: "SessionTranscript.tsx" });
+});

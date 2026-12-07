@@ -136,11 +136,15 @@ function workAction(item, context) {
   }
   if (["mcpToolCall", "dynamicToolCall"].includes(item.type)) {
     const args = argsObject(item.arguments), tool = item.tool;
-    const name = (item.type === "mcpToolCall" && item.server === "office_tasks" || item.type === "dynamicToolCall" && ["office_tasks", "mcp__office_tasks"].includes(item.namespace)) ? tool
-      : typeof tool === "string" && tool.startsWith("mcp__office_tasks__") ? tool.slice(19) : null;
+    const isOfficeServer = item.type === "mcpToolCall" && typeof item.server === "string" && (item.server === "office_tasks" || item.server.startsWith("office_tasks_"));
+    const name = (isOfficeServer || item.type === "dynamicToolCall" && ["office_tasks", "mcp__office_tasks"].includes(item.namespace)) ? tool
+      : resolveOfficeToolName(tool) || (typeof tool === "string" && tool.startsWith("mcp__office_tasks__") ? tool.slice(19) : null);
     if (name) return officeAction(name, args, context) || { key: "Using an Office tool" };
     if (["exec", "functions.exec"].includes(tool)) return wrapperAction(typeof item.arguments === "string" ? item.arguments : args?.code, context) || { key: "Running a script" };
     if (["exec_command", "functions.exec_command"].includes(tool)) return workAction({ type: "commandExecution", command: args?.cmd }, context);
+    if (typeof tool === "string" && ["run_command", "read_file", "view_file", "edit_file", "write_file", "write_to_file", "apply_patch", "grep_search", "find_by_name", "list_dir", "search_web", "read_url_content"].includes(tool)) {
+      return acpToolAction({ name: tool, rawInput: args }, context);
+    }
     return { key: "Using a tool" };
   }
   if (item.type === "fileChange") { const target = Array.isArray(item.changes) ? targets(item.changes.slice(0, 32).map(c => fileTarget(c?.path))) : undefined; return { key: "Editing files", ...(target ? { target } : {}) }; }

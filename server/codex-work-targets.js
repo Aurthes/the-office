@@ -69,8 +69,14 @@ function shellAction(source, depth = 0) {
     else if (bin === "git") {
       const a = [...args]; let repo;
       if (a[0] === "-C" && a.length > 2) { repo = fileTarget(a[1]); a.splice(0, 2); }
-      const key = { status: "Checking source changes", diff: "Checking source changes", show: "Inspecting source history", log: "Inspecting source history", add: "Staging source changes", commit: "Committing source changes", push: "Publishing source changes", fetch: "Fetching source updates", merge: "Merging source updates" }[a[0]];
-      if (!key) return null; results.push({ key, target: repo });
+      if (a[0] === "worktree") {
+        const sub = a[1];
+        const pathArg = ["add", "remove", "move", "lock", "unlock"].includes(sub) ? a.slice(2).find(x => !x.startsWith("-")) : undefined;
+        results.push({ key: "Managing worktrees", target: targets([fileTarget(pathArg), repo]) });
+      } else {
+        const key = { status: "Checking source changes", diff: "Checking source changes", show: "Inspecting source history", log: "Inspecting source history", branch: "Inspecting source history", "rev-parse": "Inspecting source history", add: "Staging source changes", commit: "Committing source changes", push: "Publishing source changes", fetch: "Fetching source updates", merge: "Merging source updates" }[a[0]];
+        if (!key) return null; results.push({ key, target: repo });
+      }
     } else return null;
   }
   if (!results.length) return null;

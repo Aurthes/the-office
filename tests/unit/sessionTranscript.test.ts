@@ -244,17 +244,21 @@ it("renders one informative workSummary line per tool call and collapses raw det
   const view = render(React.createElement(SessionTranscript, { messages: [
     { id: "t1", turnId: "t", role: "tool", content: "cat /Users/ys/workspace/claw3d/src/SessionTranscript.tsx\nline 1\nline 2", status: "completed", workSummary: { key: "Reading files", target: "SessionTranscript.tsx" } },
     { id: "t2", turnId: "t", role: "tool", content: "vitest run tests/unit/sessionTranscript.test.ts\nPASS", status: "inProgress", workSummary: { key: "Running checks", target: "sessionTranscript.test.ts" } },
+    { id: "t3", turnId: "t", role: "tool", content: "const rawCodeWall = 1;\nconsole.log(rawCodeWall);", status: "completed", workSummary: { key: "Using a tool" } },
   ] }));
-  fireEvent.click(screen.getByText("Work process · 2 items"));
-  fireEvent.click(await screen.findByText("Tool calls · 2 items"));
+  fireEvent.click(screen.getByText("Work process · 3 items"));
+  fireEvent.click(await screen.findByText("Tool calls · 3 items"));
   const tools = within(screen.getByLabelText("Tool calls"));
   expect(await tools.findByText("Read files · SessionTranscript.tsx")).toBeVisible();
   expect(tools.getByText("Running checks · sessionTranscript.test.ts")).toBeVisible();
+  expect(tools.getByText("Used tools")).toBeVisible();
+  expect(view.container.textContent).not.toContain("rawCodeWall");
   expect(view.container.querySelectorAll("pre")).toHaveLength(0);
   fireEvent.click(tools.getByText("Read files · SessionTranscript.tsx"));
   await waitFor(() => expect(view.container.querySelectorAll("pre")).toHaveLength(1));
   expect(view.container.textContent).toContain("line 1");
   expect(view.container.textContent).not.toContain("PASS");
+  expect(view.container.textContent).not.toContain("rawCodeWall");
 });
 
 it("defers long call payloads and keeps their headings short when expanded", async () => {

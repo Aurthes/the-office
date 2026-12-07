@@ -45,17 +45,13 @@ const MessageBody = memo(function MessageBody({ message, truncatedLabel, onRunSh
 });
 
 function toolSummaryText(message: LiveSessionItem, t: ReturnType<typeof useUiText>): { text: string; mono: boolean } {
-  const firstLine = message.content.trimStart().split(/\r?\n/, 1)[0].replace(/\s+/g, " ");
   const ws = message.workSummary;
   if (ws) {
     const key = message.status === "completed" && completedAction[ws.key] ? completedAction[ws.key] : ws.key;
     const base = ws.text || t(key);
-    const genericNoTarget = !ws.target && !ws.text && (ws.key === "Using a tool" || ws.key === "Using an Office tool");
-    if (genericNoTarget && firstLine) {
-      return { text: firstLine.length > 120 ? `${firstLine.slice(0, 119)}…` : firstLine, mono: true };
-    }
     return { text: ws.target ? `${base} · ${ws.target}` : base, mono: false };
   }
+  const firstLine = message.content.trimStart().split(/\r?\n/, 1)[0].replace(/\s+/g, " ");
   const summary = firstLine.length > 120 ? `${firstLine.slice(0, 119)}…` : firstLine || t("Tool");
   return { text: summary, mono: Boolean(firstLine) };
 }
@@ -109,7 +105,7 @@ const completedAction: Record<string, string> = {
   "Checking types": "Checked types", "Checking code style": "Checked code style", "Inspecting files": "Inspected files", "Reading a web page": "Read web pages",
   "Updating task phase": "Updated task phase", "Updating phase notes": "Updated phase notes", "Updating task documentation": "Updated task documentation", "Updating task plan": "Updated task plan", "Renaming task": "Renamed task",
   "Updating task priority": "Updated task priority", "Updating task assignment": "Updated task assignment", "Updating task watchers": "Updated task watchers", "Reading question context": "Read question context",
-  "Checking source changes": "Checked source changes", "Inspecting source history": "Inspected source history", "Staging source changes": "Staged source changes", "Committing source changes": "Committed source changes", "Publishing source changes": "Published source changes", "Fetching source updates": "Fetched source updates", "Merging source updates": "Merged source updates",
+  "Checking source changes": "Checked source changes", "Inspecting source history": "Inspected source history", "Managing worktrees": "Managed worktrees", "Staging source changes": "Staged source changes", "Committing source changes": "Committed source changes", "Publishing source changes": "Published source changes", "Fetching source updates": "Fetched source updates", "Merging source updates": "Merged source updates",
   "Reading files": "Read files", "Searching files": "Searched files", "Listing files": "Listed files", "Editing files": "Edited files",
   "Running checks": "Ran checks", "Building the app": "Built the app", "Running a command": "Ran commands", "Running a script": "Ran scripts",
   "Searching the web": "Searched the web", "Viewing an image": "Viewed an image", "Compacting context": "Compacted context",
