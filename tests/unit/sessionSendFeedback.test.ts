@@ -224,3 +224,96 @@ it("shows Queue while busy in queue mode, renders Queued receipt without alert, 
   expect(screen.getAllByText("Queued follow-up", { selector: "p" })).toHaveLength(1);
   expect(within(screen.getByLabelText("Session history")).queryByText("Queued")).toBeNull();
 });
+
+it("renders a queued Antigravity human message once across SessionTranscript and SessionInbox through pending, sending, settled, reload, and canonical arrival", async () => {
+  const threadId = `send-feedback-inbox-dedup-${++serial}`;
+  const events = new Set<(event: { event: string; payload: unknown }) => void>();
+  const sends: { gate: ReturnType<typeof deferred>; params: { requestId: string; message: string } }[] = [];
+  const history: LiveSessionItem[] = [{ id: "earlier", role: "user", content: "Earlier message" }];
+  type InboxEntry = { uid: string; message: string; sender: { source: string; name: string }; state: string; batchId?: string };
+  let inboxRows: InboxEntry[] = [];
+  let settledRows: { uid: string; state: string; batchId?: string }[] = [];
+  let subscriptionId = "", version = 0;
+  const call = vi.fn(async (method: string, params: unknown) => {
+    const p = params as { threadId: string; subscriptionId: string; known?: string[] };
+    if (method === "session.inspect") return { id: p.threadId, name: "Office-Head", workspace: "/fixture", project: "Fixture", status: "running", controlsAvailable: true, settingsTarget: { provider: "antigravity", ready: true } };
+    if (method === "session.history") return { threadId: p.threadId, messages: [...history], nextCursor: null };
+    if (method === "session.inbox") {
+      const known = p.known || [];
+      return { recipient: p.threadId, messages: [...inboxRows], settled: settledRows.filter(row => known.includes(row.uid)) };
+    }
+    if (method === "session.settings.choices") return {
+      provider: "antigravity", ready: true, modelAvailable: true, accessAvailable: false, queueModeAvailable: true,
+      models: [{ id: "neon", name: "Gemini Neon", efforts: [], defaultEffort: null }],
+      accessModes: [],
+      queueModes: [{ id: "queue", name: "Queue", allowed: true }, { id: "steer", name: "Steer", allowed: true }],
+      current: { model: "neon", effort: null, accessMode: null, queueMode: "queue" },
+      effective: { model: "neon", effort: null, accessMode: null, queueMode: "queue" },
+      defaults: { model: "neon", accessMode: null, queueMode: "queue" },
+    };
+    if (method === "session.subscribe") subscriptionId = p.subscriptionId;
+    if (method === "session.send") { const gate = deferred(); sends.push({ gate, params: params as typeof sends[number]["params"] }); return gate.promise; }
+    return {};
+  });
+  const client = { call, onEvent: (cb: typeof events extends Set<infer T> ? T : never) => { events.add(cb); return () => { events.delete(cb); }; } };
+  const emit = (event: string, payload: unknown) => act(async () => { events.forEach(cb => cb({ event, payload })); });
+  const push = (items: LiveSessionItem[] = [], activeTurnId: string | null = "turn") => emit("session.stream", {
+    threadId, subscriptionId, version: version++, connected: true, activeTurnId, turnStatus: activeTurnId ? "inProgress" : "completed", approvals: [], items,
+    features: { prediction: false, dictation: false, voice: false },
+  });
+
+  const view = render(React.createElement(ExistingSessionPanel, { client, threadId }));
+  await waitFor(() => expect(subscriptionId).not.toBe(""));
+  await push();
+  const input = screen.getByRole("textbox", { name: "Send to session" });
+  await waitFor(() => expect(input).toBeEnabled());
+  await screen.findByLabelText("Select send mode");
+
+  fireEvent.change(input, { target: { value: "Antigravity queued prompt" } });
+  fireEvent.click(await screen.findByRole("button", { name: "Queue" }));
+  expect(screen.getAllByText("Antigravity queued prompt", { selector: "p" })).toHaveLength(1);
+
+  const reqId = sends[0].params.requestId;
+  // Server enqueues in OfficeDelivery and broadcasts office.delivery alongside { status: "queued", journalId }.
+  inboxRows = [{ uid: reqId, batchId: reqId, message: "Antigravity queued prompt", sender: { source: "user", name: "You" }, state: "pending" }];
+  await emit("office.delivery", { recipientId: threadId });
+  await act(async () => sends[0].gate.resolve({ status: "queued", journalId: reqId }));
+
+  const historyRegion = screen.getByLabelText("Session history");
+  expect(within(historyRegion).getAllByText("Antigravity queued prompt", { selector: "p" })).toHaveLength(1);
+  expect(within(historyRegion).getByText("Queued")).toBeInTheDocument();
+  expect(within(historyRegion).queryByText(/Received in this conversation/)).toBeNull();
+  expect(within(historyRegion).queryByText("Not yet submitted to the model")).toBeNull();
+
+  // Transition to sending -> still one bubble, no false uncertain-receipt warning.
+  inboxRows = [{ uid: reqId, batchId: reqId, message: "Antigravity queued prompt", sender: { source: "user", name: "You" }, state: "sending" }];
+  await emit("office.delivery", { recipientId: threadId });
+  expect(within(historyRegion).getAllByText("Antigravity queued prompt", { selector: "p" })).toHaveLength(1);
+  expect(within(historyRegion).getByText("Waiting for receipt…")).toBeInTheDocument();
+  expect(within(historyRegion).queryByText(/Model receipt not confirmed/)).toBeNull();
+
+  // Transition to settled (sent) before canonical transcript arrives -> still one bubble.
+  inboxRows = [];
+  settledRows = [{ uid: reqId, batchId: reqId, state: "sent" }];
+  await emit("office.delivery", { recipientId: threadId });
+  expect(within(historyRegion).getAllByText("Antigravity queued prompt", { selector: "p" })).toHaveLength(1);
+  expect(within(historyRegion).getByText("Native accepted · History not confirmed")).toBeInTheDocument();
+
+  // Canonical transcript item lands -> single canonical bubble, inbox section clears cleanly.
+  const canonical: LiveSessionItem = { id: "canonical-agy-queued", clientId: reqId, turnId: "turn-2", role: "user", content: "Antigravity queued prompt" };
+  history.push(canonical);
+  await push([canonical], "turn-2");
+  expect(within(historyRegion).getAllByText("Antigravity queued prompt", { selector: "p" })).toHaveLength(1);
+  expect(screen.queryByLabelText("Received messages")).toBeNull();
+
+  // Simulated page reload while another human message is durably queued in OfficeDelivery -> still visible once.
+  view.unmount();
+  inboxRows = [{ uid: "reload-req", batchId: "reload-req", message: "Survives reload", sender: { source: "user", name: "You" }, state: "pending" }];
+  settledRows = [];
+  render(React.createElement(ExistingSessionPanel, { client, threadId }));
+  const reloadedHistory = await screen.findByLabelText("Session history");
+  expect(await within(reloadedHistory).findByText("Survives reload")).toBeVisible();
+  expect(within(reloadedHistory).getAllByText("Survives reload", { selector: "p" })).toHaveLength(1);
+  expect(within(reloadedHistory).getByText("Queued")).toBeInTheDocument();
+  expect(within(reloadedHistory).queryByText(/Received in this conversation/)).toBeNull();
+});

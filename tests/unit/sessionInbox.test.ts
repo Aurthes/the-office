@@ -96,3 +96,22 @@ it('distinguishes native queued from an accepted turn without submitting input',
  render(React.createElement(SessionInbox,{client:{call},threadId:'target',nativeClientIds:[]}));
  await screen.findByText('Queued in Codex · Waiting to start');expect(call).toHaveBeenCalledTimes(1);
 });
+
+it('renders queued human inbox entries cleanly without colleague framing, reports ownership, and deduplicates immediately on canonical clientId',async()=>{
+ const onOwnedIds=vi.fn();
+ const call=vi.fn(async()=>({recipient:'target',messages:[
+  {uid:'human-req',message:'My queued prompt',sender:{source:'user',name:'You'},state:'pending'},
+  {uid:'colleague-req',batchId:'agent-batch',message:'From teammate',sender:{source:'agent',name:'Office-Head'},state:'pending'},
+ ]}));
+ const view=render(React.createElement(SessionInbox,{client:{call},threadId:'target',nativeClientIds:[],onOwnedIds}));
+ await screen.findByText('My queued prompt');
+ expect(screen.getByText('Queued')).toBeVisible();
+ expect(screen.getByText('Office-Head · Received in this conversation')).toBeVisible();
+ expect(screen.getByText('Not yet submitted to the model')).toBeVisible();
+ expect(screen.queryByText('You · Received in this conversation')).toBeNull();
+ expect(onOwnedIds).toHaveBeenLastCalledWith('target',['human-req','agent-batch']);
+ view.rerender(React.createElement(SessionInbox,{client:{call},threadId:'target',nativeClientIds:['human-req'],onOwnedIds}));
+ expect(screen.queryByText('My queued prompt')).toBeNull();
+ expect(screen.getByText('From teammate')).toBeVisible();
+ expect(onOwnedIds).toHaveBeenLastCalledWith('target',['agent-batch']);
+});

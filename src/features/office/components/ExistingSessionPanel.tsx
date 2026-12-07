@@ -44,6 +44,7 @@ type Message = LiveSessionItem;
 type HistoryPage = { conversationVersion?: number; pageVersion?: number; nextPageVersion?: number | null; readOnly?: boolean; historyEnd?: "start" | "unavailable"; historyEpoch?: string; threadId: string; messages: Message[]; nextCursor: string | null };
 type LoadMode = "latest" | "older" | "sync";
 const BOTTOM_TOLERANCE = 1;
+const EMPTY_ID_SET: ReadonlySet<string> = new Set();
 const bottom = (node: HTMLDivElement) => Math.max(0, node.scrollHeight - node.clientHeight);
 function mergeMessage(previous: Message, current: Message): Message {
   // Stream items arrive fully reconstructed. An absent receipt state on the
@@ -125,10 +126,23 @@ export function ExistingSessionPanel({ client, threadId, active = true, onReturn
   const characterOpen = characterMode !== "chat";
   const [data, setData] = useState<SessionInspection | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
+  const [inboxOwned, setInboxOwned] = useState<{ threadId: string; ids: ReadonlySet<string> }>({ threadId, ids: EMPTY_ID_SET });
   const messagesRef = useRef(messages);
   const owner = useRef(threadId);
   useLayoutEffect(() => { owner.current = threadId; refreshReturn.current = null; }, [threadId]);
   useLayoutEffect(() => { messagesRef.current = messages; }, [messages]);
+  const onInboxOwnedIds = useCallback((id: string, ids: string[]) => {
+    if (owner.current !== id) return;
+    setInboxOwned(previous => {
+      if (previous.threadId === id && previous.ids.size === ids.length && ids.every(value => previous.ids.has(value))) return previous;
+      return { threadId: id, ids: ids.length ? new Set(ids) : EMPTY_ID_SET };
+    });
+  }, []);
+  const activeInboxIds = inboxOwned.threadId === threadId ? inboxOwned.ids : EMPTY_ID_SET;
+  const transcriptMessages = activeInboxIds.size
+    ? messages.filter(message => !message.id.startsWith("local-send:") || !message.clientId || !activeInboxIds.has(message.clientId))
+    : messages;
+  const nativeClientIds = messages.filter(message => !message.id.startsWith("local-send:") && !message.delivery && message.clientId).map(message => message.clientId!);
   const [workActivity, setWorkActivity] = useState<import("./SessionControls").WorkActivity | null>(null);
   const [recoveryStatus, setRecoveryStatus] = useState<string | null>(null);
   const [activeTurnId, setActiveTurnId] = useState<string | null>(null);
@@ -231,7 +245,7 @@ export function ExistingSessionPanel({ client, threadId, active = true, onReturn
 
   useLayoutEffect(() => {
     syncScroll();
-  }, [syncScroll, messages, retired, workspaceOpen, characterOpen]);
+  }, [syncScroll, messages, inboxOwned, retired, workspaceOpen, characterOpen]);
 
   useLayoutEffect(() => {
     const node = scroll.current;
@@ -499,7 +513,7 @@ export function ExistingSessionPanel({ client, threadId, active = true, onReturn
       <div className="flex min-h-8 items-center justify-center text-[10px] text-white/50">
         {loading ? <span role="status">{t("Loading messages…")}</span> : olderCursor ? <button onClick={() => void load.current?.("older")} className="px-3 py-1 text-cyan-200">{t("↑ Load older messages")}</button> : loaded ? t(historyEnd === "unavailable" ? "Earlier history is unavailable. It may have expired or been removed." : "Start of retained history") : null}
       </div>
-      {loaded && messages.length === 0 ? <p className="text-center text-xs text-white/50">{t("No chat text on this page (tool activity omitted).")}{olderCursor ? t("Scroll up or use the button above to load older messages.") : ""}</p> : null}
+      {loaded && messages.length === 0 && activeInboxIds.size === 0 ? <p className="text-center text-xs text-white/50">{t("No chat text on this page (tool activity omitted).")}{olderCursor ? t("Scroll up or use the button above to load older messages.") : ""}</p> : null}
       {retired.map((segment, index) => <div key={segment.version} data-history-version={segment.version} className="space-y-3">
         <SessionVoiceHistory messages={segment.messages} currentBoundaryId={null} currentCallId={null} />
         <SessionTranscript runtimeLabel={runtimeLabel} messages={segment.messages} onOpenQuestion={openQuestion} />
@@ -508,8 +522,8 @@ export function ExistingSessionPanel({ client, threadId, active = true, onReturn
         </p>
       </div>)}
       <SessionVoiceHistory messages={messages} currentBoundaryId={voice?.threadId === threadId && voice.visible ? voice.boundaryId : null} currentCallId={voice?.threadId === threadId && voice.visible ? voice.nativeCallId : null} />
-      <SessionTranscript runtimeLabel={runtimeLabel} onRunShell={active && connected && data?.id === threadId && data.terminalAvailable ? runShell : undefined} messages={messages} activeTurnId={activeTurnId} recoveryStatus={recoveryStatus} workActivity={workActivity} onForkFrom={onFork && nativeTools ? lastTurnId => onFork(undefined, lastTurnId) : undefined} forkDisabled={forkDisabled || !data?.controlsAvailable} onOpenQuestion={openQuestion} />
-      {data?.capabilities?.queue !== false ? <SessionInbox key={threadId} client={client} threadId={threadId} nativeClientIds={messages.filter(message => !message.delivery && message.clientId).map(message => message.clientId!)} /> : null}
+      <SessionTranscript runtimeLabel={runtimeLabel} onRunShell={active && connected && data?.id === threadId && data.terminalAvailable ? runShell : undefined} messages={transcriptMessages} activeTurnId={activeTurnId} recoveryStatus={recoveryStatus} workActivity={workActivity} onForkFrom={onFork && nativeTools ? lastTurnId => onFork(undefined, lastTurnId) : undefined} forkDisabled={forkDisabled || !data?.controlsAvailable} onOpenQuestion={openQuestion} />
+      {data?.capabilities?.queue !== false ? <SessionInbox key={threadId} client={client} threadId={threadId} nativeClientIds={nativeClientIds} onOwnedIds={onInboxOwnedIds} /> : null}
       </div>
     </div>
     {showLatest ? <button aria-label={t("Go to latest message")} onClick={() => {
