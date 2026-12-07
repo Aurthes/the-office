@@ -447,3 +447,74 @@ it("shows the retry limit for an interrupted turn even without a provider error 
   expect(screen.getByRole("button", { name: "Continue interrupted task" })).toBeEnabled();
   expect(call.mock.calls.some(([m]) => m === "session.send" || m === "session.continue")).toBe(false);
 });
+
+it("renders an Antigravity session error once in recovery details while keeping action errors visible", async () => {
+  const sessionError = "Office restarted before the previous turn was confirmed. It was not resent.";
+  const call = vi.fn(async (method: string) => {
+    if (method === "session.continue") throw new Error("Continue request failed");
+    return {
+      ...snapshot, activeTurnId: null, turnStatus: "failed", stopped: true, error: sessionError,
+      capabilities: { send: true, stop: true, approvals: true, nativeConversationTools: false },
+      features: { dictation: false, voice: false, prediction: false },
+    };
+  });
+  const view = render(React.createElement(SessionControls, { client: { call }, threadId: "agy-single-error", runtimeLabel: "Antigravity", onItems: vi.fn() }));
+  const play = await screen.findByRole("button", { name: "Continue interrupted task" });
+  expect(screen.getAllByText(sessionError)).toHaveLength(1);
+  expect(view.container.querySelectorAll("[data-session-recovery]")).toHaveLength(1);
+  expect(screen.getAllByRole("alert")).toHaveLength(1);
+  fireEvent.click(play);
+  await screen.findByText("Continue request failed");
+  expect(screen.getAllByText(sessionError)).toHaveLength(1);
+  expect(screen.getAllByRole("alert")).toHaveLength(2);
+});
+
+it("enables empty-input Play/Continue for a stopped Antigravity restart turn without auto-resending or affecting Codex failed turns", async () => {
+  let subscriptionId = "";
+  let eventHandler: (event: { event: string; payload?: unknown }) => void = () => {};
+  const call = vi.fn(async (method: string, params: unknown) => {
+    if (method === "session.subscribe") subscriptionId = (params as { subscriptionId: string }).subscriptionId;
+    return {};
+  });
+  const client = { call, onEvent: (handler: typeof eventHandler) => { eventHandler = handler; return () => {}; } };
+  render(React.createElement(SessionControls, { client, threadId: "agy-restart-continue", runtimeLabel: "Antigravity", onItems: vi.fn() }));
+  await waitFor(() => expect(subscriptionId).not.toBe(""));
+  const push = (version: number, extra: Record<string, unknown>) => eventHandler({
+    event: "session.stream",
+    payload: {
+      ...snapshot, threadId: "agy-restart-continue", subscriptionId, version,
+      features: { dictation: false, voice: false, prediction: false }, ...extra,
+    },
+  });
+  const restartError = "Office restarted before the previous turn was confirmed. It was not resent.";
+  act(() => push(1, {
+    activeTurnId: null, turnStatus: "failed", stopped: true, error: restartError,
+    capabilities: { send: true, stop: true, approvals: true, nativeConversationTools: false },
+  }));
+  const play = await screen.findByRole("button", { name: "Continue interrupted task" });
+  expect(play).toBeEnabled();
+  expect(call.mock.calls.some(([m]) => m === "session.continue" || m === "session.send")).toBe(false);
+  const input = screen.getByRole("textbox", { name: "Send to session" });
+  fireEvent.change(input, { target: { value: "New instructions" } });
+  expect(screen.getByRole("button", { name: "Send" })).toBeEnabled();
+  fireEvent.change(input, { target: { value: "" } });
+  fireEvent.click(screen.getByRole("button", { name: "Continue interrupted task" }));
+  await waitFor(() => expect(call).toHaveBeenCalledWith("session.continue", { threadId: "agy-restart-continue", requestId: expect.any(String) }));
+  act(() => push(2, {
+    activeTurnId: "resumed", turnStatus: "inProgress", stopped: false, error: null,
+    capabilities: { send: true, stop: true, approvals: true, nativeConversationTools: false },
+  }));
+  await screen.findByRole("button", { name: "Stop" });
+  expect(screen.queryByText(restartError)).toBeNull();
+  act(() => push(3, {
+    activeTurnId: null, turnStatus: "failed", stopped: true, error: restartError,
+    capabilities: { send: false, stop: false, approvals: false, nativeConversationTools: false },
+  }));
+  expect(await screen.findByRole("button", { name: "Continue interrupted task" })).toBeDisabled();
+  act(() => push(4, {
+    activeTurnId: null, turnStatus: "failed", stopped: true, error: "Provider failed",
+    capabilities: { send: true, stop: true, approvals: true, nativeConversationTools: true },
+  }));
+  expect(screen.queryByRole("button", { name: "Continue interrupted task" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+});

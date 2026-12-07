@@ -386,7 +386,8 @@ class AntigravitySessionRuntime {
     if (state.turn?.stopped) throw unavailable("sending while Antigravity is stopping");
     const startedAt = Date.now(), previous = state.turn;
     const turn = previous || { id: crypto.randomUUID(), startedAt, client: null, stopped: false,
-      pending: new Set(), sequence: 0, latest: null, chunks: new Map(), tools: new Map(), workMeta: new Map() };
+      pending: new Set(), sequence: 0, latest: null, chunks: new Map(), tools: new Map(),
+      thoughts: [], activeThought: null, activeThoughtKey: null, workMeta: new Map() };
     if (previous) {
       for (const prior of state.items) {
         if (prior.turnId !== turn.id) continue;
@@ -412,6 +413,7 @@ class AntigravitySessionRuntime {
       throw error;
     }
     turn.pending.add(operation);
+    turn.activeThought = null; turn.activeThoughtKey = null;
     this.update(row, state, true);
     // Register the opening promise and each prompt before yielding to the wire.
     // A busy human input uses the same ACP session and the same Office turn.
@@ -510,7 +512,7 @@ class AntigravitySessionRuntime {
     if (status === "interrupted") state.stopped = true;
     state.turnStatus = status;
     state.approvals.clear();
-    for (const item of [...turn.chunks.values(), ...turn.tools.values()]) {
+    for (const item of [...turn.chunks.values(), ...turn.tools.values(), ...turn.thoughts]) {
       if (item.status === "inProgress") item.status = status;
       item.version = ++state.version;
     }
@@ -582,6 +584,7 @@ class AntigravitySessionRuntime {
     if (["agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update"].includes(update.sessionUpdate)) this.confirmSingle(row, turn);
     const version = state.version + 1;
     if (update.sessionUpdate === "agent_message_chunk" && update.content?.type === "text" && typeof update.content.text === "string") {
+      turn.activeThought = null; turn.activeThoughtKey = null;
       const key = update.messageId || "response";
       let item = turn.chunks.get(key);
       if (!item) {
@@ -592,9 +595,30 @@ class AntigravitySessionRuntime {
       }
       item.content = (item.content + update.content.text).slice(0, 32_000); item.version = version;
       this.update(row, state);
+    } else if (update.sessionUpdate === "agent_thought_chunk" && update.content?.type === "text" && typeof update.content.text === "string") {
+      if (!update.content.text) return;
+      const key = typeof update.messageId === "string" && update.messageId ? update.messageId : null;
+      let item = turn.activeThought && state.items.at(-1) === turn.activeThought && turn.activeThoughtKey === key ? turn.activeThought : null;
+      if (!item) {
+        item = { id: turn.id + ":thought-" + turn.thoughts.length, turnId: turn.id, role: "assistant",
+          phase: "commentary", content: "", status: "inProgress", timestamp: Date.now() };
+        turn.thoughts.push(item); state.items.push(item);
+        turn.activeThought = item; turn.activeThoughtKey = key;
+      }
+      if (item.content.length >= 32_000) {
+        if (item.truncated) return;
+        item.truncated = true;
+      } else {
+        const next = item.content + update.content.text;
+        item.content = next.slice(0, 32_000);
+        if (next.length > 32_000) item.truncated = true;
+      }
+      item.version = version;
+      this.update(row, state);
     } else if (["tool_call", "tool_call_update"].includes(update.sessionUpdate) && typeof update.toolCallId === "string") {
       let item = turn.tools.get(update.toolCallId);
       if (!item && update.sessionUpdate === "tool_call") {
+        turn.activeThought = null; turn.activeThoughtKey = null;
         item = { id: turn.id + ":tool-" + turn.tools.size, turnId: turn.id, role: "tool", content: "",
           status: "inProgress", timestamp: Date.now() };
         turn.tools.set(update.toolCallId, item); state.items.push(item);
