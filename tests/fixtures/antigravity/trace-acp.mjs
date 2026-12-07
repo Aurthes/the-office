@@ -8,7 +8,7 @@ import { appendFileSync } from "node:fs";
 export function trace(command, file) {
   const child = spawn(command, [...process.argv.slice(2), "--include-default-customizations=false", "--disable-telemetry"],
     { stdio: ["pipe", "pipe", "inherit"] });
-  const prompts = new Set();
+  const prompts = new Set(), config = new Map();
   const record = data => appendFileSync(file, JSON.stringify(data) + "\n");
   createInterface({ input: process.stdin }).on("line", line => {
     const frame = JSON.parse(line);
@@ -16,12 +16,22 @@ export function trace(command, file) {
       prompts.add(frame.id);
       record({ event: "prompt", id: frame.id });
     }
+    if (["session/new", "session/close", "session/resume", "session/set_config_option"].includes(frame.method)) {
+      if (frame.method === "session/set_config_option" && frame.params.configId === "model") config.set(frame.id, frame.params.value);
+      record({ event: frame.method, ...(frame.method === "session/new" ? { isolated: frame.params.mcpServers.length === 0 } : {}) });
+    }
     child.stdin.write(line + "\n");
   }).on("close", () => child.stdin.end());
   createInterface({ input: child.stdout }).on("line", line => {
     try {
       const frame = JSON.parse(line);
       if (prompts.delete(frame.id)) record({ event: "result", id: frame.id, reason: frame.result?.stopReason, rejected: Boolean(frame.error) });
+      if (config.has(frame.id) && !frame.method) {
+        const requested = config.get(frame.id);
+        const current = frame.result?.configOptions?.find(option => option.id === "model")?.currentValue;
+        record({ event: "modelAck", requested, current });
+        config.delete(frame.id);
+      }
       if (frame.result?.agentInfo) record({ event: "initialize", version: frame.result.agentInfo.version });
       if (frame.method === "session/update" && frame.params?.update?.sessionUpdate === "tool_call_update") {
         record({ event: "tool", status: frame.params.update.status });

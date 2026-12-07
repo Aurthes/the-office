@@ -15,6 +15,8 @@ import { WebSocket } from "ws";
 
 const require = createRequire(import.meta.url);
 const { saveUpload } = require("../../server/codex-session-uploads");
+const hotSettings = process.argv.includes("--settings-hot-switch");
+const settingsOnly = hotSettings || process.argv.includes("--settings-only");
 const productPaths = process.argv.includes("--product-paths");
 const project = fileURLToPath(new URL("../../", import.meta.url));
 const fixtures = path.join(project, "tests/fixtures/antigravity");
@@ -101,9 +103,11 @@ try {
 printf '%s\\n' "$*" >> "$OFFICE_TEST_CODEX_LAUNCHES"
 exec "$OFFICE_TEST_CODEX_BIN" "$@"
 `, { mode: 0o700 });
+  const codexPayloads = [];
   const provider = http.createServer(async (request, response) => {
-    request.resume();
-    await once(request, "end");
+    let body = "";
+    for await (const chunk of request) body += chunk;
+    if (body) codexPayloads.push(JSON.parse(body));
     const id = "resp_codex_test", item = { type: "message", role: "assistant", id: "msg_codex_test",
       content: [{ type: "output_text", text: "CODEX-614" }] };
     response.writeHead(200, { "content-type": "text/event-stream" });
@@ -135,7 +139,98 @@ stream_max_retries = 0
   const newSession = (name, runtimeProvider) =>
     call("session.create", { name, workspace: root, requestId: "new-" + name, ...(runtimeProvider ? { runtimeProvider } : {}) });
   const launchCount = file => read(file).split("\n").filter(Boolean).length;
-  if (productPaths) {
+  if (settingsOnly) {
+    const chooseBackend = async mode => {
+      if (!hotSettings) {
+        await office.close();
+        office = await launch(mode);
+        return;
+      }
+      await until("old target generation retired", async () => !(await call("office.runtime.status")).draining.some(row => row.id === mode), 12_000);
+      await call("office.runtime.select", { provider: mode });
+      await until(mode + " target ready", async () => {
+        const { target } = await call("office.runtime.status");
+        return target.id === mode && target.ready;
+      }, 12_000);
+    };
+    const { threadId } = await newSession("AGY settings fixture");
+    const choice = provider => call("session.settings.choices", { threadId, provider });
+    const set = (provider, settings) => call("session.settings.update", { threadId, provider, settings });
+    const snapshot = () => call("session.attach", { threadId });
+    const markers = async (id, marker) => {
+      await call("session.send", { threadId, requestId: id, message: "Use no tools. Reply exactly " + marker });
+      await until(marker, async () => {
+        const state = await snapshot();
+        if (state.turnStatus === "failed") throw Error(state.error);
+        return state.turnStatus === "completed" && (await call("session.history", { threadId })).messages
+          .some(item => item.role === "assistant" && item.content.includes(marker));
+      });
+    };
+    const before = await choice("antigravity");
+    assert.equal(before.modelAvailable, true);
+    assert.equal(before.accessAvailable, false);
+    assert.deepEqual(before.accessModes, []);
+    assert.equal(before.effective.model, null);
+    assert.equal(before.current.model, null);
+    const model = before.models.find(m => m.id !== before.defaults.model && m.id.includes("gemini")).id;
+    await assert.rejects(set("antigravity", { accessMode: ":danger-full-access", confirmFullAccess: true }), /unavailable/i);
+    await assert.rejects(set("antigravity", { model: "gpt-6.2-sol" }), /not available on Antigravity/);
+    await assert.rejects(set("codex", { model }), /unavailable/i);
+    await set("antigravity", { model });
+    const saved = await choice("antigravity");
+    assert.equal(saved.current.model, model);
+    assert.equal(saved.effective.model, null);
+    assert.deepEqual(wire().filter(e => e.event.startsWith("session/") || e.event === "prompt"),
+      [{ event: "session/new", isolated: true }, { event: "session/close" }]);
+    log("AGY actual model catalog + persisted intent. Only one isolated native session and close; no user open/resume, prompt, model write or Access widening.");
+    await markers("t369-model-1", "OFFICE_R04_FIRST");
+    assert.equal((await choice("antigravity")).effective.model, model);
+    assert.deepEqual(wire().filter(e => e.event === "session/new").map(e => e.isolated), [true, false]);
+    assert.deepEqual(wire().filter(e => e.event === "modelAck"), [{ event: "modelAck", requested: model, current: model }]);
+    assert(wire().findIndex(e => e.event === "modelAck") < wire().findIndex(e => e.event === "prompt"));
+    // Same Office row, different target. The standalone path switches via restart.
+    await chooseBackend("codex");
+    const codex = await choice("codex");
+    assert(codex.accessModes.some(mode => mode.id === ":read-only"));
+    assert.equal(codex.effective.model, null);
+    const cp = codex.models.find(m => m.id !== codex.defaults.model).id;
+    await assert.rejects(set("codex", { accessMode: ":danger-full-access" }), /confirm|确认/);
+    await set("codex", { model: cp, accessMode: ":read-only" });
+    assert.equal((await choice("codex")).current.model, cp);
+    const storedRow = () => JSON.parse(read(path.join(root, "office", "office.json"))).sessions.find(row => row.id === threadId);
+    assert(!storedRow().codexThreadId);
+    assert.equal(storedRow().settings.accessMode, ":read-only");
+    assert.equal(storedRow().settings.model, cp);
+    assert.equal(storedRow().antigravityModel, model);
+
+    const afterRestart = wire().length;
+    await chooseBackend("antigravity");
+    const resumedSaved = await choice("antigravity");
+    assert.equal(resumedSaved.current.model, model);
+    assert.equal(resumedSaved.effective.model, null);
+    assert(!wire().slice(afterRestart).some(e => e.event === "session/resume"));
+    await markers("t369-model-2", "OFFICE_R04_RESUMED");
+    const secondWire = wire().slice(afterRestart);
+    assert(secondWire.some(e => e.event === "session/resume"));
+    assert.deepEqual(secondWire.filter(e => e.event === "modelAck"), [{ event: "modelAck", requested: model, current: model }]);
+    assert(secondWire.findIndex(e => e.event === "modelAck") < secondWire.findIndex(e => e.event === "prompt"));
+    assert.equal((await choice("antigravity")).effective.model, model);
+    assert.equal(storedRow().settings.model, cp);
+    if (hotSettings) {
+      await chooseBackend("codex");
+      const codexAgain = await choice("codex");
+      assert.equal(codexAgain.current.model, cp);
+      assert.equal(codexAgain.current.accessMode, ":read-only");
+      assert.equal(codexAgain.effective.model, null);
+      assert(!storedRow().codexThreadId);
+      await markers("t369-model-codex", "CODEX-614");
+      assert.equal(codexPayloads.at(-1).model, cp);
+      assert.match(JSON.stringify(codexPayloads.at(-1).input), /read-only/);
+      assert(storedRow().codexThreadId, "Only the real send committed the new Codex binding");
+      log("Both target selections completed without restarting Gateway. A real Codex turn used its saved model and read-only policy after lazy handoff.");
+    }
+    log("Codex and AGY retain independent picks. AGY resume restores the requested model and reads it back before the next actual prompt. PASS.");
+  } else if (productPaths) {
     assert.deepEqual(await providers(), ["codex"]);
     const firstCodexCalls = read(codexLaunches);
     assert.equal(firstCodexCalls.split("\n").filter(args => args.includes("app-server --listen stdio://")).length, 1);

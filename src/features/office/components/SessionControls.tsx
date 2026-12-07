@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Headphones, Mic, Paperclip, PencilLine, Play, Square, X } from "lucide-react";
 import type { RefreshIntent } from "./SessionRefresh";
-import { SessionSettings, type ChatSettings } from "./SessionSettings";
+import { SessionSettings, type SettingsTarget } from "./SessionSettings";
 import { SessionContextUsage } from "./SessionContextUsage";
 import { useSessionVoice, type SessionVoiceController } from "./useSessionVoice";
 import { SessionVoiceCall } from "./SessionVoice";
@@ -36,7 +36,7 @@ export type SessionClient = {
   onGap?: (handler: (gap: { expected: number; received: number }) => void) => () => void;
 };
 type Approval = { requestId: string; kind: "command" | "file" | "other"; summary: Record<string, unknown>; details?: string; decisions: string[]; supported: boolean; submitted?: boolean };
-type Snapshot = RecoveryState & { capabilities?: { send: boolean; stop: boolean; approvals: boolean; nativeConversationTools?: boolean }; workActivity?: WorkActivity | null; userSends?: UserSendSummary; historyEpoch?: string; connected: boolean; version: number; hasMore?: boolean; activeTurnId: string | null; activeTurnStartedAt?: number | null; turnStatus?: string; error?: string | null; retryAt?: number | null; retrying?: boolean; retryExhausted?: boolean; settings?: ChatSettings; features?: { dictation: boolean; dictationHTTP?: boolean; dictationReason?: string | null; dictationRetryAt?: number | null; voice: boolean; prediction: boolean; accountVersion?: number; composer?: boolean; chatReferences?: boolean; attachments?: boolean; attachmentTypes?: string[] }; tokenUsage?: { last: { inputTokens: number; outputTokens: number }; modelContextWindow?: number | null }; items: LiveSessionItem[]; approvals: Approval[]; approvalCount?: number; questions?: SessionQuestionRequest[] };
+type Snapshot = RecoveryState & { capabilities?: { send: boolean; stop: boolean; approvals: boolean; nativeConversationTools?: boolean }; workActivity?: WorkActivity | null; userSends?: UserSendSummary; historyEpoch?: string; connected: boolean; version: number; hasMore?: boolean; activeTurnId: string | null; activeTurnStartedAt?: number | null; turnStatus?: string; error?: string | null; retryAt?: number | null; retrying?: boolean; retryExhausted?: boolean; settingsTarget?: SettingsTarget; settingsRevision?: string | null; features?: { dictation: boolean; dictationHTTP?: boolean; dictationReason?: string | null; dictationRetryAt?: number | null; voice: boolean; prediction: boolean; accountVersion?: number; composer?: boolean; chatReferences?: boolean; attachments?: boolean; attachmentTypes?: string[] }; tokenUsage?: { last: { inputTokens: number; outputTokens: number }; modelContextWindow?: number | null }; items: LiveSessionItem[]; approvals: Approval[]; approvalCount?: number; questions?: SessionQuestionRequest[] };
 type StreamSnapshot = Omit<Snapshot, "items"> & { threadId: string; subscriptionId: string;
   items: (LiveSessionItem | (Omit<LiveSessionItem, "content"> & { append: string; baseVersion: number }))[] };
 type Upload = { id: string; name: string; size: number; ref?: string; error?: string };
@@ -46,9 +46,9 @@ const attachmentDrafts = new Map<string, Upload[]>();
 type TurnEdit = { token: string; turnId: string; inputCount: number; originalText: string; originalUploads: Upload[]; outcome?: string };
 const turnEditDrafts = new Map<string, TurnEdit>();
 
-export function SessionControls({ client, threadId, runtimeLabel, active = true, onItems, onHistorySync, onHistoryReset, onActiveTurnChange, onRecoveryChange, onWorkActivityChange, onSendState, voice: sharedVoice, onOpenThread, onRenamed, onFork, refreshIntent, onRefreshIntentConsumed }: {
+export function SessionControls({ client, threadId, runtimeLabel, settingsTarget, active = true, onItems, onHistorySync, onHistoryReset, onActiveTurnChange, onRecoveryChange, onWorkActivityChange, onSendState, voice: sharedVoice, onOpenThread, onRenamed, onFork, refreshIntent, onRefreshIntentConsumed }: {
   client: SessionClient;
-  active?: boolean; runtimeLabel?: string;
+  active?: boolean; runtimeLabel?: string; settingsTarget?: SettingsTarget;
   refreshIntent?: RefreshIntent;
   onRefreshIntentConsumed?: () => void;
   threadId: string; onItems: (items: LiveSessionItem[]) => void;
@@ -65,6 +65,7 @@ export function SessionControls({ client, threadId, runtimeLabel, active = true,
 }) {
   const t = useUiText();
   const [state, setState] = useState<Snapshot | null>(null);
+  const target = settingsTarget ?? state?.settingsTarget;
   // Hiding or losing a stream is not a completed turn. Keep the cached work
   // layout until the owner supplies its next authoritative snapshot.
   useEffect(() => { if (state?.connected) onActiveTurnChange?.(state.activeTurnId); }, [onActiveTurnChange, state?.connected, state?.activeTurnId]);
@@ -417,7 +418,7 @@ export function SessionControls({ client, threadId, runtimeLabel, active = true,
     }
     if (command === "status") {
       const result = await action("session.inspect", { includeHistory: false }) as { name: string; workspace: string; status: string } | undefined;
-      if (result) { setCommandResult(JSON.stringify({ name: result.name, workspace: result.workspace, status: result.status, settings: state.settings, context: state.tokenUsage }, null, 2)); setText(""); }
+      if (result) { setCommandResult(JSON.stringify({ name: result.name, workspace: result.workspace, status: result.status, settingsTarget: target, context: state.tokenUsage }, null, 2)); setText(""); }
       return;
     }
     if (command === "mcp") {
@@ -447,8 +448,8 @@ export function SessionControls({ client, threadId, runtimeLabel, active = true,
   };
   return <div onDragOver={event => { if (event.dataTransfer.types.includes("Files")) event.preventDefault(); }} onDrop={event => { if (event.dataTransfer.files.length) { event.preventDefault(); void addFiles(Array.from(event.dataTransfer.files)); } }} className="max-h-[60dvh] shrink-0 overflow-y-auto border-t border-white/10 bg-[#111b27] p-3 text-xs [padding-bottom:max(0.75rem,env(safe-area-inset-bottom))] md:px-4">
     <div className="mx-auto max-w-3xl">
-    {state?.settings ? <SessionSettings key={`${threadId}:${state.features?.accountVersion || 0}:${settingsPanel?.nonce || ""}`} client={client} threadId={threadId} current={state.settings} disabled={busy || !state.connected || voice.status !== "off"} active={Boolean(state.activeTurnId)} onBusyChange={setSettingsBusy} initialPanel={settingsPanel?.kind}>
-      {state.tokenUsage ? <SessionContextUsage usage={state.tokenUsage} /> : null}
+    {target ? <SessionSettings key={`${threadId}:${state?.features?.accountVersion || 0}:${settingsPanel?.nonce || ""}`} client={client} threadId={threadId} target={target} revision={state?.settingsRevision} disabled={busy || voice.status !== "off"} active={Boolean(state?.activeTurnId)} onBusyChange={setSettingsBusy} initialPanel={settingsPanel?.kind}>
+      {state?.tokenUsage ? <SessionContextUsage usage={state.tokenUsage} /> : null}
     </SessionSettings> : null}
     {state?.userSends ? <SavedUserInputs key={threadId} client={client} threadId={threadId} summary={state.userSends} activeTurn={Boolean(state.activeTurnId)} disabled={busy || !state.connected} onRestore={restoreSavedInput} /> : null}
     {(state?.userSends?.reviewCount ?? state?.userSends?.count) ? <label className="mb-2 flex items-start gap-2 text-amber-100"><input type="checkbox" checked={acknowledgePending} onChange={e=>setAcknowledgePending(e.target.checked)} /><span>{t('I understand earlier input is not confirmed; send this new message separately.')}</span></label> : null}
@@ -522,7 +523,7 @@ export function SessionControls({ client, threadId, runtimeLabel, active = true,
       <div className="session-composer-submit flex shrink-0 items-center gap-2">
         <button aria-label={recording ? t("Stop recording and transcribe") : t("Dictation")} title={!recording && dictationUnavailable ? t(dictationReason) : dictationShortcut === "off" ? t("Click to record. Enter: transcribe and send. Esc: cancel.") : t("Click to record. {shortcut}: tap to toggle, hold to dictate. Enter: transcribe and send. Esc: cancel.", { shortcut: dictationShortcutLabel(dictationShortcut) })} disabled={Boolean(edit) || (!recording && dictationUnavailable) || dictation.phase === "transcribing" || (!recording && (busy || settingsBusy || !state?.connected || voice.status !== "off"))} onClick={() => { if (recording) void stopDictation(); else void dictation.start(); }} className={"session-composer-audio grid h-10 w-10 place-items-center rounded-lg disabled:opacity-40 " + (dictation.phase === "recording" ? "animate-pulse bg-rose-900/40 text-rose-200" : "text-white/65 hover:bg-white/5")}><Mic size={19} /></button>
         {!dictation.busy ? <button aria-label={t("Voice chat")} title={state?.features?.voice === false ? t("Live voice is not connected to the Office runtime yet") : t("Start an experimental voice call in this session")} disabled={Boolean(edit) || state?.features?.voice === false || busy || settingsBusy || !state?.connected || dictation.busy || voice.status !== "off"} onClick={() => void voice.start(threadId)} className="session-composer-audio grid h-10 w-10 place-items-center rounded-lg text-white/65 hover:bg-white/5 disabled:opacity-40"><Headphones size={19} /></button> : null}
-        {!state?.settings && state?.tokenUsage ? <SessionContextUsage usage={state.tokenUsage} above /> : null}
+        {!target && state?.tokenUsage ? <SessionContextUsage usage={state.tokenUsage} above /> : null}
         <button aria-label={showStop ? t("Stop") : canContinue ? t("Continue interrupted task") : recording ? t("Transcribe and send") : undefined} title={showStop ? t("Stop") : canContinue ? t("Continue interrupted task") : recording ? t("Transcribe and send (Enter)") : undefined}
           disabled={busy || settingsBusy || !state?.connected || (showStop ? state.capabilities?.stop === false : !readyToSend)} onClick={showStop ? () => void action("session.stop", state?.capabilities?.nativeConversationTools === false ? { turnId: state.activeTurnId } : {}) : send}
           className={showStop ? "session-composer-stop grid h-10 w-10 place-items-center rounded-lg text-rose-200 hover:bg-white/5 disabled:opacity-40" : "min-h-10 rounded-lg bg-cyan-700 px-4 text-sm text-white disabled:opacity-40"}>

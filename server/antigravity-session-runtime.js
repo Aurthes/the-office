@@ -2,6 +2,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
+const os = require("node:os");
 const crypto = require("node:crypto");
 const { TextDecoder } = require("node:util");
 const { resolveUpload, MAX_ATTACHMENTS } = require("./codex-session-uploads");
@@ -37,6 +38,14 @@ async function attachmentBlocks(id, references, capabilities) {
   });
   return { blocks, assets };
 }
+function readModelConfig(result) {
+  const config = result?.configOptions?.find(option => option.id === "model" && option.type === "select");
+  const options = config?.options?.flatMap(option => Array.isArray(option.options) ? option.options : [option]);
+  const models = [...new Map((options || []).filter(option => typeof option.value === "string" && typeof option.name === "string")
+    .map(option => [option.value, { id: option.value, name: option.name, efforts: [], defaultEffort: null }])).values()];
+  return { models, current: typeof config?.currentValue === "string" ? config.currentValue : null };
+}
+
 function resource(name, text, mimeType = "text/plain") {
   return { type: "resource", resource: { uri: `file:///office/${encodeURIComponent(name)}`, mimeType, text } };
 }
@@ -99,6 +108,63 @@ class AntigravitySessionRuntime {
     return { send: enabled, stop: enabled, queue: enabled, approvals: enabled,
       nativeConversationTools: false, subagents: true, queueWhenIdle: true, schedules: enabled, voice: false, dictation: false };
   }
+  settingsReady() { return this.ready() && Boolean(this.wire && !this.wire.failure); }
+  modelCatalog() {
+    const wire = this.wire;
+    if (!this.settingsReady() || !this.agentCapabilities.sessionCapabilities?.close) throw unavailable("Antigravity model options");
+    if (this.modelProbe?.wire === wire) return this.modelProbe.result;
+    const result = (async () => {
+      const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "office-agy-models-"));
+      let sessionId;
+      try {
+        const response = await wire.call("session/new", { cwd, mcpServers: [] });
+        sessionId = response.sessionId;
+        if (!sessionId) throw new Error("Antigravity did not return an isolated discovery session");
+        return readModelConfig(response);
+      } finally {
+        try { if (sessionId) await wire.call("session/close", { sessionId }); }
+        finally { fs.rmSync(cwd, { recursive: true, force: true }); }
+      }
+    })().catch(error => {
+      if (this.modelProbe?.wire === wire) this.modelProbe = null;
+      throw error;
+    });
+    this.modelProbe = { wire, result };
+    return result;
+  }
+  async settingsChoices(id, isBound) {
+    const row = this.store.get(id), catalog = await this.modelCatalog();
+    const state = isBound ? this.sessions.get(id) : null;
+    const confirmed = state && this.joined.get(state.key ?? id) === this.wire ? state.appliedModel ?? null : null;
+    const saved = row.antigravityModel ?? null;
+    return {
+      models: catalog.models, accessModes: [], modelAvailable: catalog.models.length > 0, accessAvailable: false,
+      current: { model: saved, effort: null, accessMode: null },
+      effective: { model: confirmed, effort: null, accessMode: null }, defaults: { model: catalog.current, accessMode: null },
+    };
+  }
+  async settingsUpdate(id, input, guard) {
+    if (!input || typeof input.model !== "string" || Object.keys(input).length !== 1) throw unavailable("These Antigravity settings (Agent Access is not supported)");
+    const row = this.store.get(id);
+    const catalog = await this.modelCatalog();
+    if (!catalog.models.some(model => model.id === input.model)) throw new Error("This model is not available on Antigravity");
+    guard();
+    const old = row.antigravityModel;
+    row.antigravityModel = input.model;
+    try { this.store.save({ durable: true }); }
+    catch (error) { row.antigravityModel = old; throw error; }
+    return { updated: true };
+  }
+  async prepareTurn(row, state, model) {
+    const client = await this.open(row, state);
+    if (model && state.appliedModel !== model) {
+      const result = await client.call("session/set_config_option", { sessionId: state.nativeId, configId: "model", value: model });
+      if (readModelConfig(result).current !== model) throw new Error("Antigravity did not confirm the selected model. No prompt was sent.");
+      state.appliedModel = model;
+      this.update(row, state);
+    }
+    return client;
+  }
   admissionState(id) { return { stop: this.data(this.store.get(id)).stopVersion, generation: this.wire }; }
   async requireInputAccount() { if (!this.ready()) throw unavailable("Antigravity on this host"); }
   async canAuthenticateInput() { return this.ready(); }
@@ -132,7 +198,7 @@ class AntigravitySessionRuntime {
     if (this.connection) return this.connection;
     const client = new AntigravityAcpClient(this.command, (frame, source) => this.frame(frame, source), source => {
       if (this.wire !== source) return;
-      this.wire = null; this.connection = null; this.agentCapabilities = null; this.disconnected?.(); this.joined.clear(); this.byNative.clear();
+      this.wire = null; this.connection = null; this.modelProbe = null; this.agentCapabilities = null; this.disconnected?.(); this.joined.clear(); this.byNative.clear();
       for (const state of this.sessions.values()) { state.bridge?.close(); state.bridge = null; }
     });
     this.wire = this.process = client;
@@ -149,15 +215,17 @@ class AntigravitySessionRuntime {
     if (this.joined.get(state.key) === client) return client;
     state.bridge ||= this.mcpForSession(row.id);
     const params = { cwd: row.workspace, mcpServers: [state.bridge.server, ...this.mcpServers] };
+    let result;
     if (state.nativeId) {
       if (!capabilities.sessionCapabilities?.resume) throw unavailable("resume");
-      await client.call("session/resume", { ...params, sessionId: state.nativeId });
+      result = await client.call("session/resume", { ...params, sessionId: state.nativeId });
     } else {
-      const result = await client.call("session/new", params);
+      result = await client.call("session/new", params);
       if (typeof result.sessionId !== "string" || !result.sessionId) throw new Error("Antigravity did not return a conversation ID");
       state.nativeId = result.sessionId;
       this.save(state);
     }
+    state.appliedModel = readModelConfig(result).current;
     this.joined.set(state.key, client);
     this.byNative.set(state.nativeId, row);
     return client;
@@ -178,6 +246,7 @@ class AntigravitySessionRuntime {
     const items = changes.slice(0, 6);
     const hasMore = changes.length > items.length;
     return { connected: this.ready(), version: hasMore ? items.at(-1).version : state.version, hasMore, historyEpoch: state.epoch,
+      settingsRevision: this.joined.get(state.key ?? id) === this.wire ? state.appliedModel ?? null : null,
       activeTurnId: state.turn?.id ?? null, activeTurnStartedAt: state.turn?.startedAt ?? null,
       turnStatus: state.turnStatus, error: state.error, stopped: state.stopped,
       items: this.replyContext.decorate(id, items).map(item => ({ ...item })), approvals: [...state.approvals.values()].slice(0, 2).map(({ ui }) => ui),
@@ -247,7 +316,7 @@ class AntigravitySessionRuntime {
     this.update(row, state, true);
     // Register the opening promise and each prompt before yielding to the wire.
     // A busy human input uses the same ACP session and the same Office turn.
-    turn.opening ||= this.open(row, state);
+    turn.opening ||= this.prepareTurn(row, state, row.antigravityModel);
     const result = this.run(row, state, turn, operation, guard);
     if (inbox) return result;
     void result.catch(() => {});
@@ -395,8 +464,14 @@ class AntigravitySessionRuntime {
       this.update(row, state, true); return;
     }
     if (frame.id !== undefined) { source.reject(frame.id); return; }
-    if (!turn || frame.method !== "session/update") return;
+    if (!state || frame.method !== "session/update") return;
     const update = params.update || {};
+    if (update.sessionUpdate === "config_option_update") {
+      const model = readModelConfig(update).current;
+      if (model && model !== state.appliedModel) { state.appliedModel = model; this.update(row, state); }
+      return;
+    }
+    if (!turn) return;
     if (["agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update"].includes(update.sessionUpdate)) this.confirmSingle(row, turn);
     const version = state.version + 1;
     if (update.sessionUpdate === "agent_message_chunk" && update.content?.type === "text" && typeof update.content.text === "string") {

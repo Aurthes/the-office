@@ -221,7 +221,7 @@ const runtime = new OfficeSessionRuntime(store, selectedBackend, openSelectedRun
     const key = JSON.stringify(state);
     if (key === lastRuntimeStatus) return;
     lastRuntimeStatus = key;
-    broadcast("office.runtime.changed", state);
+    broadcast("office.runtime.changed", { ...state, settingsTarget: settingsTarget() });
     stream?.refresh(); changed();
     if (state.target.ready && !state.waiting) setImmediate(() => void delivery?.flush().catch(error => console.warn("Office Inbox:", error.message)));
   },
@@ -279,7 +279,26 @@ async function createSession(p) {
   runtime.selected(session.threadId);
   return session;
 }
-const runtimeSnapshot = (id, since) => ({ ...runtime.snapshot(id, since), capabilities: runtime.capabilities(id) });
+const settingsTargetRevisions = new WeakMap();
+function settingsTarget(target = runtime.settingsTarget()) {
+  const { provider, ready, adapter } = target;
+  if (!adapter) return { provider, ready };
+  if (!settingsTargetRevisions.has(adapter)) settingsTargetRevisions.set(adapter, crypto.randomUUID());
+  return { provider, ready, revision: settingsTargetRevisions.get(adapter) };
+}
+function settingsRoute(p, write = false) {
+  store.get(p.threadId);
+  const target = runtime.settingsTarget();
+  const guard = () => {
+    const current = runtime.settingsTarget();
+    if (!current.ready || current.provider !== target.provider || current.adapter !== target.adapter ||
+        p.provider != null && p.provider !== current.provider ||
+        p.targetRevision != null && p.targetRevision !== settingsTarget(current).revision) throw unavailable("Settings for the selected backend");
+    if (write) refresh.assertAvailable(p.threadId);
+  };
+  return { target, guard };
+}
+const runtimeSnapshot = (id, since) => ({ ...runtime.snapshot(id, since), capabilities: runtime.capabilities(id), settingsTarget: settingsTarget() });
 stream = new OfficeSessionStream({ attach: id => runtime.attach(id), snapshot: runtimeSnapshot });
 const predictions = new CodexSessionPredictions(store, controls, { sample: value => tokenUsage.recordSample(value), unavailable: () => tokenUsage.sampleUnavailable() });
 workspace = new CodexSessionWorkspace(native, { roots: row => store.sessionFolders(row) });
@@ -472,7 +491,7 @@ const nativeConversationMethods = new Set([
   "session.fork",
   "session.sends.list", "session.sends.read", "session.sends.reconcile", "session.sends.resend",
   "session.edit.prepare", "session.edit.commit", "session.composer.options", "session.compact", "session.mcp",
-  "session.settings.choices", "session.settings.update", "session.question.reply",
+  "session.question.reply",
   "session.workspace.list", "session.workspace.read", "session.prediction",
 ]);
 const methods = {
@@ -622,7 +641,7 @@ const methods = {
   "session.history": p => { store.get(p.threadId); return runtime.history(p.threadId, p); },
   "session.search": p => { requireCodex(); return messageSearch.search(p); },
   "session.messageContext": readMessageContext,
-  "session.inspect": async (p, ws) => { const row = store.get(p.threadId); return { ...store.list().find(row => row.id === p.threadId), historyEpoch: runtime.state(p.threadId).historyEpoch, ...runtime.sessionInfo(p.threadId), terminalAvailable: Boolean(ws?.officeTerminalBrowser && terminal.available(row)), runtime: "office", readOnly: false, controlsAvailable: runtime.forId(p.threadId).ready() || runtime.capabilities(p.threadId).send, capabilities: runtime.capabilities(p.threadId), ...(p.includeHistory === false ? {} : await history(p.threadId)) }; },
+  "session.inspect": async (p, ws) => { const row = store.get(p.threadId); return { ...store.list().find(row => row.id === p.threadId), historyEpoch: runtime.state(p.threadId).historyEpoch, ...runtime.sessionInfo(p.threadId), settingsTarget: settingsTarget(), terminalAvailable: Boolean(ws?.officeTerminalBrowser && terminal.available(row)), runtime: "office", readOnly: false, controlsAvailable: runtime.forId(p.threadId).ready() || runtime.capabilities(p.threadId).send, capabilities: runtime.capabilities(p.threadId), ...(p.includeHistory === false ? {} : await history(p.threadId)) }; },
   "session.attach": async p => { store.get(p.threadId); await runtime.attach(p.threadId); return runtimeSnapshot(p.threadId); },
   "session.subscribe": (p, ws) => { store.get(p.threadId); return stream.subscribe(ws, p.threadId, p.subscriptionId); },
   "session.unsubscribe": (p, ws) => stream.unsubscribe(ws, p.subscriptionId),
@@ -662,13 +681,24 @@ const methods = {
   "session.mcp": async p => { store.get(p.threadId); const result = await native.call("mcpServerStatus/list", { limit: 50 }); return { servers: result.data.map(server => ({ name: server.name, status: server.runtimeStatus || server.authStatus, tools: Object.keys(server.tools || {}).length })) }; },
   "session.continue": async p => { store.get(p.threadId); requireCapability(p.threadId, "send"); await runtime.requireInputAccount(p.threadId); const pending = store.pendingQuestions(p.threadId).map(q => q.requestId); const result = await runtime.send(p.threadId, "Continue where you left off.", p.requestId, [], { resumeInterrupted: true }); store.clearQuestions(p.threadId, pending); return result; },
   "session.stop": async p => { store.get(p.threadId); requireCapability(p.threadId, "stop"); try { return await runtime.stop(p.threadId, p.turnId); } finally { const row = todos.bound(p.threadId); if (row) broadcast("todos.updated", { id: row.id }); } },
-  "session.settings.choices": p => { store.get(p.threadId); return controls.choices(p.threadId); },
+  "session.settings.choices": async p => {
+    const { target, guard } = settingsRoute(p);
+    if (!target.ready || !target.adapter.settingsChoices) return { provider: target.provider, ready: false };
+    guard();
+    const settings = await target.adapter.settingsChoices(p.threadId, runtime.providerOf(p.threadId) === target.provider);
+    guard();
+    return { ...settings, provider: target.provider, ready: true };
+  },
   "session.settings.update": async p => {
-    store.get(p.threadId);
-    if (voice.active?.threadId === p.threadId) throw new Error("End the voice call before changing settings");
-    try { return await controls.updateSettings(p.threadId, p.settings); }
+    const { target, guard } = settingsRoute(p, true);
+    guard();
+    if (!target.adapter.settingsUpdate) throw unavailable("These settings");
+    const isBound = runtime.providerOf(p.threadId) === target.provider;
+    if (isBound && voice.active?.threadId === p.threadId) throw new Error("End the voice call before changing settings");
+    try { return await target.adapter.settingsUpdate(p.threadId, p.settings, guard, isBound); }
     finally {
-      if (store.get(p.threadId).settings?.accessMode === ":read-only") await terminal.stopSession(p.threadId);
+      if (isBound && runtime.providerOf(p.threadId) === target.provider && target.provider === "codex" &&
+          store.get(p.threadId).settings?.accessMode === ":read-only") await terminal.stopSession(p.threadId);
     }
   },
   "session.voice.options": () => { requireCodex(); return voice.choices(); },

@@ -242,6 +242,10 @@ class OfficeSessionRuntime {
       ...(pageIndex < archived.length ? { messages: result.messages.map(item => ({ ...item, readOnly: true })) } : {}),
       historyEnd: nextCursor ? undefined : result.historyEnd || "start" };
   }
+  settingsTarget() {
+    const adapter = this.active;
+    return { provider: this.backend, ready: Boolean(adapter && this.ready() && (adapter.settingsReady?.() ?? true)), adapter };
+  }
   listSubagents(params) {
     const adapter = this.selected(params.threadId);
     if (!adapter.listSubagents) throw unavailable("Subagents");

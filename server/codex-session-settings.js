@@ -20,7 +20,7 @@ async function sessionChoices(client, cwd) {
   ]);
   return {
     models: models.data.filter(model => !model.hidden).map(model => ({
-      id: model.model, name: model.displayName,
+      id: model.model, name: model.displayName, ...(model.isDefault ? { isDefault: true } : {}),
       efforts: model.supportedReasoningEfforts.map(option => option.reasoningEffort), defaultEffort: model.defaultReasoningEffort,
     })),
     accessModes: permissions.data.map(profile => ({ id: profile.id, name: accessModes[profile.id]?.name || profile.id, description: profile.description, allowed: profile.allowed })),

@@ -215,14 +215,15 @@ class CodexOfficeStore {
     this.defaultModel ||= choices.models[0]?.id;
     return { ...choices, accessModes: choices.accessModes.filter(p => ACCESS[p.id]) };
   }
-  update(id, input) { return this.mutation(id, () => this.updateSettings(id, input)); }
-  async updateSettings(id, input) {
+  update(id, input, options) { return this.mutation(id, () => this.updateSettings(id, input, options)); }
+  async updateSettings(id, input, { guard = () => {}, sync = true, allowResume = true } = {}) {
     this.assertMutable(id);
     const row = this.get(id), choices = await this.choices(id), patch = settingsPatch(input, this.current(id), choices);
     this.assertMutable(id);
+    guard();
     row.settings = { ...row.settings, ...(patch.model ? { model: patch.model } : {}), ...(patch.effort ? { effort: patch.effort } : {}), ...(patch.permissions ? { accessMode: patch.permissions } : {}) };
     this.save();
-    if (row.codexThreadId) await this.syncQueuedSettings(row);
+    if (sync && row.codexThreadId) await this.syncQueuedSettings(row, { allowResume });
     return { updated: true };
   }
   overrides(id) {
@@ -258,14 +259,23 @@ class CodexOfficeStore {
       settings?.approvalPolicy === expected.approvalPolicy && actual?.type === expected.sandboxPolicy.type &&
       (actual?.type !== "workspaceWrite" || actual.networkAccess === expected.sandboxPolicy.networkAccess && roots(actual.writableRoots) === roots(expected.sandboxPolicy.writableRoots));
   }
-  async syncQueuedSettings(row) {
+  currentNativeSettings() {
+    // Evidence is local to one app-server. A restarted child can reuse native
+    // thread IDs without confirming the previous child's live settings.
+    if (this.nativeSettingsClient !== this.client) {
+      this.nativeSettings.clear();
+      this.nativeSettingsClient = this.client;
+    }
+    return this.nativeSettings;
+  }
+  async syncQueuedSettings(row, { allowResume = true } = {}) {
     const nativeId = row.codexThreadId;
-    if (!this.nativeSettings.has(nativeId) && row.hasTurns) {
+    if (allowResume && !this.currentNativeSettings().has(nativeId) && row.hasTurns) {
       const current = await this.client.call("thread/resume", { threadId: nativeId, excludeTurns: true });
       this.settingsApplied(nativeId, { ...current, effort: current.reasoningEffort, sandboxPolicy: current.sandbox });
     }
     const policy = this.overrides(row.id);
-    if (this.settingsMatch(this.nativeSettings.get(nativeId), policy)) return;
+    if (this.settingsMatch(this.currentNativeSettings().get(nativeId), policy)) return;
     let accept, reject;
     const applied = new Promise((resolve, fail) => { accept = resolve; reject = fail; });
     void applied.catch(() => {});
@@ -283,7 +293,7 @@ class CodexOfficeStore {
     }
   }
   settingsApplied(nativeId, settings) {
-    this.nativeSettings.set(nativeId, settings);
+    this.currentNativeSettings().set(nativeId, settings);
     for (const wait of this.settingsWaiters.get(nativeId) || []) if (this.settingsMatch(settings, wait.policy)) wait.accept();
   }
   async enqueue(id, input, requestId, context, guard, runtimeDispatch) {
@@ -446,7 +456,7 @@ class CodexOfficeStore {
         nativeInvoked = true;
         const result = await this.client.call(method, mapped);
         if (method === "thread/resume") this.settingsApplied(row.codexThreadId, { ...result, effort: result.reasoningEffort, sandboxPolicy: result.sandbox });
-        if (method === "turn/start") this.nativeSettings.delete(row.codexThreadId);
+        if (method === "turn/start" && !this.settingsMatch(this.currentNativeSettings().get(row.codexThreadId), overrides)) this.currentNativeSettings().delete(row.codexThreadId);
         dispatchObserved = true;
         measure(() => meter.record({ ...measurement, kind: "dispatch", status: "accepted", turnId: result.turn?.id || result.turnId }));
         if (conversationVersion(row) !== readVersion || readNative && row.codexThreadId !== readNative) throw versionChanged("Conversation changed while this operation was in flight. Read its saved result before retrying.");

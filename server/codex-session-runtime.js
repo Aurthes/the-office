@@ -54,6 +54,26 @@ class CodexSessionRuntime {
   async requireInputAccount() {
     if (!await this.canAuthenticateInput()) throw new Error("Sign in to Codex for Office before sending");
   }
+  async settingsChoices(id, isBound) {
+    const row = this.store.get(id);
+    const [choices, config] = await Promise.all([
+      this.store.choices(id), this.native.call("config/read", { cwd: row.workspace }),
+    ]);
+    const effective = isBound ? this.store.currentNativeSettings().get(row.codexThreadId) : null;
+    const access = { readOnly: ":read-only", workspaceWrite: ":workspace", dangerFullAccess: ":danger-full-access" };
+    const policy = effective?.sandboxPolicy?.type;
+    const approval = policy === "dangerFullAccess" ? "never" : "on-request";
+    return { ...choices, modelAvailable: choices.models.length > 0, accessAvailable: choices.accessModes.length > 0,
+      current: { ...row.settings },
+      effective: { model: effective?.model ?? null, effort: effective?.effort ?? null,
+        accessMode: effective ? (effective.approvalPolicy === approval && access[policy] || "custom") : null },
+      defaults: { model: config.config?.model ?? choices.models.find(model => model.isDefault)?.id ?? null, accessMode: null } };
+  }
+  settingsUpdate(id, input, guard, isBound) {
+    const live = isBound && (this.controls.attaching.get(id)?.ready || this.activeTurn(id) ||
+      this.store.currentNativeSettings().has(this.store.get(id).codexThreadId));
+    return this.store.update(id, input, { guard, sync: Boolean(live), allowResume: false });
+  }
   activeTurn(id) { return this.controls.state(id).activeTurnId; }
   state(id) {
     const state = this.controls.state(id);
@@ -67,7 +87,11 @@ class CodexSessionRuntime {
   subagentHistory(params) { return this.subagents.history(params); }
   sessionInfo() { return { statusSource: "Office Codex runtime", terminalAvailable: true }; }
   attach(id) { return this.controls.attach(id); }
-  snapshot(id, since) { return this.controls.snapshot(id, since); }
+  snapshot(id, since) {
+    const snapshot = this.controls.snapshot(id, since);
+    const effective = this.store.currentNativeSettings().get(this.store.get(id).codexThreadId);
+    return { ...snapshot, settingsRevision: JSON.stringify([snapshot.settings, effective?.model, effective?.effort, effective?.approvalPolicy, effective?.sandboxPolicy?.type]) };
+  }
   history(id, { continuous, cursor, historyEpoch, conversationVersion } = {}) {
     const context = { ...this.historyContext, journalUnavailable: () => this.historyContext.journalUnavailable(id) };
     return continuous ? loadContinuousHistoryPage(context, id, cursor)

@@ -1,4 +1,5 @@
 "use client";
+import { SessionSettings, type SettingsTarget } from "./SessionSettings";
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import { ArrowRightLeft, ArrowLeft, ChevronRight, CopyPlus, ExternalLink, LogOut, MoreHorizontal, SlidersHorizontal, PencilLine, UserRound } from "lucide-react";
@@ -32,7 +33,7 @@ import type { MessageSearchTarget } from "./MessageSearchResults";
 export type SessionInspection = {
   id: string; name: string; workspace: string; project: string; projectId?: string | null;
   status: "running" | "idle" | "unknown";
-  controlsAvailable?: boolean; runtimeLabel?: string; capabilities?: { nativeConversationTools?: boolean; queue?: boolean; subagents?: boolean }; model?: string | null; runtime?: string; terminalAvailable?: boolean;
+  controlsAvailable?: boolean; settingsTarget?: SettingsTarget; runtimeLabel?: string; capabilities?: { nativeConversationTools?: boolean; queue?: boolean; subagents?: boolean }; model?: string | null; runtime?: string; terminalAvailable?: boolean;
 };
 function CharacterLoading() {
   const t = useUiText();
@@ -139,6 +140,8 @@ export function ExistingSessionPanel({ client, threadId, active = true, onReturn
   const [showLatest, setShowLatest] = useState(false);
   const [error, setError] = useState("");
   const [metadataError, setMetadataError] = useState("");
+  const [liveSettingsTarget, setLiveSettingsTarget] = useState<{ client: SessionClient; target: SettingsTarget } | null>(null);
+  const settingsTarget = liveSettingsTarget?.client === client ? liveSettingsTarget.target : data?.settingsTarget;
   useLayoutEffect(() => {
     pendingCommand.current = null;
   }, [client, threadId, active, connected, shownMessageTarget, visibleVersion, data?.controlsAvailable, data?.terminalAvailable]);
@@ -365,6 +368,12 @@ export function ExistingSessionPanel({ client, threadId, active = true, onReturn
     void readMetadata(); void readPage("latest");
     const unsubscribeRoster = client.onEvent?.(event => {
       if (event.event === "roster.updated") void readMetadata();
+      if (event.event === "office.runtime.changed") {
+        const { settingsTarget, target } = event.payload as { settingsTarget?: SettingsTarget; target?: { id: string; ready: boolean } };
+        if (settingsTarget) setLiveSettingsTarget({ client, target: settingsTarget });
+        else if (target) setLiveSettingsTarget({ client, target: { provider: target.id, ready: target.ready } });
+        void readMetadata();
+      }
       if (event.event === "session.historyReset") {
         const reset = event.payload as { threadId: string; historyEpoch: string };
         if (reset?.threadId === threadId) acceptEpoch(reset.historyEpoch);
@@ -372,7 +381,7 @@ export function ExistingSessionPanel({ client, threadId, active = true, onReturn
     });
     let connected = true;
     const unsubscribeStatus = client.onStatus?.(status => {
-      if (status === "connected" && !connected) { connectionVersion++; void readMetadata(); void readPage("sync"); }
+      if (status === "connected" && !connected) { setLiveSettingsTarget(null); connectionVersion++; void readMetadata(); void readPage("sync"); }
       connected = status === "connected";
     });
     return () => { stopped = true; readVersion++; load.current = null; resetHistory.current = null; unsubscribeStatus?.(); unsubscribeRoster?.(); };
@@ -501,7 +510,7 @@ export function ExistingSessionPanel({ client, threadId, active = true, onReturn
     }} className="absolute bottom-3 left-1/2 z-10 min-h-10 -translate-x-1/2 rounded-full border border-white/20 bg-[#243346] px-4 text-xs text-white shadow-xl hover:bg-[#30445c]">{t("↓ Latest messages")}</button> : null}
     </div>
     {data?.runtime === "office" && nativeTools ? <OfficeCodexAccount client={client} quiet /> : null}
-    {data?.id === threadId && data.controlsAvailable ? <SessionControls key={threadId} active={active && !shownMessageTarget} client={client} threadId={threadId} runtimeLabel={data.runtimeLabel} onItems={onLiveItems} onHistorySync={onHistorySync} onHistoryReset={onHistoryReset} onActiveTurnChange={setActiveTurnId} onRecoveryChange={setRecoveryStatus} onWorkActivityChange={setWorkActivity} onSendState={onSendState} refreshIntent={nextIntent} onRefreshIntentConsumed={() => setNextTopic(null)} voice={voice} onOpenThread={onOpenThread} onFork={onFork} onRenamed={name => { setData(previous => previous ? { ...previous, name } : previous); onSessionRenamed?.(name); }} /> : null}
+    {data?.id === threadId && data.controlsAvailable ? <SessionControls key={threadId} active={active && !shownMessageTarget} client={client} threadId={threadId} runtimeLabel={data.runtimeLabel} settingsTarget={settingsTarget} onItems={onLiveItems} onHistorySync={onHistorySync} onHistoryReset={onHistoryReset} onActiveTurnChange={setActiveTurnId} onRecoveryChange={setRecoveryStatus} onWorkActivityChange={setWorkActivity} onSendState={onSendState} refreshIntent={nextIntent} onRefreshIntentConsumed={() => setNextTopic(null)} voice={voice} onOpenThread={onOpenThread} onFork={onFork} onRenamed={name => { setData(previous => previous ? { ...previous, name } : previous); onSessionRenamed?.(name); }} /> : data?.id === threadId && settingsTarget ? <div className="border-t border-white/10 p-3"><SessionSettings client={client} threadId={threadId} target={settingsTarget} disabled={!connected} active={false} /></div> : null}
     </div>
     {workspaceOpen ? <SessionListDivider pane="workspace" /> : null}
     {workspaceOpen ? <SessionWorkspace commandRequest={commandRequest} viewRequest={workspaceView} stateRequest={stateRequest} onAgentStateSaved={() => { if (owner.current === threadId && refreshReturn.current === threadId) { refreshReturn.current = null; setRefreshOpen(true); } }} libraryRequest={libraryRequest} key={`${gateway}:${threadId}`} noteAgents={noteAgents} gateway={gateway} connected={connected} library={<SessionLibrary threadId={threadId} organization={organization} gateway={gateway} />} toolbox={<SessionToolbox gateway={gateway} threadId={threadId} organization={organization} />} taskProgress={taskProgress} progressRequest={progressRequest} active={active && !shownMessageTarget} client={client} threadId={threadId} asset={previewAsset} terminalAvailable={data?.terminalAvailable ?? false} nativeViews={nativeTools}
