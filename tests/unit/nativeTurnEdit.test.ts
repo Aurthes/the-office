@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { SessionControls } from "../../src/features/office/components/SessionControls";
 import { ExistingSessionPanel } from "../../src/features/office/components/ExistingSessionPanel";
 const { CodexSessionControls } = createRequire(import.meta.url)("../../server/codex-session-controls.js");
-const { CodexSessionStream } = createRequire(import.meta.url)("../../server/codex-session-stream.js");
+const { OfficeSessionStream } = createRequire(import.meta.url)("../../server/office-session-stream.js");
 const deferred = () => { let resolve!: (value: unknown) => void; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
 const textItem = (id: string, text: string) => ({ type: "item", turnId: "stopped", item: { id, type: "userMessage", clientId: id, content: [{ type: "text", text }] } });
 function nativeFixture() {
@@ -135,7 +135,7 @@ describe("native whole-turn edit", () => {
     expect(controls.state("id").recovery.stopped).toBe(true); expect(controls.state("id").retry).toBeFalsy(); controls.close();
   });
   it("clears stream append baselines on a history epoch change", async () => {
-    vi.useFakeTimers(); const { controls } = nativeFixture(); const stream = new CodexSessionStream(controls);
+    vi.useFakeTimers(); const { controls } = nativeFixture(); const stream = new OfficeSessionStream(controls);
     const ws = { readyState: 1, bufferedAmount: 0, send: vi.fn(), close: vi.fn() };
     const emit = (text: string) => controls.handle({ method: "item/started", params: { threadId: "id", turnId: "new", item: { id: "m", type: "agentMessage", text } } });
     emit("before"); await stream.subscribe(ws, "id", "sub"); await vi.runAllTimersAsync();

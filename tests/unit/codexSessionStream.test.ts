@@ -1,10 +1,10 @@
 import { createRequire } from "node:module";
 import { afterEach, describe, expect, it, vi } from "vitest";
 const { CodexSessionControls } = createRequire(import.meta.url)("../../server/codex-session-controls.js");
-const { CodexSessionStream } = createRequire(import.meta.url)("../../server/codex-session-stream.js");
+const { OfficeSessionStream } = createRequire(import.meta.url)("../../server/office-session-stream.js");
 const setup = () => {
   const client = { ready: true, call: vi.fn(async (method: string) => ({ data: method === "thread/loaded/list" ? ["a", "b"] : [] })) };
-  const controls = new CodexSessionControls(client), stream = new CodexSessionStream(controls);
+  const controls = new CodexSessionControls(client), stream = new OfficeSessionStream(controls);
   const ws = { readyState: 1, bufferedAmount: 0, send: vi.fn(), close: vi.fn() };
   const frames = () => ws.send.mock.calls.map(([raw]) => JSON.parse(raw).payload);
   const emit = (method: string, params: object) => { controls.handle({ method, params }); stream.changed((params as { threadId: string }).threadId); };

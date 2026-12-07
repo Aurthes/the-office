@@ -2,9 +2,9 @@
 
 // A selected chat owns one bounded subscription per authenticated WebSocket.
 // All content travels in server events; the browser never polls session.live.
-class CodexSessionStream {
-  constructor(controls, { delay = 40, maxBufferedBytes = 1024 * 1024 } = {}) {
-    this.controls = controls;
+class OfficeSessionStream {
+  constructor(runtime, { delay = 40, maxBufferedBytes = 1024 * 1024 } = {}) {
+    this.runtime = runtime;
     this.delay = delay;
     this.maxBufferedBytes = maxBufferedBytes;
     this.subscriptions = new Map();
@@ -14,7 +14,7 @@ class CodexSessionStream {
     this.disconnected(ws);
     const entry = { ws, threadId, subscriptionId, version: -1, items: new Map(), ready: false, timer: null };
     this.subscriptions.set(ws, entry);
-    try { await this.controls.attach(threadId); }
+    try { await this.runtime.attach(threadId); }
     catch (error) { if (this.subscriptions.get(ws) === entry) this.disconnected(ws); throw error; }
     if (this.subscriptions.get(ws) !== entry) return { subscribed: false, subscriptionId };
     entry.ready = true;
@@ -45,16 +45,16 @@ class CodexSessionStream {
     if (this.subscriptions.get(ws) !== entry) return;
     if (ws.readyState !== 1) return this.disconnected(ws);
     try {
-      let snapshot = this.controls.snapshot(threadId, Math.max(0, entry.version));
+      let snapshot = this.runtime.snapshot(threadId, Math.max(0, entry.version));
       if (entry.historyEpoch !== snapshot.historyEpoch) {
         entry.items.clear(); entry.historyEpoch = snapshot.historyEpoch;
-        snapshot = this.controls.snapshot(threadId, 0);
+        snapshot = this.runtime.snapshot(threadId, 0);
       }
       if (snapshot.version === entry.version) return;
       const items = snapshot.items.map(item => {
         const previous = entry.items.get(item.id);
         entry.items.set(item.id, item);
-        // Native completion is authoritative, including shorter replacement
+        // Runtime completion is authoritative, including shorter replacement
         // text. Only an in-progress prefix extension may travel as an append.
         if (previous && item.role === "assistant" && item.status !== "completed" && item.content.startsWith(previous.content)) {
           const patch = { ...item, append: item.content.slice(previous.content.length), baseVersion: previous.version };
@@ -77,4 +77,4 @@ class CodexSessionStream {
     }
   }
 }
-module.exports = { CodexSessionStream };
+module.exports = { OfficeSessionStream };

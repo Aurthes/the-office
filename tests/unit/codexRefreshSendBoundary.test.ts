@@ -8,7 +8,7 @@ const require = createRequire(import.meta.url);
 const { CodexSessionControls } = require("../../server/codex-session-controls");
 const { CodexSessionRefresh } = require("../../server/codex-session-refresh");
 const { OfficeUserSends } = require("../../server/office-user-sends");
-const { createUserSessionSend } = require("../../server/codex-user-session-send");
+const { createUserSessionSend } = require("../../server/office-user-session-send");
 const { refreshFacts } = require("../../server/codex-session-refresh-facts");
 const { OFFICE_CHAT_TOOLS } = require("../../server/codex-session-composer");
 const roots: string[] = [], owners: Array<{ close: () => void }> = [];
@@ -42,7 +42,7 @@ function fixture() {
     return refresh.refresh({ threadId: id, mode: "automatic", requestId: "auto-" + requestId, expectedVersion: cp.version, stateRevision: cp.stateRevision, checkpointId: intent.checkpointId, independentNewTopic: true, triggerRequestId: requestId });
   });
   const account = vi.fn(async () => ({ loggedIn: true }));
-  const rpc = createUserSessionSend({ store, controls, refresh, account, automaticRefresh: automatic, userUsage: () => ({}) });
+  const rpc = createUserSessionSend({ store, runtime: { send: controls.send.bind(controls), requireInputAccount: async () => { if (!(await account()).loggedIn) throw Error("Sign in to Codex for Office before sending"); } }, refresh, automaticRefresh: automatic, userUsage: () => ({}) });
   const cp = refresh.checkpoint({ threadId: row.id, requestId: "checkpoint", expectedVersion: 1, stateRevision: 0, turnId: "old-turn", closedScope: { kind: "conversation" }, noUntrackedWork: true, noPendingReports: true });
   const input = { threadId: row.id, requestId: "new-input", message: "new task", refreshIntent: { checkpointId: cp.id, independentNewTopic: true } };
   return { row, controls, journal, refresh, automatic, account, native, rpc, input, deps, setGeneration: (n: number) => { generation = n; }, createCount: () => created };

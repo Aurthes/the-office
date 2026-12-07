@@ -1,0 +1,87 @@
+"use strict";
+const { loadConversationHistoryPage, loadContinuousHistoryPage } = require("./codex-session-history");
+
+const capabilities = Object.freeze({ send: true, queue: true, stop: true, approvals: true });
+// Keep the Office ledger's stages distinct. An absent receipt is inconclusive,
+// and the ledger keeps its existing no-replay rule.
+const receipt = result => result && {
+  status: result.status,
+  ...(result.queueId ? { queueId: result.queueId } : {}),
+  ...(result.turnId ? { turnId: result.turnId } : {}),
+};
+
+class CodexSessionRuntime {
+  constructor({ native, store, controls, historyContext, account, publish, observeVoice, observeSubagents, usage }) {
+    Object.assign(this, { native, store, controls, historyContext, account, publish, observeVoice, observeSubagents, usage });
+    store.onQueuedInput = (threadId, requestId, result) => {
+      void controls.queuedInputAccepted(threadId, requestId, result);
+      publish({ type: "deliveryObserved", threadId, requestId, receipt: receipt(result) });
+    };
+    store.onTurnDispatch = value => {
+      usage.bindTurn(value);
+      const { agentId, turnId, previousTurnId, taskId, phaseId, activityId, handoffId, activityRole, mode, dispatchedAt } = value;
+      const state = controls.state(agentId);
+      const { lastTurnId, turnStatus } = state.lastTurnId === turnId ? state : store.get(agentId);
+      publish({ type: "turnDispatched", binding: { agentId, turnId, previousTurnId, taskId, phaseId, activityId, handoffId, activityRole, mode, dispatchedAt }, lastTurn: { lastTurnId, turnStatus } });
+    };
+  }
+  handle(frame) {
+    this.usage.observeNative(frame, this.native.scopeGeneration);
+    this.observeSubagents(frame);
+    if (["thread/tokenUsage/updated", "turn/started", "turn/completed"].includes(frame.method)) this.usage.hint(frame.params?.threadId);
+    const mapped = this.store.handle(frame);
+    if (!mapped) return;
+    this.observeVoice(mapped);
+    this.controls.handle(mapped);
+    const { threadId, turn } = mapped.params || {};
+    if (threadId) this.publish({ type: "sessionChanged", threadId });
+    if (mapped.method === "turn/completed") this.publish({ type: "turnEnded", threadId, turnId: turn?.id, status: turn?.status, error: turn?.error?.message });
+    if (mapped.method === "thread/queue/changed") this.publish({ type: "deliveryChanged", threadId });
+    if (mapped.id !== undefined || ["serverRequest/resolved", "turn/completed"].includes(mapped.method)) this.publish({ type: "rosterChanged" });
+  }
+  start() { return this.native.initialize(); }
+  close() { return this.native.close(); }
+  ready() { return this.native.ready; }
+  admissionState(id) { return { stop: this.controls.state(id).inputStopVersion || 0, generation: this.native.scopeGeneration }; }
+  capabilities() { return capabilities; }
+  canAuthenticateInput() { return this.account().then(status => status.loggedIn); }
+  async requireInputAccount() {
+    if (!await this.canAuthenticateInput()) throw new Error("Sign in to Codex for Office before sending");
+  }
+  state(id) {
+    const state = this.controls.state(id);
+    return {
+      status: this.store.get(id).status, historyEpoch: state.historyEpoch, activeTurnId: state.activeTurnId, turnKnown: state.turnStateKnown,
+      stopped: state.recovery.stopped, retrying: Boolean(state.retry), busy: this.store.isBusy(id), starting: this.store.starting.has(id),
+      waitingForInput: Boolean(this.controls.approvalCount(id) || this.controls.questions(id).some(question => !question.submitted)),
+    };
+  }
+  sessionInfo() { return { statusSource: "Office Codex runtime", terminalAvailable: true }; }
+  attach(id) { return this.controls.attach(id); }
+  snapshot(id, since) { return this.controls.snapshot(id, since); }
+  history(id, { continuous, cursor, historyEpoch, conversationVersion } = {}) {
+    const context = { ...this.historyContext, journalUnavailable: () => this.historyContext.journalUnavailable(id) };
+    return continuous ? loadContinuousHistoryPage(context, id, cursor)
+      : loadConversationHistoryPage(context, id, cursor, historyEpoch, conversationVersion);
+  }
+  async synchronize(id) { await this.attach(id); await this.controls.refreshTurn(id); }
+  send(...args) { return this.controls.send(...args); }
+  async enqueue(...args) { return receipt(await this.controls.enqueue(...args)); }
+  async receipt(...args) { return receipt(await this.controls.queueReceipt(...args)); }
+  stop(id, turnId) { return this.controls.stop(id, turnId); }
+  replyApproval(id, requestId, decision) { return this.controls.reply(id, requestId, decision); }
+  async restore(stopping) {
+    // The existing native binding and retry budget survive Gateway restart.
+    const rows = this.store.list().filter(row => row.codexThreadId);
+    let next = 0;
+    await Promise.all(Array.from({ length: Math.min(4, rows.length) }, async () => {
+      while (next < rows.length && !stopping()) {
+        const row = rows[next++];
+        try { await this.controls.recover(row.id); this.publish({ type: "sessionChanged", threadId: row.id }); }
+        catch (error) { console.warn(`Could not restore Office session status ${row.id}: ${error.message}`); }
+      }
+    }));
+  }
+}
+
+module.exports = { CodexSessionRuntime };

@@ -1,6 +1,6 @@
 // Actual native lifecycle, disposable Office conversations, local model only.
 import assert from 'node:assert/strict';
-export async function checkNativeRouting({client, workspace, setModelFixture, check, until}) {
+export async function checkNativeRouting({client, workspace, restart, setModelFixture, check, until}) {
   let held, release;
   let requests = 0, lastPayload;
   const finish = (response, id) => {
@@ -73,5 +73,56 @@ export async function checkNativeRouting({client, workspace, setModelFixture, ch
   const stopped=await client.call('session.attach',{threadId:target});
   assert.equal(stopped.activeTurnId,null); assert.equal(stopped.retryAt,null);
   check('active explicit Stop interrupts its turn and Agent mail cannot resume it',true);
+  const approvalThread = await create('Native approval fixture');
+  await client.call('session.settings.update', {threadId: approvalThread, settings: {accessMode: ':read-only'}});
+  await client.call('session.subscribe', {threadId: approvalThread, subscriptionId: 'native-approval'});
+  const callId = 'native-routing-approval';
+  setModelFixture((payload, response) => {
+    const id = 'resp_approval_' + (++requests);
+    response.writeHead(200, {'content-type': 'text/event-stream'});
+    const emit = value => response.write(`data: ${JSON.stringify(value)}\n\n`);
+    emit({type: 'response.created', response: {id}});
+    const input = payload.input || [];
+    if (!JSON.stringify(input).includes("Request harmless approval") || input.some(item => item.type === 'function_call_output' && item.call_id === callId)) {
+      finish(response, id);
+      return;
+    }
+    // Codex reports an approval before any execution. The fixture always refuses this harmless command.
+    const item = { id: 'fc_approval', type: 'function_call', name: 'exec_command', call_id: callId,
+      arguments: JSON.stringify({ cmd: '/usr/bin/printf OFFICE_APPROVAL_FIXTURE',
+        sandbox_permissions: 'require_escalated', justification: 'Disposable Office approval test' }) };
+    emit({type: 'response.output_item.done', output_index: 0, item});
+    emit({type: 'response.completed', response: {id, output: [item]}});
+    response.end();
+  });
+  const initial = await client.call('session.send', {threadId: approvalThread, message: 'Request harmless approval', requestId: 'approval-input'});
+  let approval;
+  await until(() => {
+    approval = client.events.filter(event => event.event === 'session.stream' && event.payload.subscriptionId === 'native-approval')
+      .at(-1)?.payload.approvals.find(request => request.supported);
+    return approval;
+  }, 'Real native command approval did not appear');
+  assert.equal(approval.kind, 'command');
+  assert.match(JSON.stringify(approval.summary), /OFFICE_APPROVAL_FIXTURE/);
+  assert(!('method' in approval) && !('params' in approval));
+  const decision = approval.decisions.includes('decline') ? 'decline' : 'cancel';
+  assert(approval.decisions.includes(decision));
+  await assert.rejects(client.call('session.approval.reply', {threadId: sender, requestId: approval.requestId, decision}));
+  const reply = {threadId: approvalThread, requestId: approval.requestId, decision};
+  assert.equal((await client.call('session.approval.reply', reply)).status, 'submitted');
+  await assert.rejects(client.call('session.approval.reply', reply));
+  await until(async () => {
+    const snapshot = await client.call('session.attach', {threadId: approvalThread});
+    return !snapshot.approvals.length && !snapshot.activeTurnId;
+  }, 'Native approval resolution not observed');
+  check('actual native approval shows command details, rejects wrong session and duplicate, and resolves after one refusal', true);
+  client = await restart();
+  await client.call('session.subscribe', {threadId: approvalThread, subscriptionId: 'native-reconnect'});
+  await until(() => client.events.some(event => event.event === 'session.stream' && event.payload.subscriptionId === 'native-reconnect'), 'No real Codex resubscription snapshot');
+  const history = await client.call('session.history', {threadId: approvalThread, continuous: true});
+  const original = history.messages.filter(item => item.role === 'user' && item.clientId === 'approval-input');
+  assert.equal(original.length, 1);
+  assert.equal(original[0].turnId, initial.turnId);
+  check('actual native history and stream reconnect to the same Office conversation after restart', true);
   setModelFixture(null);
 }

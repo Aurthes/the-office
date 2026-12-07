@@ -1,7 +1,7 @@
 import { createRequire } from "node:module";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 const { CodexSessionControls } = createRequire(import.meta.url)("../../server/codex-session-controls.js");
-const { CodexSessionStream } = createRequire(import.meta.url)("../../server/codex-session-stream.js");
+const { OfficeSessionStream } = createRequire(import.meta.url)("../../server/office-session-stream.js");
 const cleanups: (() => void)[] = [];
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => { cleanups.splice(0).forEach(fn => fn()); vi.useRealTimers(); });
@@ -17,7 +17,7 @@ function fixture() {
   return { controls, client, error, make, setTurn: (value: typeof turn) => { turn = value; } };
 }
 it("pushes the real native fault through the real stream without creating any model call or outer timer", async () => {
-  const f = fixture(), stream = new CodexSessionStream(f.controls, { delay: 0 });
+  const f = fixture(), stream = new OfficeSessionStream(f.controls, { delay: 0 });
   const ws = { readyState: 1, bufferedAmount: 0, send: vi.fn(), close: vi.fn() }; cleanups.push(() => stream.disconnected(ws));
   await stream.subscribe(ws, "id", "subscription"); await vi.advanceTimersByTimeAsync(1);
   f.error(); stream.changed("id"); await vi.advanceTimersByTimeAsync(1);

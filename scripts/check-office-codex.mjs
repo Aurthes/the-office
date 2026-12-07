@@ -135,7 +135,9 @@ try {
   const portProbe = net.createServer(); portProbe.listen(0, "127.0.0.1"); await once(portProbe, "listening"); port = portProbe.address().port; await new Promise(r => portProbe.close(r));
   let client = await start(!process.argv.includes("--native-routing-only"));
   if (process.argv.includes("--native-routing-only")) {
-    await checkNativeRouting({ client, workspace, setModelFixture: value => { modelFixture = value; }, check, until: async (predicate, label) => { const end=Date.now()+15000; while (!await predicate()) { if (Date.now()>end) throw new Error(label); await pause(10); } } });
+    await checkNativeRouting({ client, workspace, restart: async () => { await stop(); return start(); },
+      setModelFixture: value => { modelFixture = value; }, check,
+      until: async (predicate, label) => { const end=Date.now()+15000; while (!await predicate()) { if (Date.now()>end) throw new Error(label); await pause(10); } } });
   } else if (process.argv.includes("--delegation-only")) {
     client = await checkOfficeDelegation({ client, restart: async () => { await stop(); return start(); }, workspace, stateDirectory: path.join(root, "studio"), data, fs, path, setModelFixture: value => { modelFixture = value; }, payloads, check });
     check("foreign state untouched", JSON.stringify(sourceSnapshot()) === sourceBefore);

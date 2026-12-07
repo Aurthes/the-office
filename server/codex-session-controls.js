@@ -303,7 +303,7 @@ class CodexSessionControls {
     if (frame.method === "thread/tokenUsage/updated") { state.tokenUsage = p.tokenUsage; state.version++; return; }
     if (frame.method === "thread/settings/updated") { this.saveSettings(id, p.threadSettings); return; }
     if (frame.id !== undefined) {
-      this.requests.set(String(frame.id), { requestId: String(frame.id), wireId: frame.id, method: frame.method, params: p, supported: supportedApprovals.has(frame.method) });
+      this.requests.set(String(frame.id), { requestId: String(frame.id), wireId: frame.id, ...(frame.method !== "item/tool/requestUserInput" ? { approvalId: crypto.randomUUID() } : {}), method: frame.method, params: p, supported: supportedApprovals.has(frame.method) });
       state.version++; return;
     }
     if (frame.method === "serverRequest/resolved") { this.requests.delete(String(p.requestId)); state.version++; return; }
@@ -470,9 +470,13 @@ class CodexSessionControls {
       approvals: [...this.requests.values()].filter(r => r.params.threadId === id && r.method !== "item/tool/requestUserInput").slice(0, 2).map(request => {
         const item = state.items.get(`${request.params.turnId}:${request.params.itemId}`);
         const oversized = Buffer.byteLength(JSON.stringify(request.params)) > 8000;
-        return { requestId: request.requestId, method: request.method, submitted: request.submitted, params: oversized ? { threadId: id, reason: "Approval request is too large to display here" } : request.params,
+        const { command, cwd, reason, message, networkApprovalContext, permissions, additionalPermissions, grantRoot } = request.params;
+        const kind = request.method === "item/fileChange/requestApproval" ? "file" : request.method === "item/commandExecution/requestApproval" ? "command" : "other";
+        return { requestId: request.approvalId, kind, submitted: request.submitted,
+          summary: oversized ? { reason: "Approval request is too large to display here" }
+            : { command, cwd, reason, message, network: networkApprovalContext, permissions: permissions || additionalPermissions, grantRoot },
           decisions: request.params.availableDecisions?.filter(value => typeof value === "string") || ["accept", "decline"],
-          details: item?.details, supported: request.supported && !oversized && (request.method !== "item/fileChange/requestApproval" || Boolean(item?.details && !item.incompleteDetails)) };
+          details: item?.details, supported: request.supported && !oversized && (kind !== "file" || Boolean(item?.details && !item.incompleteDetails)) };
       }) };
   }
   async send(id, text, requestId, attachments = [], options = {}) {
@@ -884,7 +888,7 @@ class CodexSessionControls {
   }
   reply(id, requestId, decision) {
     this.requireReady();
-    const request = this.requests.get(String(requestId));
+    const request = [...this.requests.values()].find(entry => entry.approvalId && entry.approvalId === requestId);
     if (!request || request.params.threadId !== id) throw new Error("审批已结束或不属于此会话");
     if (!request.supported || !["accept", "decline", "cancel"].includes(decision)) throw new Error("This approval is unsupported here; stop the task to cancel");
     if (Buffer.byteLength(JSON.stringify(request.params)) > 8000) throw new Error("Approval request is too large; stop the task to cancel");

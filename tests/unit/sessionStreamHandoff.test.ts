@@ -6,7 +6,7 @@ import { RetainedSessionPanels } from "../../src/features/office/components/Reta
 import { ExistingSessionPanel } from "../../src/features/office/components/ExistingSessionPanel";
 import type { LiveSessionItem, SessionClient } from "../../src/features/office/components/SessionControls";
 
-const { CodexSessionStream } = createRequire(import.meta.url)("../../server/codex-session-stream.js");
+const { OfficeSessionStream } = createRequire(import.meta.url)("../../server/office-session-stream.js");
 afterEach(cleanup);
 
 function setup() {
@@ -20,7 +20,7 @@ function setup() {
     snapshot: (id: string) => ({ ...states.get(id), connected: true, approvals: [], features: { prediction: false, voice: false, dictation: false } }),
   };
   const ws = { readyState: 1, bufferedAmount: 0, send: (raw: string) => events.forEach(handler => handler(JSON.parse(raw))), close: vi.fn() };
-  const stream = new CodexSessionStream(native, { delay: 0 });
+  const stream = new OfficeSessionStream(native, { delay: 0 });
   const call = vi.fn(async (method: string, params: unknown): Promise<unknown> => {
     const p = params as { threadId: string; subscriptionId: string; cursor?: string; message?: string; requestId?: string };
     if (method === "session.subscribe") return stream.subscribe(ws, p.threadId, p.subscriptionId);
@@ -104,8 +104,8 @@ it("fills a multi-page missed gap in order while preserving older history, curso
   view.rerender(panel("B")); await screen.findByRole("heading", { name: "B" });
   await act(async () => change("A", Array.from({ length: 5 }, (_, index) => message(`new-${index}`, index % 2 ? "assistant" : "user")), "hidden-turn"));
   // Even a cold/empty stream cache must catch up from persistent history.
-  stream.disconnected(ws); const state = stream.controls.snapshot("A");
-  stream.controls.snapshot = (id: string) => id === "A" ? { ...state, items: [] } : { connected: true, version: 1, activeTurnId: null, items: [], approvals: [] };
+  stream.disconnected(ws); const state = stream.runtime.snapshot("A");
+  stream.runtime.snapshot = (id: string) => id === "A" ? { ...state, items: [] } : { connected: true, version: 1, activeTurnId: null, items: [], approvals: [] };
   call.mockClear(); view.rerender(panel("A")); await screen.findByText("new-4");
   expect(within(screen.getByRole("region", { name: "Codex session" })).getByLabelText("Session history")).toBe(original); expect(original.scrollTop).toBe(350);
   expect(screen.getAllByRole("article").map(article => article.dataset.messageId)).toEqual(["A-2", "A-3", "A-4", "A-5", "new-0", "new-1", "new-2", "new-3", "new-4"]);

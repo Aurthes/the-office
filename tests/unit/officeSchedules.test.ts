@@ -18,7 +18,7 @@ function fixture() {
   };
   const scheduler = new OfficeSchedules(directory, deps);
   const config = { name: "Hourly report", threadId: "chat", prompt: "Read existing data and report here.", intervalMinutes: 60, firstRunAt: now, enabled: true };
-  const complete = (turnId: string, status = "completed", threadId = "chat") => scheduler.handle({ method: "turn/completed", params: { threadId, turn: { id: turnId, status } } });
+  const complete = (turnId: string, status = "completed", threadId = "chat") => scheduler.turnEnded({ threadId, turnId, status });
   return { directory, deps, scheduler, config, complete, sessions, advance: (ms: number) => { now += ms; } };
 }
 describe("Office scheduled conversation tasks", () => {
@@ -233,7 +233,7 @@ describe("specified Office invocation times", () => {
     f.deps.canSend.mockResolvedValueOnce(false); await f.scheduler.tick(); expect(task.lastInvocationAt).toBe(null);
     f.deps.send.mockResolvedValueOnce({ status:"busy",turnId:"" }); await f.scheduler.tick();
     const firstId=task.runs[0].id; const restored=new OfficeSchedules(f.directory,f.deps);
-    for(let i=0;i<12;i++){await restored.tick();const run=restored.get(task.id).runs.at(-1); if(i===0)expect(run.id).toBe(firstId);expect(run.scheduledAt).toBe(times[i]);restored.handle({method:"turn/completed",params:{threadId:"chat",turn:{id:run.turnId,status:"completed"}}});}
+    for(let i=0;i<12;i++){await restored.tick();const run=restored.get(task.id).runs.at(-1); if(i===0)expect(run.id).toBe(firstId);expect(run.scheduledAt).toBe(times[i]);restored.turnEnded({threadId:"chat",turnId:run.turnId,status:"completed"});}
     const done=restored.get(task.id);expect(done.runs).toHaveLength(10);expect(done.nextRunAt).toBe(null);
     restored.update({...config,id:task.id,lastInvocationAt:null});await restored.tick();
     const again=new OfficeSchedules(f.directory,f.deps);await again.tick();expect(again.get(task.id).lastInvocationAt).toBe(times.at(-1));expect(f.deps.send).toHaveBeenCalledTimes(13);

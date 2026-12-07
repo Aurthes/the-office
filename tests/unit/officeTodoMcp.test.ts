@@ -357,7 +357,7 @@ it("makes scheduler CRUD discoverable and usable from two actual department cont
   await expect(call("schedule_delete", { actorId: actors[0], id: own.id, requestId: "early-delete" })).rejects.toThrow(/finish/);
   await call("schedule_update", { name: config.name, prompt: config.prompt, invocations: own.invocations, actorId: actors[0], threadId: actors[0], id: own.id, enabled: false, requestId: "disable" });
   expect(scheduler.get(own.id).runs.at(-1).status).toBe("running");
-  scheduler.handle({ method: "turn/completed", params: { threadId: actors[0], turn: { id: "wake-turn", status: "completed" } } });
+  scheduler.turnEnded({ threadId: actors[0], turnId: "wake-turn", status: "completed" });
   await call("schedule_delete", { actorId: actors[0], id: own.id, requestId: "delete-after-turn" });
   expect((await call("schedule_list", { actorId: actors[0] })).tasks).toEqual([]);
   expect(nativeCalls.filter(c => c.method === "turn/start")).toHaveLength(2);

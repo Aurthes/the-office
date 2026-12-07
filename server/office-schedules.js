@@ -150,18 +150,16 @@ class OfficeSchedules {
       else if (continuedTurnId) this.save();
     };
   }
-  handle(frame) {
-    if (frame.method !== "turn/completed") return;
-    const { threadId, turn } = frame.params || {};
-    if (!turn?.id) return;
-    const result = { status: turn.status === "completed" ? "completed" : "failed", error: turn.error?.message || (turn.status === "interrupted" ? "The run was interrupted" : turn.status === "completed" ? null : "The run failed") };
-    const key = `${threadId}:${turn.id}`;
+  turnEnded({ threadId, turnId, status, error }) {
+    if (!turnId) return;
+    const result = { status: status === "completed" ? "completed" : "failed", error: error || (status === "interrupted" ? "The run was interrupted" : status === "completed" ? null : "The run failed") };
+    const key = `${threadId}:${turnId}`;
     this.completions.set(key, result);
     if (this.completions.size > 128) this.completions.delete(this.completions.keys().next().value);
     if (this.refreshingTurns.has(key)) return;
     for (const task of this.data.tasks) {
       const run = latest(task);
-      if (run?.status === "running" && run.threadId === threadId && run.turnId === turn.id) this.finish(run, result.status, result.error);
+      if (run?.status === "running" && run.threadId === threadId && run.turnId === turnId) this.finish(run, result.status, result.error);
     }
   }
   async tick() {

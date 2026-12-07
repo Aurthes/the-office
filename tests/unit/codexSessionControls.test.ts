@@ -158,11 +158,16 @@ describe("shared App session controls", () => {
   it("matches approvals to their thread, submits once and clears only after native confirmation", () => {
     const { client, controls } = setup();
     controls.handle({ id: 17, method: "item/commandExecution/requestApproval", params: { threadId: "id", turnId: "turn", itemId: "cmd", command: "echo test" } });
-    expect(() => controls.reply("other", "17", "accept")).toThrow("不属于");
-    controls.reply("id", "17", "decline");
+    const approval = controls.snapshot("id").approvals[0];
+    expect(approval).toMatchObject({ kind: "command", summary: { command: "echo test" } });
+    expect(approval).not.toHaveProperty("method");
+    expect(approval.requestId).not.toBe("17");
+    expect(() => controls.reply("other", approval.requestId, "accept")).toThrow("不属于");
+    expect(() => controls.reply("id", "17", "accept")).toThrow("不属于");
+    controls.reply("id", approval.requestId, "decline");
     expect(client.respond).toHaveBeenCalledWith(17, { decision: "decline" });
     expect(controls.snapshot("id").approvals[0].submitted).toBe(true);
-    expect(() => controls.reply("id", "17", "accept")).toThrow("已提交");
+    expect(() => controls.reply("id", approval.requestId, "accept")).toThrow("已提交");
     controls.handle({ method: "serverRequest/resolved", params: { threadId: "id", requestId: 17 } });
     expect(controls.snapshot("id").approvals).toEqual([]);
   });
@@ -170,9 +175,9 @@ describe("shared App session controls", () => {
     const { client, controls } = setup();
     controls.handle({ id: 1, method: "item/tool/call", params: { threadId: "id" } });
     expect(controls.snapshot("id").approvals[0].supported).toBe(false);
-    expect(() => controls.reply("id", "1", "accept")).toThrow("unsupported here");
+    expect(() => controls.reply("id", controls.snapshot("id").approvals[0].requestId, "accept")).toThrow("unsupported here");
     controls.handle({ id: 2, method: "item/fileChange/requestApproval", params: { threadId: "id", turnId: "t", itemId: "file" } });
-    expect(() => controls.reply("id", "2", "accept")).toThrow("fully displayed");
+    expect(() => controls.reply("id", controls.snapshot("id").approvals[1].requestId, "accept")).toThrow("fully displayed");
     expect(client.respond).not.toHaveBeenCalled();
   });
   it("preserves long replies and native phases through start, delta and authoritative completion", () => {

@@ -7,8 +7,8 @@ const error = (message, code = "SESSION_REFRESH_INVALID") => Object.assign(new E
 const identity = (value, name) => { if (typeof value !== "string" || !value || value.length > 100 || ["__proto__", "prototype", "constructor"].includes(value)) throw error(`A stable ${name} is required`); return value; };
 const terminal = status => ["completed", "failed", "interrupted"].includes(status);
 class CodexSessionRefresh {
-  constructor({ store, native, controls, states, facts, context, changed = () => {}, committed = () => {}, now = Date.now }) {
-    Object.assign(this, { store, native, controls, states, facts, context, changed, committed, now });
+  constructor({ store, native, controls, states, facts, context, admissionState = id => ({ stop: controls.state(id).inputStopVersion || 0, generation: native.scopeGeneration }), changed = () => {}, committed = () => {}, now = Date.now }) {
+    Object.assign(this, { store, native, controls, states, facts, context, admissionState, changed, committed, now });
     this.fences = new Map(); this.inflight = new Map();
     for (const row of store.data.sessions) for (const op of Object.values(row.refreshOperations || {})) if (op.status === "preparing") {
       // The mapping and completed receipt commit together. Never resume a
@@ -19,7 +19,7 @@ class CodexSessionRefresh {
     }
   }
   held(id) { return this.fences.has(id); }
-  inputBoundary(id) { return { version: version(this.store.get(id)), stop: this.controls.state(id).inputStopVersion || 0, generation: this.native.scopeGeneration }; }
+  inputBoundary(id) { return { version: version(this.store.get(id)), ...this.admissionState(id) }; }
   assertInputBoundary(id, boundary) {
     const current = this.inputBoundary(id);
     if (current.stop !== boundary.stop) throw error("Stop cancelled this pending input. Nothing was sent; keep your draft.", "SESSION_REFRESH_CANCELLED");

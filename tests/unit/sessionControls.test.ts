@@ -329,10 +329,27 @@ describe("shared-session composer", () => {
     expect(input).toHaveFocus();
   });
   it("uses the exact cancel decision offered by the original server", async () => {
-    const call = vi.fn(async () => ({ ...snapshot, approvals: [{ requestId: "approval", method: "item/commandExecution/requestApproval", params: { command: "echo fixture" }, decisions: ["accept", "cancel"], supported: true }] }));
+    const call = vi.fn(async () => ({ ...snapshot, approvals: [{ requestId: "approval", kind: "command", summary: { command: "echo fixture" }, decisions: ["accept", "cancel"], supported: true }] }));
     render(React.createElement(SessionControls, { client: { call }, threadId: "original", onItems: vi.fn() }));
     fireEvent.click(await screen.findByRole("button", { name: "Cancel turn" }));
     await waitFor(() => expect(call).toHaveBeenCalledWith("session.approval.reply", { threadId: "original", requestId: "approval", decision: "cancel" }));
+  });
+  it("disables unavailable runtime operations without sending a typed draft", async () => {
+    const call = vi.fn(async (method: string) => method === "session.attach" ? ({
+      ...snapshot, capabilities: { send: false, stop: false, approvals: false },
+      approvals: [{ requestId: "approval", kind: "command", summary: { command: "echo fixture" },
+        decisions: ["accept", "decline"], supported: true }],
+    }) : {});
+    render(React.createElement(SessionControls, { client: { call }, threadId: "unavailable-runtime", onItems: vi.fn() }));
+    expect(await screen.findByRole("button", { name: "Stop" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Allow once" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Decline" })).toBeDisabled();
+    const input = screen.getByRole("textbox", { name: "Send to session" });
+    fireEvent.change(input, { target: { value: "keep this draft" } });
+    expect(screen.getByRole("button", { name: "Steer" })).toBeDisabled();
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(input).toHaveValue("keep this draft");
+    expect(call.mock.calls.some(([method]) => ["session.send", "session.stop", "session.approval.reply"].includes(method))).toBe(false);
   });
   it("stops the original thread and leaves uncertain send text available for reconciliation", async () => {
     const call = vi.fn(async (method: string) => { if (method === "session.send") throw new Error("结果未确认"); return snapshot; });
