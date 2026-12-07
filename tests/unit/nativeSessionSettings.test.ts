@@ -18,6 +18,24 @@ describe("native chat setting selectors", () => {
     expect((screen.getByLabelText("Select model") as HTMLSelectElement).value).toBe("a");
     expect(onBusyChange.mock.calls).toEqual([[true], [false]]);expect(screen.getByRole("status").textContent).toContain("next turn");
   });
+  it("shows the model, effort, and access when applied without repeating status labels", async () => {
+    const applied = { ...current, effort: "xhigh", accessMode: ":danger-full-access" };
+    const call = vi.fn(async () => ({...choices, current: applied, effective: applied}));
+    render(React.createElement(SessionSettings, { client: { call }, threadId: "original", target, disabled: false, active: false }));
+    await act(async () => {});
+    const modelButton = screen.getByRole("button", { name: "Model settings" });
+    expect(modelButton).toHaveTextContent(/Native A.*xhigh/);
+    expect(modelButton).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByLabelText("Select access mode").closest("label")).toHaveTextContent("Full access");
+    expect(screen.queryByText("Applied")).not.toBeInTheDocument();
+    expect(call).toHaveBeenCalledTimes(1);
+  });
+  it("still marks a saved effort that is not in effect", async () => {
+    const call = vi.fn(async () => ({...choices, effective: {...current, effort: "medium"}}));
+    render(React.createElement(SessionSettings, { client: { call }, threadId: "original", target, disabled: false, active: true }));
+    await act(async () => {});
+    expect(screen.getByRole("button", { name: "Model settings" })).toHaveTextContent(/high.*Saved for next turn/);
+  });
   it("does not enable Full access until confirmed and leaves denied profiles disabled", async () => {
     const call = vi.fn(async () => choices);
     render(React.createElement(SessionSettings, { client: { call }, threadId: "original", target, disabled: false, active: false, onBusyChange: vi.fn() }));
@@ -47,6 +65,7 @@ describe("native chat setting selectors", () => {
     await act(async () => {});
     expect(screen.getByRole("option", { name: "Gemini B" })).toBeTruthy();
     expect(screen.getByText("Saved for next turn")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Model settings" })).not.toHaveTextContent(/high|Default|Applied/);
     expect((screen.getByLabelText("Select access mode") as HTMLSelectElement).disabled).toBe(true);
     expect(screen.queryByRole("option", { name: "Full access" })).toBeNull();
     view.rerender(React.createElement(SessionSettings, { ...props, target: { ...target, revision: 3 } }));

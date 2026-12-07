@@ -61,14 +61,15 @@ export function SessionSettings({ client, threadId, target, revision, disabled, 
   };
   const model = choices?.models.find(model => model.id === current.model);
   const access = choices?.accessModes.find(mode => mode.id === current.accessMode);
+  const modelPending = (saved.model && saved.model !== effective.model) ||
+    (saved.effort && saved.effort !== effective.effort);
   const modelState = !ready ? "Backend not ready" : !choices ? error ? "Unavailable" : "Loading options…" :
-    !choices.modelAvailable ? "Unavailable" : saved.model && saved.model !== effective.model ? "Saved for next turn" :
-      effective.model ? "Applied" : "Backend default";
+    !choices.modelAvailable ? "Unavailable" : modelPending ? "Saved for next turn" : !effective.model ? "Backend default" : null;
+  const showEffort = provider === "codex" && choices?.modelAvailable;
   const accessLabel = !choices?.accessAvailable ? t("Agent Access unavailable") :
     access ? t(access.name) : current.accessMode === "custom" ? t("Custom permissions") : current.accessMode;
-  const accessState = choices?.accessAvailable ?
-    saved.accessMode && saved.accessMode !== effective.accessMode ? "Saved for next turn" :
-      effective.accessMode ? "Applied" : null : null;
+  const accessState = choices?.accessAvailable && saved.accessMode && saved.accessMode !== effective.accessMode
+    ? "Saved for next turn" : null;
   const modelBlocked = disabled || busy || !choices?.modelAvailable;
   const accessBlocked = disabled || busy || !choices?.accessAvailable;
   const changeAccess = (value: string) => {
@@ -79,7 +80,7 @@ export function SessionSettings({ client, threadId, target, revision, disabled, 
   const triggerClass = "session-setting-trigger relative inline-flex min-h-10 min-w-0 max-w-full items-center gap-1.5 rounded-lg px-2 text-xs text-white/70 hover:bg-white/5";
   return <div className="mb-2">
     <div className="flex min-w-0 items-center gap-x-3 gap-y-1">
-      <button aria-label={t("Model settings")} aria-expanded={modelOpen} onClick={() => setModelOpen(!modelOpen)} className={triggerClass}><span className="truncate">{model?.name || current.model || t("Model")}</span><span className="shrink-0 text-white/40">{t(modelState)}</span><ChevronDown size={12} className="shrink-0" aria-hidden="true" /></button>
+      <button aria-label={t("Model settings")} aria-expanded={modelOpen} onClick={() => setModelOpen(!modelOpen)} className={triggerClass}><span className="truncate">{model?.name || current.model || t("Model")}</span>{showEffort ? <span className="shrink-0 text-white/40">{t(current.effort || "Default")}</span> : null}{modelState && !(showEffort && modelState === "Backend default") ? <span className="shrink-0 text-white/40">{t(modelState)}</span> : null}<ChevronDown size={12} className="shrink-0" aria-hidden="true" /></button>
       {!permissionsOpen ? <label className={triggerClass + (accessBlocked ? " opacity-45" : "")}>
       <span className="truncate" aria-hidden="true">{accessLabel}</span>{accessState ? <span className="text-white/40">{t(accessState)}</span> : null}<ChevronDown size={12} className="shrink-0" aria-hidden="true" />
       <select aria-label={t("Select access mode")} title={choices?.accessAvailable ? t("Select session access mode") : accessLabel} value={current.accessMode} disabled={accessBlocked} onChange={event => changeAccess(event.target.value)} className="absolute inset-0 h-full w-full cursor-pointer opacity-0 disabled:cursor-default">
@@ -92,7 +93,7 @@ export function SessionSettings({ client, threadId, target, revision, disabled, 
     </div>
     {modelOpen ? <div className="mb-2 grid grid-cols-2 gap-3 rounded-xl border border-white/15 bg-[#172330] p-3">
       <label className="min-w-0 text-xs text-white/60">{t("Model")}<select aria-label={t("Select model")} disabled={modelBlocked} value={current.model} onChange={event => void update({ model: event.target.value })} className={selectClass}>
-        {!model ? <option value={current.model}>{current.model || t(modelState)}</option> : null}
+        {!model ? <option value={current.model}>{current.model || t(modelState || "Backend default")}</option> : null}
         {choices?.models.map(model => <option key={model.id} value={model.id}>{model.name}</option>)}
       </select></label>
       <label className="min-w-0 text-xs text-white/60">{t("Reasoning effort")}<select aria-label={t("Reasoning effort")} disabled={modelBlocked || !model?.efforts.length} value={current.effort || ""} onChange={event => void update({ effort: event.target.value })} className={selectClass}>
