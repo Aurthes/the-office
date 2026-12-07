@@ -9,7 +9,7 @@ test("shows_office_header_controls", async ({ page }) => {
   await page.goto("/");
 
   await expect(page.getByTestId("brain-files-toggle")).toHaveCount(0);
-  await expect(page.getByTitle("Voice reply settings")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Settings", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "CHAT" })).toBeVisible();
 });
 
@@ -18,6 +18,6 @@ test("mobile_header_shows_office_controls", async ({ page }) => {
   await page.goto("/");
 
   await expect(page.getByTestId("brain-files-toggle")).toHaveCount(0);
-  await expect(page.getByTitle("Voice reply settings")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Settings", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "CHAT" })).toBeVisible();
 });

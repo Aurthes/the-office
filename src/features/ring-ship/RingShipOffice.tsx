@@ -64,6 +64,7 @@ import { companionBody, type CompanionKind, type CompanionState } from "./compan
 import { MusicPlayerDialog } from "./MusicPlayerDialog";
 import { AiComputationCore } from "./AiComputationCore";
 import { BackendAiCenter } from "./BackendAiCenter";
+import { OfficeRuntimeSwitch } from "@/features/office/components/OfficeRuntimeSwitch";
 import { useAiCenterTarget } from "./useAiCenterTarget";
 import { ShipObjectScene, ShipObjectCard } from "./ShipObjectInteraction";
 import { departmentResourceAt, shipObjectCameraPose, type ShipObject } from "./shipObjects";
@@ -674,7 +675,7 @@ export function RingShipOffice(props: Props) {
       <button className={button} title={t("Whole ship")} aria-label={t("Whole ship")} aria-pressed={shipView} onClick={() => { closeObject(); setWhole(value => !value); setLiftOpen(false); setFocus(previous => ({ id: "", request: previous.request + 1 })); }}><Layers3 size={15} /></button>
       <button className={button} title={t("Open AI Center")} aria-label={t("Open AI Center")} onClick={openAiCenter}><BrainCircuit size={15} /></button>
       {duckAudio.available ? <button className={button} title={t(duckAudio.muted ? "Unmute duck voices" : "Mute duck voices")} aria-label={t(duckAudio.muted ? "Unmute duck voices" : "Mute duck voices")} aria-pressed={duckAudio.muted} onClick={duckAudio.toggleMuted}>{duckAudio.muted ? <VolumeX size={15} /> : <Volume2 size={15} />}</button> : null}
-      <button className={button} title={t("Voice reply settings")} aria-label={t("Settings")} onClick={() => { closeObject(); setSettingsOpen(true); }}><Settings2 size={15} /></button>
+      <button className={button} title={t("Settings")} aria-label={t("Settings")} onClick={() => { closeObject(); setSettingsOpen(true); }}><Settings2 size={15} /></button>
     </div>
     <div className="ship-sidebar">
       <CompanyWorkAreaMenu areas={areas} activeId={validFocus} sessionCount={agents.length} open={menuOpen} onOpenChange={setMenuOpen} onSelect={select} actions={companyActions} description={t("Use the central lift to change decks · Empty cabins are ready to use")} />
@@ -719,12 +720,15 @@ export function RingShipOffice(props: Props) {
       <p className="mt-1 text-xs text-amber-100">{t(RETURN_LABELS[returnStage])}</p>
       {returnError ? <><p className="mt-2 text-xs text-rose-200">{t(returnError)}</p><button className="mt-2 text-xs underline" onClick={returnComplete}>{t("Return to office · Check the session")}</button></>:<p className="mt-1 text-[10px] text-white/45">{t("History is preserved.")}</p>}
     </div>:null}
-    {settingsOpen ? <div className="absolute inset-0 z-40 flex justify-end bg-black/40 p-3 backdrop-blur-sm" onKeyDown={event => { if (event.key === "Escape") setSettingsOpen(false); }}>
-      <div className="w-full max-w-sm overflow-auto rounded-xl border border-white/15 bg-[#071522] shadow-2xl">
+    <div className={settingsOpen ? "absolute inset-0 z-40 flex justify-end bg-black/40 p-3 backdrop-blur-sm" : "hidden"} onKeyDown={event => { if (event.key === "Escape") setSettingsOpen(false); }}>
+      <div role="dialog" aria-label={t("Settings")} className="w-full max-w-sm overflow-auto rounded-xl border border-white/15 bg-[#071522] shadow-2xl">
         <div className="flex items-center justify-between border-b border-white/10 px-4 py-3 text-xs"><span>{t("Settings")}</span><button className={button} aria-label={t("Close studio settings")} onClick={() => setSettingsOpen(false)}><X size={14} /></button></div>
-        <SettingsPanel {...props} officeTitle={officeTitle} officeTitleLoaded={!!props.officeTitleLoaded} onOfficeTitleChange={value => props.onOfficeTitleChange?.(value)}
-        />
+        {/* Keep the last runtime status across closes, including while disconnected. */}
+        {props.atmAnalytics?.client ? <div className="px-4 pt-3">
+          <OfficeRuntimeSwitch client={props.atmAnalytics.client} disabled={gatewayStatus !== "connected"} />
+        </div> : null}
+        {settingsOpen ? <SettingsPanel {...props} officeTitle={officeTitle} officeTitleLoaded={!!props.officeTitleLoaded} onOfficeTitleChange={value => props.onOfficeTitleChange?.(value)} /> : null}
       </div>
-    </div> : null}
+    </div>
   </div>;
 }
