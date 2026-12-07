@@ -25,7 +25,8 @@ const trace = path.resolve(process.env.OFFICE_AGY_TRACE || path.join(root, "wire
 const token = "disposable-office-agy-only";
 const codexHome = path.join(root, "codex-home");
 const codexBinary = process.env.OFFICE_TEST_CODEX_BIN || path.join(project, "node_modules/@openai/codex/bin/codex.js");
-const codexPid = path.join(root, "codex.pid"), codexLauncher = path.join(root, "launch-codex");
+const codexLaunches = path.join(root, "codex-launches"), codexLauncher = path.join(root, "launch-codex");
+const agyLaunches = path.join(root, "agy-launches");
 const uploads = path.join(root, "uploads");
 const gate = path.join(root, "release"), calls = path.join(root, "calls");
 const cleanup = [];
@@ -43,7 +44,7 @@ async function until(label, condition, timeout = 50_000) {
   throw Error(`Timed out: ${label}`);
 }
 
-async function launch({ codexMissing = false } = {}) {
+async function launch(mode = "antigravity") {
   const socket = net.createServer();
   socket.listen(0, "127.0.0.1");
   await once(socket, "listening");
@@ -57,8 +58,8 @@ async function launch({ codexMissing = false } = {}) {
     cwd: root, stdio: ["ignore", "ignore", "inherit"], env: {
       ...process.env, NODE_ENV: "test", CLAW3D_OFFICE_DATA_DIR: path.join(root, "office"),
       CLAW3D_OFFICE_CODEX_HOME: codexHome, CLAW3D_CODEX_CONFIG_HOME: path.join(root, "config"),
-      OPENAI_API_KEY: "", CLAW3D_CODEX_BIN: codexMissing ? path.join(root, "missing-codex") : productPaths ? codexLauncher : codexBinary,
-      CLAW3D_UPLOAD_DIR: uploads, OFFICE_TEST_CODEX_PID: codexPid, OFFICE_TEST_CODEX_BIN: codexBinary, CLAW3D_OFFICE_AGY_BIN: path.join(root, "trace-agy"),
+      CLAW3D_OFFICE_RUNTIME: mode, OPENAI_API_KEY: "", CLAW3D_CODEX_BIN: codexLauncher,
+      CLAW3D_UPLOAD_DIR: uploads, OFFICE_TEST_CODEX_LAUNCHES: codexLaunches, OFFICE_TEST_CODEX_BIN: codexBinary, CLAW3D_OFFICE_AGY_BIN: path.join(root, "trace-agy"),
       CLAW3D_GATEWAY_TOKEN: token, CODEX_ADAPTER_PORT: String(port),
     },
   });
@@ -97,9 +98,7 @@ async function launch({ codexMissing = false } = {}) {
 try {
   fs.writeFileSync(trace, "");
   fs.writeFileSync(codexLauncher, `#!/bin/sh
-for arg do
-  if [ "$arg" = app-server ]; then printf '%s' "$$" > "$OFFICE_TEST_CODEX_PID"; fi
-done
+printf '%s\\n' "$*" >> "$OFFICE_TEST_CODEX_LAUNCHES"
 exec "$OFFICE_TEST_CODEX_BIN" "$@"
 `, { mode: 0o700 });
   const provider = http.createServer(async (request, response) => {
@@ -129,17 +128,23 @@ requires_openai_auth = false
 request_max_retries = 0
 stream_max_retries = 0
 `);
-  fs.writeFileSync(path.join(root, "trace-agy"), `#!/usr/bin/env node\nimport(${JSON.stringify(path.join(fixtures, "trace-acp.mjs"))}).then(({ trace }) => trace(${JSON.stringify(agy)},${JSON.stringify(trace)}));\n`, { mode: 0o700 });
-  let office = await launch();
+  fs.writeFileSync(path.join(root, "trace-agy"), `#!/usr/bin/env node\nrequire("node:fs").appendFileSync(${JSON.stringify(agyLaunches)}, "spawned\\n");\nimport(${JSON.stringify(path.join(fixtures, "trace-acp.mjs"))}).then(({ trace }) => trace(${JSON.stringify(agy)},${JSON.stringify(trace)}));\n`, { mode: 0o700 });
+  let office = await launch(productPaths ? "codex" : "antigravity");
   const call = (method, params) => office.call(method, params);
+  const providers = async () => (await call("office.snapshot")).runtimeProviders.map(row => row.id);
   const newSession = (name, runtimeProvider) =>
-    call("session.create", { name, workspace: root, requestId: `new-${name}`, ...(runtimeProvider ? { runtimeProvider } : {}) });
-  await until("both runtimes available", async () => (await call("office.snapshot")).runtimeProviders.length === 2, 12_000);
+    call("session.create", { name, workspace: root, requestId: "new-" + name, ...(runtimeProvider ? { runtimeProvider } : {}) });
+  const launchCount = file => read(file).split("\n").filter(Boolean).length;
   if (productPaths) {
-    const providers = async () => (await call("office.snapshot")).runtimeProviders.map(row => row.id);
+    assert.deepEqual(await providers(), ["codex"]);
+    const firstCodexCalls = read(codexLaunches);
+    assert.equal(firstCodexCalls.split("\n").filter(args => args.includes("app-server --listen stdio://")).length, 1);
+    assert.equal(launchCount(agyLaunches), 0);
+    await assert.rejects(newSession("Disabled Antigravity", "antigravity"), /not selected/i);
     const browser = await call("office.snapshot");
     const codex = browser.defaultId;
-    const { threadId: continued } = await newSession("Native continuation", "antigravity");
+    const { threadId: codexFirefighter } = await call("session.firefighter");
+    const { threadId: codexCreation } = await newSession("Replay existing creation");
     const attach = threadId => call("session.attach", { threadId });
     const history = threadId => call("session.history", { threadId });
     const send = (threadId, id, message, attachments) =>
@@ -152,18 +157,44 @@ stream_max_retries = 0
     });
     await send(codex, "legacy-codex", "Use this Codex fixture.");
     await answered(codex, "CODEX-614");
-    await send(continued, "remember", "Remember the synthetic marker STONE-391. Reply exactly STONE-391. Use no tools.");
-    await answered(continued, "STONE-391");
-    process.kill(Number(read(codexPid)), "SIGTERM");
-    await until("Gateway stays up after Codex exits", async () => (await providers()).join() === "antigravity", 12_000);
-    assert.equal((await call("session.inspect", { threadId: codex, includeHistory: false })).controlsAvailable, false);
+    // Simulate a pre-selector record to exercise the legacy implicit Codex binding.
     await office.close();
+    const statePath = path.join(root, "office", "office.json");
+    const persisted = JSON.parse(read(statePath));
+    delete persisted.sessions.find(row => row.id === codex).runtimeProvider;
+    fs.writeFileSync(statePath, JSON.stringify(persisted));
+    const codexMaintenance = path.join(root, "office", "backend-upgrade-reservation.json");
+    const maintenance = JSON.stringify({ jobId: "test-codex-upgrade", at: Date.now() });
+    fs.writeFileSync(codexMaintenance, maintenance);
 
-    office = await launch({ codexMissing: true });
+    office = await launch("antigravity");
     assert.deepEqual(await providers(), ["antigravity"]);
+    assert.equal(read(codexLaunches), firstCodexCalls, "Selecting Antigravity must not invoke the configured Codex executable");
+    assert.equal(launchCount(agyLaunches), 1);
+    assert.equal((await call("office.account")).available, false);
+    await assert.rejects(call("office.backend.status"), /not selected/);
     assert((await call("project.folders.list", { path: root })).entries.includes("office"));
     await assert.rejects(send(codex, "wrong", "Must stay bound to Codex."), /unavailable/);
-    assert.equal((await call("session.inspect", { threadId: codex, includeHistory: false })).controlsAvailable, false);
+    await assert.rejects(history(codex), /not selected/);
+    const inactive = await call("session.inspect", { threadId: codex, includeHistory: false });
+    assert.equal(inactive.controlsAvailable, false);
+    assert.equal(inactive.runtimeLabel, "Codex");
+    assert.equal(inactive.runtimeInactive, true);
+    await assert.rejects(newSession("Disabled Codex", "codex"), /not selected/i);
+    await assert.rejects(newSession("Replay existing creation"), /not selected/i);
+    const { threadId: fresh } = await call("session.new", { threadId: codex, requestId: "new-from-inactive" });
+    assert.equal((await call("session.inspect", { threadId: fresh, includeHistory: false })).runtimeLabel, "Antigravity");
+    const { threadId: agyFirefighter } = await call("session.firefighter");
+    assert.notEqual(agyFirefighter, codexFirefighter);
+    assert.equal((await call("session.firefighter")).threadId, agyFirefighter);
+    const { threadId: continued } = await newSession("Native continuation", "antigravity");
+    await send(continued, "remember", "Remember the synthetic marker STONE-391. Reply exactly STONE-391. Use no tools.");
+    await answered(continued, "STONE-391");
+    await office.close();
+
+    office = await launch("antigravity");
+    assert.deepEqual(await providers(), ["antigravity"]);
+    assert.equal(read(codexLaunches), firstCodexCalls, "Restarting Antigravity must not invoke Codex");
     const { threadId: worker } = await newSession("Antigravity only worker");
     assert.equal((await call("session.inspect", { threadId: worker, includeHistory: false })).runtimeLabel, "Antigravity");
     const { threadId: manager } = await newSession("Antigravity only manager", "antigravity");
@@ -171,7 +202,7 @@ stream_max_retries = 0
     await send(continued, "resume-existing", "What synthetic marker did I ask you to remember? Reply only with the marker. Use no tools.");
     await until("new reply from original ACP context", async () => (await attach(continued)).turnStatus === "completed" &&
       (await history(continued)).messages.filter(item => item.role === "assistant" && item.content.includes("STONE-391")).length === 2);
-    log("Codex exit preserved Gateway. Antigravity-only startup created new chats, resumed native context, and retained the old Codex binding.");
+    log("Antigravity started and resumed native context without invoking the configured Codex executable. The old Codex binding is unavailable, not migrated.");
 
     const fixturePng = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAIAAADYYG7QAAAAQUlEQVR4nO3OQQ0AMBAEofNvupWx8yBBAHf3YvYDISEhoZj9QEhISChmPxASEhKK2Q+EhISEYvYDISEhoZj9oB368AX3eWaj93YAAAAASUVORK5CYII=", "base64");
     const upload = async (name, body) => (await saveUpload(new Request("http://localhost/upload", { method: "POST", body }),
@@ -242,18 +273,29 @@ stream_max_retries = 0
     }
     await office.close();
 
-    office = await launch();
-    await until("both providers back after restart", async () => (await providers()).length === 2);
+    assert.equal(read(codexMaintenance), maintenance, "Antigravity neither honors nor mutates the Codex maintenance reservation");
+    fs.unlinkSync(codexMaintenance);
+    const beforeCodex = launchCount(agyLaunches);
+    office = await launch("codex");
+    assert.deepEqual(await providers(), ["codex"]);
+    assert.equal((await call("session.firefighter")).threadId, codexFirefighter);
+    assert.equal((await newSession("Replay existing creation")).threadId, codexCreation);
+    assert.equal(launchCount(agyLaunches), beforeCodex, "Selecting Codex must not invoke the configured agy executable");
+    assert.equal(read(codexLaunches).split("\n").filter(args => args.includes("app-server --listen stdio://")).length, 2);
     assert((await history(codex)).messages.some(item => item.role === "assistant" && item.content.includes("CODEX-614")));
-    assert(!(await history(continued)).messages.some(item => item.content.includes("CODEX-614")));
-    log("Direct Office task startup bound its own turn. Codex history recovered under its original identity. PASS.");
+    const savedAgy = await call("session.inspect", { threadId: continued, includeHistory: false });
+    assert.equal(savedAgy.runtimeLabel, "Antigravity");
+    assert.equal(savedAgy.controlsAvailable, false);
+    await assert.rejects(history(continued), /not selected/);
+    await assert.rejects(send(continued, "wrong-runtime", "Do not migrate this chat."), /unavailable/);
+    log("Both directions: only the selected backend was invoked. Codex history recovered under its original identity. PASS.");
   } else {
-  const { threadId: codex } = await newSession("Codex");
+  const { threadId: sender } = await newSession("Agent sender");
   const { threadId } = await newSession("Antigravity", "antigravity");
   const attach = () => call("session.attach", { threadId });
   const history = id => call("session.history", { threadId: id || threadId });
   const send = (requestId, message, actorId) => call("session.send", { threadId, requestId, message, ...(actorId ? { actorId } : {}) });
-  const deliveries = async () => (await call("session.delivery", { actorId: codex, threadId })).deliveries;
+  const deliveries = async () => (await call("session.delivery", { actorId: sender, threadId })).deliveries;
   const stateOf = async id => (await deliveries()).find(row => row.deliveryId === id)?.status;
   const waitIdle = () => until("completed turn", async () => {
     const state = await attach();
@@ -265,18 +307,16 @@ stream_max_retries = 0
   assert.equal(snapshot.features.voice, false);
   assert.equal(snapshot.features.dictation, false);
   assert.equal((await call("session.inspect", { threadId, includeHistory: false })).runtimeLabel, "Antigravity");
-  assert.equal((await call("session.inspect", { threadId: codex, includeHistory: false })).statusSource, "Office Codex runtime");
+  assert.deepEqual(await providers(), ["antigravity"]);
+  assert.equal(launchCount(codexLaunches), 0);
   await assert.rejects(call("session.voice.start", { threadId }), /unavailable/);
   const dictation = await fetch(`${office.base}/dictation?threadId=${threadId}`, {
     method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "audio/wav" }, body: "fixture",
   });
   assert.equal(dictation.status, 409);
   assert.match((await dictation.json()).error, /unavailable/);
-  await call("session.send", { threadId: codex, requestId: "codex-one", message: "Loopback Codex marker prompt." });
-  await until("Codex reply through the same Gateway", async () => (await history(codex)).messages.some(item =>
-    item.role === "assistant" && item.content.includes("CODEX-614")), 15_000);
   assert.equal((await history()).messages.length, 0);
-  log("Both providers selectable. Real Codex answered through loopback. Voice and dictation blocked for Antigravity.");
+  log("Only Antigravity started. Voice and dictation blocked for Antigravity.");
 
   const turn = await send("start", "Call the office_fixture read_fixture_marker MCP tool exactly once. Use no other tools. After it returns, reply with the marker.");
   assert.deepEqual(await send("start", "Call the office_fixture read_fixture_marker MCP tool exactly once. Use no other tools. After it returns, reply with the marker."), turn);
@@ -284,7 +324,7 @@ stream_max_retries = 0
     JSON.stringify(frame.payload.approvals).includes("read_fixture_marker"))?.payload.approvals[0]);
   assert(approval.decisions.includes("accept"));
   await assert.rejects(send("approval-steer", "Must not enter native history."), /waiting for approval/);
-  const queued = await send("queue", "Reply with exactly QUEUED-284. Use no tools.", codex);
+  const queued = await send("queue", "Reply with exactly QUEUED-284. Use no tools.", sender);
   assert.equal(queued.status, "saved");
   assert.equal(await stateOf("queue"), "pending");
   assert.equal(prompts().length, 1);
@@ -318,10 +358,7 @@ stream_max_retries = 0
   assert.equal(delivery.batchId, queueItem.clientId);
   assert.equal(delivery.result.queueId, undefined);
   assert.equal(read(calls).split("\n").filter(line => line === "called").length, 1);
-  const codexHistory = (await history(codex)).messages;
-  assert(codexHistory.some(item => item.content.includes("CODEX-614")));
-  assert(!codexHistory.some(item => /STEER-917|ORBIT-416|QUEUED-284/.test(item.content)));
-  assert(!before.some(item => item.content.includes("CODEX-614")));
+  assert.equal((await history(sender)).messages.length, 0);
   log("Approval mapped once, streaming shown, Steer changed answer, queued Agent ran once in a separate turn.");
 
   const originalEpoch = (await history()).historyEpoch;
@@ -330,7 +367,7 @@ stream_max_retries = 0
   const restored = await history();
   assert.equal(restored.historyEpoch, originalEpoch);
   assert.deepEqual(restored.messages, before);
-  assert((await history(codex)).messages.some(item => item.content.includes("CODEX-614")));
+  assert.equal(launchCount(codexLaunches), 0);
   const continuation = await send("follow-up", "Use no tools. In the first tool result in this conversation, what synthetic marker beginning with ORBIT did you receive? Reply with just the marker.");
   await waitIdle();
   assert((await history()).messages.some(item => item.turnId === continuation.turnId && item.role === "assistant" && item.content.includes("ORBIT-416")));
@@ -339,7 +376,7 @@ stream_max_retries = 0
   await call("session.subscribe", { threadId, subscriptionId: "stop" });
   const running = await send("stop-run", "Use no tools. Write a numbered list of 100 imaginary plants. Include a full sentence for each item.");
   await until("native ACP prompt before Stop", () => prompts().length === 5);
-  await send("held", "This inbox message must stay pending after Stop.", codex);
+  await send("held", "This inbox message must stay pending after Stop.", sender);
   await call("session.stop", { threadId, turnId: running.turnId });
   await until("native cancellation", async () => (await attach()).turnStatus === "interrupted");
   assert.equal(await stateOf("held"), "pending");

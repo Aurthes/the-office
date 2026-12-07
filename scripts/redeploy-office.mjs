@@ -201,11 +201,16 @@ export function prepare(planFile, stateDirectory = defaultState) {
     if (fs.lstatSync(original).isSymbolicLink()) throw new Error("Service plist must not be a symlink");
     const before = fs.readFileSync(original); let after = fs.readFileSync(candidate);
     const originalValue = plist(before), candidateValue = plist(after);
-    // Ordinary application releases retain a previously selected private native
-    // runtime when an older candidate template omits that environment field.
-    const selected = originalValue.EnvironmentVariables?.CLAW3D_CODEX_BIN;
-    if (originalValue.Label.endsWith(".gateway") && selected && !candidateValue.EnvironmentVariables?.CLAW3D_CODEX_BIN) {
-      candidateValue.EnvironmentVariables = { ...candidateValue.EnvironmentVariables, CLAW3D_CODEX_BIN: selected };
+    // Ordinary application releases must not change the selected Gateway
+    // backend or erase its executable setting when a template omits them.
+    const priorRuntime = originalValue.EnvironmentVariables || {};
+    const nextRuntime = candidateValue.EnvironmentVariables || {};
+    const retainedRuntime = originalValue.Label.endsWith(".gateway") ?
+      Object.fromEntries(["CLAW3D_OFFICE_RUNTIME", "CLAW3D_CODEX_BIN", "CLAW3D_OFFICE_AGY_BIN"]
+        .filter(key => Object.hasOwn(priorRuntime, key) && !Object.hasOwn(nextRuntime, key))
+        .map(key => [key, priorRuntime[key]])) : {};
+    if (Object.keys(retainedRuntime).length) {
+      candidateValue.EnvironmentVariables = { ...retainedRuntime, ...nextRuntime };
       const converted = command("/usr/bin/plutil", ["-convert", "xml1", "-o", "-", "-"], JSON.stringify(candidateValue));
       if (converted.status !== 0) throw new Error("Could not preserve the selected backend runtime");
       after = Buffer.from(converted.stdout);

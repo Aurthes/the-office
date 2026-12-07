@@ -97,7 +97,7 @@ class BrowserClient {
 }
 const token = crypto.randomBytes(32).toString("hex"); let port;
 async function start(useBundled = false) {
-  const env = { ...process.env, OPENCLAW_STATE_DIR: path.join(root, "studio"), CLAW3D_DATA_DIR: root, CODEX_HOME: foreign, CLAW3D_CODEX_CONFIG_HOME: foreign, CODEX_SQLITE_HOME: foreign, CODEX_APP_SERVER_WS_URL: "ws://127.0.0.1:1", CLAW3D_GATEWAY_TOKEN: token, CLAW3D_CODEX_BIN: binary, CLAW3D_OFFICE_DATA_DIR: data, CLAW3D_OFFICE_CODEX_HOME: home, CLAW3D_UPLOAD_DIR: uploads, CODEX_ADAPTER_PORT: String(port) };
+  const env = { ...process.env, OPENCLAW_STATE_DIR: path.join(root, "studio"), CLAW3D_DATA_DIR: root, CODEX_HOME: foreign, CLAW3D_CODEX_CONFIG_HOME: foreign, CODEX_SQLITE_HOME: foreign, CODEX_APP_SERVER_WS_URL: "ws://127.0.0.1:1", CLAW3D_GATEWAY_TOKEN: token, CLAW3D_OFFICE_RUNTIME: "codex", CLAW3D_CODEX_BIN: binary, CLAW3D_OFFICE_DATA_DIR: data, CLAW3D_OFFICE_CODEX_HOME: home, CLAW3D_UPLOAD_DIR: uploads, CODEX_ADAPTER_PORT: String(port) };
   delete env.OPENAI_API_KEY;
   if (useBundled) delete env.CLAW3D_CODEX_BIN;
   gateway = spawn(process.execPath, [path.join(appDirectory, "server/codex-office-gateway.js")], { env, stdio: ["ignore", "pipe", "pipe"] });

@@ -376,11 +376,19 @@ test("native upgrade snapshots are consistent only after process exit and protec
   }finally{fs.rmSync(root,{recursive:true,force:true});}
 });
 
-test("normal Gateway releases preserve an existing externally selected runtime", mac, async t => {
-  const f=await fixture(t);const original=f.services[0].plist;
-  const value=JSON.parse(execFileSync('/usr/bin/plutil',['-convert','json','-o','-',original],{encoding:'utf8'}));value.EnvironmentVariables={CLAW3D_CODEX_BIN:'/private/versioned/codex'};writePlist(original,value);
-  const job=prepare(f.planFile,path.join(f.root,'jobs'));
-  const after=JSON.parse(execFileSync('/usr/bin/plutil',['-convert','json','-o','-',path.join(job.directory,'0.after.plist')],{encoding:'utf8'}));assert.equal(after.EnvironmentVariables.CLAW3D_CODEX_BIN,'/private/versioned/codex');
+test("normal Gateway releases preserve the selected backend unless the candidate explicitly changes it", mac, async t => {
+  const f = await fixture(t), { plist: original, candidate } = f.services[0];
+  const readPlist = file => JSON.parse(execFileSync("/usr/bin/plutil", ["-convert", "json", "-o", "-", file], { encoding: "utf8" }));
+  const readPreparedEnv = () => {
+    const job = prepare(f.planFile, path.join(f.root, "jobs"));
+    return readPlist(path.join(job.directory, "0.after.plist")).EnvironmentVariables;
+  };
+  const installed = { CLAW3D_OFFICE_RUNTIME: "antigravity", CLAW3D_OFFICE_AGY_BIN: "/fixture/agy", CLAW3D_CODEX_BIN: "/fixture/codex" };
+  writePlist(original, { ...readPlist(original), EnvironmentVariables: installed });
+  assert.deepEqual(readPreparedEnv(), installed);
+  const requested = { CLAW3D_OFFICE_RUNTIME: "codex", CLAW3D_CODEX_BIN: "/fixture/other-codex" };
+  writePlist(candidate, { ...readPlist(candidate), EnvironmentVariables: requested });
+  assert.deepEqual(readPreparedEnv(), { ...installed, ...requested });
 });
 
 test("failed native startup never automatically opens possibly migrated data with the old binary", mac, async t => {

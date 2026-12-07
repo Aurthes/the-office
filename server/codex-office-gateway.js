@@ -3,13 +3,13 @@ const os = require("node:os");
 const path = require("node:path");
 const http = require("node:http");
 const fs = require("node:fs/promises");
+const { mkdirSync, realpathSync } = require("node:fs");
 const crypto = require("node:crypto");
 const { WebSocketServer, WebSocket } = require("ws");
 const { BackendReservation, backendBlockers, reserveBackend, verifyBackend } = require("./codex-backend-state");
 const { OfficeNotifications } = require("./office-notifications");
 const { HEADER: PUSH_IDENTITY_HEADER } = require("./office-push-identity");
 const { isDepartmentManager } = require("../src/lib/office/organization-structure");
-const { CodexOfficeClient, officeEnvironment } = require("./codex-office-client");
 const { CodexOfficeAccount } = require("./codex-office-account");
 const { CodexOfficeStore } = require("./codex-office-store");
 const { CodexBufferRefresh } = require("./codex-buffer-refresh");
@@ -24,9 +24,7 @@ const { AgentStates } = require("./agent-state");
 const { preserveTaskState } = require("./agent-task-continuation");
 const { CodexSessionControls } = require("./codex-session-controls");
 const { OfficeSessionStream } = require("./office-session-stream");
-const { CodexSessionRuntime } = require("./codex-session-runtime");
-const { AntigravitySessionRuntime } = require("./antigravity-session-runtime");
-const { OfficeSessionRuntimes, unavailable } = require("./office-session-runtime");
+const { OfficeSessionRuntime, selectedOfficeBackend, unavailable } = require("./office-session-runtime");
 const { CodexSessionWorkspace } = require("./codex-session-workspace");
 const { OfficeLocalTerminal } = require("./office-local-terminal");
 const { TERMINAL_BROWSER_HEADER, isTerminalBrowser } = require("./office-terminal-browser");
@@ -42,7 +40,6 @@ const { questionReplyMessage } = require("./codex-session-questions");
 const { OfficeTodos, activeDelegation, handlingAgentId, isPhaseTask, isTaskMetadataEdit } = require("./office-todos");
 const { OfficeSchedules } = require("./office-schedules");
 const { CodexSessionComposer } = require("./codex-session-composer");
-const { CodexSubagents } = require("./codex-subagents");
 const { CodexMessageSearch } = require("./codex-message-search");
 const { OfficeCompany, WORKFLOW, TASK_WORKFLOW } = require("./office-company");
 const { OfficeDelegation, taskNotification, directMessage } = require("./office-delegation");
@@ -51,6 +48,7 @@ const { gatewayMethods } = require("./office-todo-mcp");
 const { libraryAccess } = require("./office-library-access");
 
 function startOfficeGateway({ createRuntime, antigravityMcpServers } = {}) {
+const selectedBackend = selectedOfficeBackend(process.env.CLAW3D_OFFICE_RUNTIME);
 const token = process.env.CLAW3D_GATEWAY_TOKEN;
 if (!token) throw new Error("CLAW3D_GATEWAY_TOKEN is required");
 const listenPort = Number(process.env.CODEX_ADAPTER_PORT || 18790);
@@ -69,7 +67,15 @@ function mcpForSession(id) {
 const { OfficeDelivery } = require("./office-delivery");
 const { OfficeUserSends } = require("./office-user-sends");
 const { resendUserInput } = require("./office-user-send-recovery");
-const directory = officeEnvironment(path.resolve(process.env.CLAW3D_OFFICE_DATA_DIR || path.join(process.env.CLAW3D_DATA_DIR || path.join(os.homedir(), ".local/share/claw3d"), "office-runtime"))).home;
+const officePath = path.resolve(process.env.CLAW3D_OFFICE_DATA_DIR || path.join(process.env.CLAW3D_DATA_DIR || path.join(os.homedir(), ".local/share/claw3d"), "office-runtime"));
+function officeDirectory() {
+  if (selectedBackend === "codex") return require("./codex-office-client").officeEnvironment(officePath).home;
+  mkdirSync(officePath, { recursive: true, mode: 0o700 });
+  const directory = realpathSync(officePath);
+  if (directory === path.parse(directory).root) throw new Error("Office cannot use the filesystem root as its data directory");
+  return directory;
+}
+const directory = officeDirectory();
 const replyContext = new OfficeReplyContext(directory);
 const clients = new Set(); let seq = 0, rosterTimer, stopping = false, controls, stream, store, workspace, terminal, voice, login, schedules, composer, todos, dictate, delegation, tokenUsage, delivery, refresh, bufferRefresh, maintenanceRefresh;
 let restoredSessionStates = Promise.resolve();
@@ -80,13 +86,16 @@ const userSends = new OfficeUserSends(directory, { generation: () => native?.sco
   else { if (state.turnStateKnown && !state.activeTurnId) controls.scheduleRetry(id, { id: state.lastTurnId, status: state.turnStatus }); }
   stream?.changed(id); changed();
 } });
-const reservation = new BackendReservation(directory, () => backendBlockers({ native,store,controls,voice,workspace: terminal,delivery,delegation,stopping }));
-const features = { dictation: false, dictationHTTP: true, voice: true, prediction: false, terminal: false, schedules: true, todos: true, composer: true, accountVersion: 0 };
+// An OpenAI backend maintenance record is not an Office-wide pause.
+const reservation = selectedBackend === "codex"
+  ? new BackendReservation(directory, () => backendBlockers({ native,store,controls,voice,workspace: terminal,delivery,delegation,stopping }))
+  : { held: false, value: null };
+const features = { dictation: false, dictationHTTP: true, voice: selectedBackend === "codex", prediction: false, terminal: false, schedules: true, todos: true, composer: selectedBackend === "codex", accountVersion: 0 };
 const broadcast = (event, payload) => { const frame = JSON.stringify({ type: "event", event, seq: seq++, payload }); for (const ws of clients) if (ws.readyState === WebSocket.OPEN) ws.send(frame); };
 function changed() { if (!rosterTimer) rosterTimer = setTimeout(() => { rosterTimer = null; broadcast("roster.updated", { ts: Date.now() }); }, 150); }
 const nativeWorkflow = WORKFLOW + "\nUse the native office-collaboration skill for current collaboration and department Head guidance. It supersedes earlier Office collaboration and department Head text in conversation history.";
 const nativeHome = process.env.CLAW3D_OFFICE_CODEX_HOME || path.join(directory, "codex");
-const native = createRuntime ? null : new CodexOfficeClient({
+const native = createRuntime || selectedBackend !== "codex" ? null : new (require("./codex-office-client").CodexOfficeClient)({
   onScopeMetadata: value => tokenUsage?.observeScope(value),
   onNativeRetry: value => { const id = controls?.nativeRetry(value); if (id) stream?.changed(id); },
   onScopeGap: reason => tokenUsage?.scopeGap(reason),
@@ -106,7 +115,7 @@ const native = createRuntime ? null : new CodexOfficeClient({
       console.warn("Office Codex exited");
       stream?.refresh(); changed();
       broadcast("office.account", { changed: true });
-      if (server.listening && !runtime.ready() && !runtime.hasAlternative()) void close(1);
+      if (server.listening && !runtime.ready()) void close(1);
     }
     return;
   }
@@ -119,15 +128,14 @@ const native = createRuntime ? null : new CodexOfficeClient({
 } });
 if (native) native.reservation = reservation;
 const accountContext = new CodexOfficeAccount(native);
-store = new CodexOfficeStore(directory, native, changed, id => Boolean(voice?.active?.threadId === id || runtime.forId(id).activeTurn?.(id) || terminal?.snapshot(id)?.running || terminal?.starts.has(id)));
+store = new CodexOfficeStore(directory, native, changed, id => Boolean(voice?.active?.threadId === id || runtime.forId(id).activeTurn?.(id) || terminal?.snapshot(id)?.running || terminal?.starts.has(id)), { defaultRuntimeProvider: selectedBackend });
 store.ensureCeo();
-tokenUsage = new OfficeTokenUsage({ directory, home: native?.home || nativeHome, sessions: () => store.data.sessions,
-  tasks: () => todos?.rows || new Map(),
-  listSources: p => native.call("thread/list", p),
-  nativeVersion: null, runtimePending: true,
-  resolveSource: async threadId => (await native.call("thread/read", { threadId, includeTurns: false })).thread?.path,
+tokenUsage = new OfficeTokenUsage({ directory, home: native?.home || directory, sessions: () => store.data.sessions,
+  tasks: () => todos?.rows || new Map(), nativeVersion: null, runtimePending: true,
+  ...(native ? { listSources: p => native.call("thread/list", p),
+    resolveSource: async threadId => (await native.call("thread/read", { threadId, includeTurns: false })).thread?.path } : {}),
 });
-if (tokenUsage.management.enabled) {
+if (native && tokenUsage.management.enabled) {
   for (const item of fixedInventory(nativeWorkflow, TASK_WORKFLOW)) tokenUsage.management.record({ kind: "inventory", operation: "suppliedToNative", ...item });
   store.managementMeasurements = tokenUsage.management;
 }
@@ -156,7 +164,7 @@ controls = new CodexSessionControls(store, id => store.pendingQuestions(id), { s
     read: id => store.data.sessions.find(row => row.id === id)?.recovery,
     write: (id, recovery) => { const row = store.data.sessions.find(row => row.id === id); if (row) { row.recovery = recovery; store.save(); } },
   },
-  canRetry: async id => !userSends.blocked(id) && !reservation.held && !stopping && native.ready && !store.isBusy(id) && !store.starting.has(id)
+  canRetry: async id => !userSends.blocked(id) && !reservation.held && !stopping && native?.ready && !store.isBusy(id) && !store.starting.has(id)
     && !store.pendingQuestions(id).length && !controls.approvalCount(id) && !controls.questions(id).some(q => !q.submitted)
     && (await account()).loggedIn,
 });
@@ -185,25 +193,40 @@ function publishRuntimeFact(fact) {
 }
 // The adapter samples task identity at dispatch, before awaiting its reply.
 const taskScope = id => todos.context(id);
-const primaryRuntime = createRuntime ? createRuntime({ publish: publishRuntimeFact, taskScope }) : new CodexSessionRuntime({
-  native, store, controls, account, usage: tokenUsage, publish: publishRuntimeFact,
-  observeVoice: frame => voice?.handle(frame), subagents: new CodexSubagents(store, native, broadcast),
-  historyContext: { store, controls, replyContext, userSends,
-    journalUnavailable: id => { controls.state(id).version++; stream.changed(id); } },
-});
-const runtime = new OfficeSessionRuntimes(store, primaryRuntime, [new AntigravitySessionRuntime({
-  command: process.env.CLAW3D_OFFICE_AGY_BIN, directory, store, publish: publishRuntimeFact,
-  mcpServers: antigravityMcpServers, mcpForSession, replyContext, taskScope,
-  instructions: WORKFLOW + "\n" + TASK_WORKFLOW,
-})]);
+function openSelectedRuntime() {
+  if (createRuntime) return createRuntime({ publish: publishRuntimeFact, taskScope });
+  if (selectedBackend === "antigravity") {
+    const { AntigravitySessionRuntime } = require("./antigravity-session-runtime");
+    return new AntigravitySessionRuntime({ command: process.env.CLAW3D_OFFICE_AGY_BIN, directory, store,
+      publish: publishRuntimeFact, mcpServers: antigravityMcpServers, mcpForSession, replyContext, taskScope,
+      instructions: WORKFLOW + "\n" + TASK_WORKFLOW });
+  }
+  const { CodexSessionRuntime } = require("./codex-session-runtime");
+  const { CodexSubagents } = require("./codex-subagents");
+  return new CodexSessionRuntime({
+    native, store, controls, account, usage: tokenUsage, publish: publishRuntimeFact,
+    observeVoice: frame => voice?.handle(frame), subagents: new CodexSubagents(store, native, broadcast),
+    historyContext: { store, controls, replyContext, userSends,
+      journalUnavailable: id => { controls.state(id).version++; stream.changed(id); } },
+  });
+}
+const runtime = new OfficeSessionRuntime(store, selectedBackend, openSelectedRuntime());
+function requireCodex() {
+  if (!native) throw unavailable("Codex (not selected on this Office server)");
+  return native;
+}
 function requireCapability(id, capability) {
   if (!runtime.capabilities(id)[capability]) throw unavailable("This action");
 }
-function createSession(p) {
+async function createSession(p) {
   const adapter = runtime.forCreation(p.runtimeProvider);
-  if (!adapter.ready()) throw unavailable("The selected runtime");
+  if (!runtime.ready()) throw unavailable("The selected runtime");
   if (adapter.templates === false && p.templateId != null) throw unavailable("Recruitment templates");
-  return store.createSession(p, { provider: adapter.id, useTemplates: adapter.templates !== false });
+  const session = await store.createSession(p, { provider: adapter.id, useTemplates: adapter.templates !== false });
+  // An operation replay returns its original Office ID. Never treat a replay
+  // from the previous backend as a newly created session on the selected one.
+  runtime.selected(session.threadId);
+  return session;
 }
 const runtimeSnapshot = (id, since) => ({ ...runtime.snapshot(id, since), capabilities: runtime.capabilities(id) });
 stream = new OfficeSessionStream({ attach: id => runtime.attach(id), snapshot: runtimeSnapshot });
@@ -221,7 +244,7 @@ terminal = new OfficeLocalTerminal({
 features.terminal = terminal.enabled;
 composer = new CodexSessionComposer(store, workspace); controls.options.composer = composer;
 const messageSearch = new CodexMessageSearch(store, replyContext);
-const readMessageContext = p => runtime.forId(p.threadId).messageContext?.(p) ?? messageSearch.context(p);
+const readMessageContext = p => runtime.selected(p.threadId).messageContext?.(p) ?? messageSearch.context(p);
 voice = new CodexOfficeVoice(store, controls, (ws, payload) => {
   if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "event", event: "session.voice", payload }));
 });
@@ -475,25 +498,26 @@ const methods = {
   "office.notifications.subscribe": async (p, ws) => notifications.subscribe(await browserIdentity(ws), p.subscription),
   "office.notifications.unsubscribe": async (_p, ws) => notifications.unsubscribe(await browserIdentity(ws)),
   "office.notifications.detail": async (p, ws) => notifications.detail(await browserIdentity(ws), p.notificationId),
-  "office.usage": () => readAiCenter(native),
+  "office.usage": () => native ? readAiCenter(native) : { fetchedAt: new Date().toISOString(), providers: [] },
   "office.usage.detail": p => tokenUsage.detail(p),
   "office.usage.management.observe": p => tokenUsage.management.fromMcp(p.events),
-  "office.resetCredit.consume": p => consumeOpenAiResetCredit(native, p),
+  "office.resetCredit.consume": p => { requireCodex(); return consumeOpenAiResetCredit(native, p); },
   "schedule.list": p => { scheduleInput(p); return { ...schedules.list(), sessions: store.list().map(({ id, name, project }) => ({ id, name, project })) }; },
   "schedule.create": p => store.once(p, () => ({ id: schedules.create(scheduleInput(p)).task.id })),
   "schedule.update": p => store.once(p, () => ({ id: schedules.update(scheduleInput(p)).task.id })),
   "schedule.delete": p => store.once(p, () => schedules.remove(scheduleInput(p))),
   "schedule.run": p => store.once(p, () => schedules.runNow(p)),
-  "office.login": async p => { if ((await account({ refresh: true })).loggedIn) return { loggedIn: true }; if (login?.loginId) await native.call("account/login/cancel", { loginId: login.loginId }); const browser = process.env.CLAW3D_OFFICE_DESKTOP === "1" && p.flow !== "device"; login = await native.call("account/login/start", { type: browser ? "chatgpt" : "chatgptDeviceCode" }, 30000); return login; },
-  "office.backend.status": async () => { await restoredSessionStates; return { version: native.identity?.version || null, source: native.identity?.source || "unknown", startedAt: native.identity?.startedAt || null, ready: native.ready, reservation: reservation.value ? { jobId: reservation.value.jobId, at: reservation.value.at } : null, blockers: reservation.blockers() }; },
+  "office.login": async p => { requireCodex(); if ((await account({ refresh: true })).loggedIn) return { loggedIn: true }; if (login?.loginId) await native.call("account/login/cancel", { loginId: login.loginId }); const browser = process.env.CLAW3D_OFFICE_DESKTOP === "1" && p.flow !== "device"; login = await native.call("account/login/start", { type: browser ? "chatgpt" : "chatgptDeviceCode" }, 30000); return login; },
+  "office.backend.status": async () => { requireCodex(); await restoredSessionStates; return { version: native.identity?.version || null, source: native.identity?.source || "unknown", startedAt: native.identity?.startedAt || null, ready: native.ready, reservation: reservation.value ? { jobId: reservation.value.jobId, at: reservation.value.at } : null, blockers: reservation.blockers() }; },
   "office.backend.dismissUnconfirmedDeliveries": async (p, ws) => {
     if (!ws.localMaintenance) throw new Error("A direct local maintenance connection is required");
     await restoredSessionStates;
     return delivery.dismissUnconfirmed(p.batchIds);
   },
-  "office.backend.reserve": p => reserveBackend({ restored:restoredSessionStates,reservation,store,native },p),
-  "office.backend.verify": p => verifyBackend({ restored:restoredSessionStates,reservation,controls,store,delivery },p),
+  "office.backend.reserve": p => { requireCodex(); return reserveBackend({ restored:restoredSessionStates,reservation,store,native },p); },
+  "office.backend.verify": p => { requireCodex(); return verifyBackend({ restored:restoredSessionStates,reservation,controls,store,delivery },p); },
   "office.backend.release": p => {
+    requireCodex();
     const released = reservation.release(p.jobId);
     for (const [id, state] of controls.states) {
       if (state.turnStateKnown && !state.activeTurnId) controls.scheduleRetry(id, { id: state.lastTurnId, status: state.turnStatus });
@@ -516,19 +540,19 @@ const methods = {
   },
   "session.create": createSession,
   "recruitment.list": () => store.recruitmentTemplates(),
-  "recruitment.choices": p => store.recruitmentChoices(p),
-  "recruitment.save": p => store.saveRecruitmentTemplate(p),
-  "recruitment.delete": p => store.deleteRecruitmentTemplate(p),
-  "recruitment.default": p => store.setRecruitmentDefault(p),
+  "recruitment.choices": p => { requireCodex(); return store.recruitmentChoices(p); },
+  "recruitment.save": p => { requireCodex(); return store.saveRecruitmentTemplate(p); },
+  "recruitment.delete": p => { requireCodex(); return store.deleteRecruitmentTemplate(p); },
+  "recruitment.default": p => { requireCodex(); return store.setRecruitmentDefault(p); },
   "session.fork": p => store.forkSession(p),
-  "session.new": p => { const row = store.get(p.threadId); return createSession({ name: p.name || "New chat", projectId: row.projectId, workspace: row.workspace, runtimeProvider: p.runtimeProvider ?? runtime.forId(row.id).id, requestId: p.requestId }); },
-  "session.firefighter": () => store.firefighter(),
-  "session.rename": p => store.renameSession(p),
+  "session.new": p => { const row = store.get(p.threadId); return createSession({ name: p.name || "New chat", projectId: row.projectId, workspace: row.workspace, runtimeProvider: p.runtimeProvider, requestId: p.requestId }); },
+  "session.firefighter": async () => { const result = await store.firefighter(); runtime.selected(result.threadId); return result; },
+  "session.rename": p => { runtime.selected(p.threadId); return store.renameSession(p); },
   "session.reassign": p => store.reassignSession(p),
   "session.archive": async p => {
     if (voice.active?.threadId === p.threadId) throw new Error("End the voice call before archiving");
     if (runtime.state(p.threadId).activeTurnId) throw new Error("Stop the active task before archiving");
-    const row = store.get(p.threadId), adapter = runtime.forId(row.id);
+    const row = store.get(p.threadId), adapter = runtime.selected(row.id);
     todos.assertCanArchiveAgent(p.threadId);
     const result = await store.archiveSession(p);
     schedules.pauseForSession(p.threadId);
@@ -543,7 +567,7 @@ const methods = {
   "session.subagent.list": p => runtime.listSubagents(p),
   "session.subagent.history": p => runtime.subagentHistory(p),
   "session.history": p => { store.get(p.threadId); return runtime.history(p.threadId, p); },
-  "session.search": p => messageSearch.search(p),
+  "session.search": p => { requireCodex(); return messageSearch.search(p); },
   "session.messageContext": readMessageContext,
   "session.inspect": async (p, ws) => { const row = store.get(p.threadId); return { ...store.list().find(row => row.id === p.threadId), historyEpoch: runtime.state(p.threadId).historyEpoch, ...runtime.sessionInfo(p.threadId), terminalAvailable: Boolean(ws?.officeTerminalBrowser && terminal.available(row)), runtime: "office", readOnly: false, controlsAvailable: runtime.forId(p.threadId).ready(), capabilities: runtime.capabilities(p.threadId), ...(p.includeHistory === false ? {} : await history(p.threadId)) }; },
   "session.attach": async p => { store.get(p.threadId); await runtime.attach(p.threadId); return runtimeSnapshot(p.threadId); },
@@ -595,8 +619,8 @@ const methods = {
       if (store.get(p.threadId).settings?.accessMode === ":read-only") await terminal.stopSession(p.threadId);
     }
   },
-  "session.voice.options": () => voice.choices(),
-  "session.voice.previews": p => voicePreviews.read(p),
+  "session.voice.options": () => { requireCodex(); return voice.choices(); },
+  "session.voice.previews": p => { requireCodex(); return voicePreviews.read(p); },
   "session.voice.start": async (p, ws) => { store.get(p.threadId); if (!(await account()).loggedIn) throw new Error("Sign in to Codex for Office before calling"); if (controls.state(p.threadId).editUncertain && !await controls.reconcileEdit(p.threadId)) throw new Error("A previous rewind is still unconfirmed. Wait before calling."); if (controls.state(p.threadId).editCommit) throw new Error("Wait for the edit to finish before calling"); const brief = p.notificationId === undefined ? undefined : notifications.detail(await browserIdentity(ws), p.notificationId);
     if (brief && brief.headId !== p.threadId) throw new Error("Open the Head associated with this reminder");
     return voice.start(ws, p.threadId, p.sdp, p.voiceId, p.voice, brief); },
@@ -624,17 +648,17 @@ const methods = {
     void predictions.suggest(p.threadId).then(prediction => { if (ws.readyState === 1) ws.send(JSON.stringify({ type: "event", event: "session.prediction", payload: { threadId: p.threadId, requestId: p.requestId, prediction } })); }, () => {});
     return { pending: true };
   },
-  "models.list": async () => ({ models: (await native.call("model/list", {})).data.map(m => ({ id: m.model, name: m.displayName, provider: "openai" })) }),
+  "models.list": async () => ({ models: (await requireCodex().call("model/list", {})).data.map(m => ({ id: m.model, name: m.displayName, provider: "openai" })) }),
   "status": async () => ({ runtime: "Office", runtimeProviders: runtime.providers(), readOnly: false, features, sessions: { recent: store.list().map(r => ({ key: key(r.id), updatedAt: r.updatedAt })) } }),
   "agents.files.get": async () => ({ file: { missing: true } }),
   "exec.approvals.get": async () => ({ file: { agents: {} } }),
 };
-const voicePreviews = createOfficeVoicePreviews({ home: native?.home || nativeHome,
+const voicePreviews = native && createOfficeVoicePreviews({ home: native.home,
   readVoices: async () => (await voice.choices()).voices,
   refreshAuth: () => native.call("account/read", { refreshToken: true }),
 });
-dictate = createOfficeDictation({ token, onUsage: value => tokenUsage.recordDictation(value), findThread: id => store.get(id),
-  dictationAllowed: id => runtime.capabilities(id).dictation !== false, home: native?.home || nativeHome,
+dictate = native && createOfficeDictation({ token, onUsage: value => tokenUsage.recordDictation(value), findThread: id => store.get(id),
+  dictationAllowed: id => runtime.capabilities(id).dictation !== false, home: native.home,
   refreshAuth: () => native.call("account/read", { refreshToken: true }),
   onStatus: status => {
     Object.assign(features, status);
@@ -643,7 +667,11 @@ dictate = createOfficeDictation({ token, onUsage: value => tokenUsage.recordDict
   },
 });
 const server = http.createServer((req, res) => {
-  if (req.method === "POST" && req.url?.split("?")[0] === "/dictation") return void dictate(req, res);
+  if (req.method === "POST" && req.url?.split("?")[0] === "/dictation") {
+    if (dictate) return void dictate(req, res);
+    res.writeHead(409, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify({ error: "Dictation is unavailable for this Office backend. Recording kept." }));
+  }
   const { rules, defaults, warnings, skillRoots } = native?.profile || { rules: [], defaults: [], warnings: [], skillRoots: [] };
   res.writeHead(runtime.ready() ? 200 : 503, { "Content-Type": "application/json" }); res.end(JSON.stringify({ ok: runtime.ready(), backendVersion: native?.identity?.version || null, backendReservation: reservation.value?.jobId || null, runtime: "Office", runtimeProviders: runtime.providers(), agents: store.list().length, readOnly: false, features, configuration: { rules, defaults, extraSkillRoots: skillRoots.length, warnings } }));
 });
@@ -701,30 +729,23 @@ wss.on("connection", (ws, req) => {
 const checkpoint = setInterval(() => { try { todos.checkpoint(); } catch (error) { console.error("Could not save task timer:", error.message); } }, 15000); checkpoint.unref();
 const tick = setInterval(() => broadcast("tick", { ts: Date.now() }), 30000); tick.unref();
 async function close(code = 0) {
-  if (stopping) return; stopping = true; delivery?.close(); clearInterval(tick); clearInterval(checkpoint); todos?.close(); await notifications.close(); clearTimeout(rosterTimer); const dictationClosed = Promise.all([dictate.close(), voicePreviews.close()]); schedules.close(); controls.close();
+  if (stopping) return; stopping = true; delivery?.close(); clearInterval(tick); clearInterval(checkpoint); todos?.close(); await notifications.close(); clearTimeout(rosterTimer); const dictationClosed = Promise.all([dictate?.close(), voicePreviews?.close()]); schedules.close(); controls.close();
   for (const ws of wss.clients) { stream.disconnected(ws); ws.close(1001, "Office stopping"); }
   wss.close(); server.close(); await dictationClosed; await tokenUsage.close(); await terminal.close(); await runtime.close(); process.exitCode = code;
 }
 for (const signal of ["SIGTERM", "SIGINT"]) process.on(signal, () => void close());
-async function restoreSessionStates(adapter) {
-  await adapter.restore?.(() => stopping);
-  changed();
-  if (!stopping && !reservation.held && server.listening) await delegation.flush();
-}
-runtime.start(adapter => {
-  if (adapter === primaryRuntime && native?.identity) tokenUsage.setRuntimeVersion(native.identity.version);
-  void adapter.canAuthenticateInput().catch(() => {});
-  const restoring = restoreSessionStates(adapter);
-  restoredSessionStates = Promise.all([restoredSessionStates, restoring]).catch(error => {
+runtime.start().then(() => {
+  if (native?.identity) tokenUsage.setRuntimeVersion(native.identity.version);
+  void runtime.active.canAuthenticateInput().catch(() => {});
+  restoredSessionStates = Promise.resolve(runtime.restore(() => stopping)).then(changed).catch(error => {
     console.warn("Could not restore Office runtime:", error.message);
   });
-}).then(() => {
   server.listen(listenPort, "127.0.0.1", () => {
     schedules.start();
     void restoredSessionStates.then(() => { if (!stopping && !reservation.held) return delegation.flush(); }).catch(error => console.warn("Office Inbox restore:", error.message));
     if (native) console.log(`[office-codex] Configuration discovered: ${native.profile.rules.filter(r => r.status === "shared").length} shared rule files, ${native.profile.defaults.length} inherited defaults`);
     for (const warning of native?.profile.warnings || []) console.warn(`[office-codex] ${warning}`);
-    console.log("[office-codex] Independent stdio runtime ready");
+    console.log(`[office] ${selectedBackend} runtime ready`);
   });
 }).catch(error => { console.error(error.message); void close(1); });
 }

@@ -29,6 +29,8 @@ of permanent compatibility. Pin the CLI and validate before upgrading it.
 
 ## Setup
 
+This page covers Codex mode. To use Antigravity instead, see the [Office runtime selector](../README.md#office-runtime-selection).
+
 Use Node.js 24. `npm ci` installs Office's own pinned official Codex CLI
 (`@openai/codex@0.166.0`); a globally installed CLI is not required. Do not point
 Office at the native App's executable or data directory. Configure both Office services:

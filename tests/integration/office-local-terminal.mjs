@@ -174,7 +174,7 @@ try {
       fs.writeFileSync(path.join(codexHome, "config.toml"), 'model_provider = "office_check"\n[model_providers.office_check]\nname = "No model calls"\nbase_url = "http://127.0.0.1:1/v1"\nwire_api = "responses"\nrequires_openai_auth = false\n');
     } else tracer(binary, agy, methods);
     gateway = processIn("server/codex-office-gateway.js", [], {
-      ...fixtureEnvironment, CLAW3D_OFFICE_DATA_DIR: data, CLAW3D_OFFICE_CODEX_HOME: codexHome,
+      ...fixtureEnvironment, CLAW3D_OFFICE_RUNTIME: mode, CLAW3D_OFFICE_DATA_DIR: data, CLAW3D_OFFICE_CODEX_HOME: codexHome,
       CLAW3D_CODEX_BIN: mode === "codex" ? binary : path.join(data, "no-codex"),
       CLAW3D_OFFICE_AGY_BIN: mode === "antigravity" ? binary : "",
     }, mode);

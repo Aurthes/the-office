@@ -68,13 +68,15 @@ Each batch preserves its original senders, questions and independent handoffs. `
 
 The private `delivery-inbox.json` in the Office runtime directory persists messages and batch receipts. Batches contain at most eight messages / 128 KiB. The inbox has hard storage and receipt limits (8 MiB, 2,048 direct messages, 4,096 batches); full storage rejects new direct messages explicitly, while accepted pending work remains visible. Include it with task files in host backups. Existing task acceptance and actor conventions remain unchanged.
 
-### Antigravity runtime
+### Office runtime selection
 
-To offer Antigravity alongside Codex, sign in to the Antigravity CLI as the Office Gateway's host user and give the Gateway an absolute executable path in `CLAW3D_OFFICE_AGY_BIN`. Choose **Antigravity** from **Agent runtime** when creating a new chat. Existing chats stay with their original runtime. Office keeps the Antigravity chat transcript and its native continuation ID under `antigravity` in the Office runtime directory.
+Set `CLAW3D_OFFICE_RUNTIME` on the Office Gateway to `codex` (default) or `antigravity`. Restart the Gateway to change the selection. Only that backend is started. The Gateway does not probe or fall back to the other one, even when both executable paths are configured. New sessions use the selected backend. Existing sessions keep their original backend and become usable again when it is selected. Office does not migrate their native histories.
+
+For Antigravity, sign in to the Antigravity CLI as the Gateway host user and set `CLAW3D_OFFICE_AGY_BIN` to its absolute executable path. Office keeps the Antigravity transcript and native continuation ID under `antigravity` in the Office runtime directory.
 
 Antigravity supports text chat, streaming, Stop and one-time tool approval. A human message steers the active turn unless a tool approval is pending. Agent messages wait in the Office Inbox and start individually when the session is idle. Stop holds the pending Inbox until a human starts or continues work. An interrupted connection can leave a submitted message unconfirmed. Office does not send that message again automatically.
 
-Antigravity can run when the Codex executable is unavailable. Codex chats retain their Codex binding and become usable again when Codex is available. Direct Office tasks, scheduled wakeups and task reports use the existing Office task service. Antigravity attachments support PNG and JPEG images and UTF-8 Markdown or plain text, subject to the selected runtime's advertised capabilities. Live voice, dictation and Codex-specific conversation tools remain unavailable in Antigravity chats.
+Direct Office tasks, scheduled wakeups and task reports use the existing Office task service. Antigravity attachments support PNG and JPEG images and UTF-8 Markdown or plain text, subject to the selected runtime's advertised capabilities. Live voice, dictation and Codex-specific conversation tools remain unavailable in Antigravity chats.
 
 ### Important task reminders
 

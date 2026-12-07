@@ -24,7 +24,8 @@ const missingRollout = error => /no rollout found|thread .* not found/i.test(err
 // Office records only its own grouping, stable session IDs and Codex thread IDs.
 // Codex manages conversation persistence through RPC; no SQLite/JSONL reads.
 class CodexOfficeStore {
-  constructor(directory, client, changed = () => {}, isBusy = () => false) {
+  constructor(directory, client, changed = () => {}, isBusy = () => false, { defaultRuntimeProvider } = {}) {
+    this.defaultRuntimeProvider = defaultRuntimeProvider;
     fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
     this.file = path.join(directory, "office.json"); this.client = client; this.changed = changed; this.inflight = new Map(); this.mutableOperations = new Map(); this.starting = new Set(); this.isBusy = isBusy; this.settingsWaiters = new Map(); this.nativeSettings = new Map();
     this.data = fs.existsSync(this.file) ? JSON.parse(fs.readFileSync(this.file, "utf8")) : { projects: [], sessions: [], requests: {} };
@@ -35,7 +36,7 @@ class CodexOfficeStore {
   conversation(id, selected) { return conversation(this.get(id), selected); }
   nativeForTurn(row, turnId) { return forTurn(row, turnId); }
   assertMutable(id) { if (this.refreshFence?.(id)) throw Object.assign(new Error("Session refresh is preparing. Nothing was sent; keep your draft and try after it finishes."), { code: "SESSION_REFRESHING" }); }
-  get ready() { return this.client.ready; }
+  get ready() { return this.client?.ready === true; }
   save({ durable = false } = {}) { const temporary = this.file + ".tmp"; fs.writeFileSync(temporary, JSON.stringify(this.data, null, 2) + "\n", { mode: 0o600, ...(durable ? { flush: true } : {}) }); fs.renameSync(temporary, this.file); try { this.changed(); } catch { /* A committed record is not undone by a failed UI notification. */ } }
   mutation(id, action) {
     this.assertMutable(id);
@@ -55,7 +56,7 @@ class CodexOfficeStore {
     if (next.length !== this.pendingQuestions(id).length) { row.pendingQuestions = next; this.save(); }
   }
   name(value) { if (typeof value !== "string" || !value.trim() || value.trim().length > 120) throw new Error("Name must contain 1–120 characters"); return value.trim(); }
-  directory(value) { if (typeof value !== "string" || !path.isAbsolute(value) || !fs.statSync(value, { throwIfNoEntry: false })?.isDirectory()) throw new Error("Choose an existing absolute project directory on the Codex computer"); return fs.realpathSync(value); }
+  directory(value) { if (typeof value !== "string" || !path.isAbsolute(value) || !fs.statSync(value, { throwIfNoEntry: false })?.isDirectory()) throw new Error("Choose an existing absolute project directory on the Office host"); return fs.realpathSync(value); }
   once(input, action) {
     const id = input.requestId;
     if (typeof id !== "string" || !id || id.length > 128 || ["__proto__", "constructor", "prototype"].includes(id)) throw new Error("An operation ID is required");
@@ -92,7 +93,7 @@ class CodexOfficeStore {
     if (!roots.includes(row.workspace)) throw new Error("This chat's working folder is no longer attached to its project");
     return roots.map(root => this.directory(root));
   }
-  createSession(input, { recruitment, provider, useTemplates = true } = {}) {
+  createSession(input, { recruitment, provider = this.defaultRuntimeProvider, useTemplates = provider !== "antigravity" } = {}) {
     // Manual Recruit and Head recruitment share this complete initializer.
     // once owns template resolution, validation, settings and persisted appearance.
     const name = this.name(input.name), project = input.projectId ? this.project(input.projectId) : null;
@@ -175,11 +176,13 @@ class CodexOfficeStore {
     const workspace = path.join(path.dirname(this.file), "workspaces", "ceo");
     fs.mkdirSync(workspace, { recursive: true, mode: 0o700 });
     this.data.sessions.push({ id: CEO_ID, name: "CEO", workspace: this.directory(workspace), projectId: null,
-      updatedAt: Date.now(), status: "idle", settings: { model: null, effort: null, accessMode: ":workspace" } });
+      ...(this.defaultRuntimeProvider ? { runtimeProvider: this.defaultRuntimeProvider } : {}), updatedAt: Date.now(), status: "idle", settings: { model: null, effort: null, accessMode: ":workspace" } });
     this.save();
   }
   async firefighter() {
-    const existing = this.list().find(row => row.projectId == null && row.name.trim().toLowerCase() === "firefighter");
+    const existing = this.data.sessions.find(row => !row.archived && row.projectId == null &&
+      row.name.trim().toLowerCase() === "firefighter" &&
+      (row.runtimeProvider ?? "codex") === (this.defaultRuntimeProvider ?? "codex"));
     if (existing) return { threadId: existing.id, created: false };
     // Only creation of this one named worker is shared across concurrent clicks.
     if (!this.firefighterCreation) {
