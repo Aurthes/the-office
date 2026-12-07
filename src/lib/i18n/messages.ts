@@ -1405,6 +1405,8 @@ export const ZH_CN: Record<string, string> = {
   "Reload file": "重新读取文件",
   "No terminal": "尚未打开终端",
   "Start terminal": "打开终端",
+  "Mac terminal": "Mac 本地终端",
+  "Open a shell as the Office Mac user? It has your Mac account permissions and runs outside the model sandbox.": "以 Office 所在 Mac 的用户身份打开终端？此终端使用该 Mac 账户的权限，独立于模型沙箱。",
   "Close terminal": "关闭终端",
   "Exited · {code}": "已退出 · {code}",
   "Terminal disconnected. Reconnecting…": "终端连接已断开，正在重连…",

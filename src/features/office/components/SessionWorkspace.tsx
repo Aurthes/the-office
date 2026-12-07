@@ -18,7 +18,7 @@ type FileRead = { path: string; content?: string; asset?: SessionAsset };
 export type WorkspaceTab = "files" | "preview" | "terminal" | "browser" | "schedules" | "progress" | "library" | "toolbox" | "notes" | "agent-state";
 
 export function workspaceViews(terminalAvailable = true, hasTaskProgress = false, nativeViews = true) {
-  return ([["files", Files, "Files"], ["notes", NotebookPen, "Notes"], ["agent-state", ListChecks, "Agent State"], ["preview", Image, "Preview"], ["terminal", Terminal, "Terminal"], ["browser", Globe, "Browser"], ["schedules", CalendarClock, "Schedule Task"], ["toolbox", Wrench, "Toolbox"], ["library", BookOpen, "Library"], ["progress", ListChecks, "Task progress"]] as const).filter(([key]) => (nativeViews || !["files", "terminal", "browser"].includes(key)) && (terminalAvailable || key !== "terminal") && (hasTaskProgress || key !== "progress"));
+  return ([["files", Files, "Files"], ["notes", NotebookPen, "Notes"], ["agent-state", ListChecks, "Agent State"], ["preview", Image, "Preview"], ["terminal", Terminal, "Terminal"], ["browser", Globe, "Browser"], ["schedules", CalendarClock, "Schedule Task"], ["toolbox", Wrench, "Toolbox"], ["library", BookOpen, "Library"], ["progress", ListChecks, "Task progress"]] as const).filter(([key]) => (nativeViews || !["files", "browser"].includes(key)) && (terminalAvailable || key !== "terminal") && (hasTaskProgress || key !== "progress"));
 }
 export type WorkspaceViewRequest = { tab: WorkspaceTab; sequence: number };
 
@@ -103,7 +103,7 @@ export function SessionWorkspace({ client, threadId, active = true, asset, asset
           {!busy && listing?.entries.length === 0 ? <p className="p-3 text-xs text-white/50">{t("This folder is empty.")}</p> : null}
           {listing?.truncated ? <p className="p-3 text-xs text-white/45">{t("Showing the first 300 entries.")}</p> : null}
         </div>
-      </> : tab === "schedules" ? <SessionSchedules key={threadId} client={client} threadId={threadId} active={active} /> : tab === "terminal" ? <SessionTerminal commandRequest={commandRequest} active={active} client={client} threadId={threadId} /> : tab === "browser" ? <div className="flex flex-1 flex-col items-start justify-center gap-4 p-6">
+      </> : tab === "schedules" ? <SessionSchedules key={threadId} client={client} threadId={threadId} active={active} /> : tab === "terminal" ? <SessionTerminal localShell commandRequest={commandRequest} active={active} client={client} threadId={threadId} /> : tab === "browser" ? <div className="flex flex-1 flex-col items-start justify-center gap-4 p-6">
         <Globe size={28} className="text-[#c9b58e]" />
         <h3 className="text-sm font-medium">{t("Use the original Codex browser")}</h3>
         <p className="text-sm leading-6 text-white/55">{t("Open this chat in Codex, then use its browser tabs. Your existing pages and sign-ins stay there.")}</p>

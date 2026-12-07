@@ -12,7 +12,7 @@ const encode = (bytes: Uint8Array) => btoa(Array.from(bytes, byte => String.from
 
 export type TerminalCommandRequest = { threadId: string; command: string; claim: () => boolean; cancel: () => void };
 
-export function SessionTerminal({ client, threadId, active = true, label = "Codex", autoFocus = false, commandRequest }: { commandRequest?: TerminalCommandRequest | null; client: SessionClient; threadId: string; active?: boolean; label?: string; autoFocus?: boolean }) {
+export function SessionTerminal({ client, threadId, active = true, label, localShell = false, autoFocus = false, commandRequest }: { commandRequest?: TerminalCommandRequest | null; client: SessionClient; threadId: string; active?: boolean; label?: string; localShell?: boolean; autoFocus?: boolean }) {
   const t = useUiText();
   const command = useRef(commandRequest);
   const consume = useRef<(() => boolean) | null>(null);
@@ -81,7 +81,7 @@ export function SessionTerminal({ client, threadId, active = true, label = "Code
           if (disposed || !activeRef.current) return;
           // A response from an earlier opening cannot decide whether this one starts.
           if (generation !== opening.current.generation) { retry = true; return; }
-          const autoStart = opening.current.pending && !acting;
+          const autoStart = !localShell && opening.current.pending && !acting;
           if (snapshot?.running || !acting) opening.current.pending = false;
           const bytes = snapshot ? decode(snapshot.dataBase64) : new Uint8Array(), start = (snapshot?.offset ?? 0) - bytes.length;
           if (!snapshot || !current || snapshot.handle !== current.handle || snapshot.offset < current.offset || start > current.offset) {
@@ -99,9 +99,11 @@ export function SessionTerminal({ client, threadId, active = true, label = "Code
       };
       const performAction = async (method: "start" | "stop") => {
         if (acting || disposed || !activeRef.current) return;
+        const confirmLocalShell = localShell && method === "start";
+        if (confirmLocalShell && !window.confirm(t("Open a shell as the Office Mac user? It has your Mac account permissions and runs outside the model sandbox."))) return;
         acting = true; setBusy(true); setError("");
         try {
-          await client.call(`session.terminal.${method}`, { threadId, handle: current?.handle });
+          await client.call(`session.terminal.${method}`, { threadId, handle: current?.handle, ...(confirmLocalShell ? { confirmLocalShell } : {}) });
           await synchronize(true);
           if (method === "start" && !disposed && activeRef.current) terminal.focus();
         } catch (cause) { failed(cause); }
@@ -165,10 +167,10 @@ export function SessionTerminal({ client, threadId, active = true, label = "Code
       setReloadRequired(true);
     });
     return () => { disposed = true; command.current?.cancel(); consume.current = null; write.current = null; resync.current = null; action.current = null; focus.current = null; cleanup(); };
-  }, [client, threadId, autoFocus]);
+  }, [client, threadId, autoFocus, localShell, t]);
   return <div className="session-terminal flex min-h-0 flex-1 flex-col" onKeyDown={event => event.stopPropagation()}>
     <div className="session-workspace-toolbar">
-      <span className="mr-auto text-xs text-white/50">{label} · {state?.running ? t("Running") : state ? t("Exited · {code}", { code: state.exitCode ?? "?" }) : t("No terminal")}</span>
+      <span className="mr-auto text-xs text-white/50">{label ?? (localShell ? t("Mac terminal") : "Codex")} · {state?.running ? t("Running") : state ? t("Exited · {code}", { code: state.exitCode ?? "?" }) : t("No terminal")}</span>
       {[['Tab', '\t'], ['Esc', '\x1b'], ['Ctrl C', '\x03']].map(([label, value]) => <button key={label} disabled={!state?.running || !connected} onClick={() => { write.current?.(value); focus.current?.(); }}>{label}</button>)}
       <button disabled={busy || !connected} onClick={() => void action.current?.(state?.running ? "stop" : "start")} aria-label={t(state?.running ? "Close terminal" : "Start terminal")}>{state?.running ? <Square size={14} /> : <Play size={14} />}{t(state?.running ? "Close" : "Start terminal")}</button>
     </div>

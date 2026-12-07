@@ -169,13 +169,10 @@ try {
   let outsideRejected = false;
   try { await client.call("session.workspace.list", { threadId, root: excluded, path: "" }); } catch { outsideRejected = true; }
   check("unattached file-browser root is rejected", outsideRejected);
-  await client.call("session.terminal.subscribe", { threadId });
-  const terminal = await client.call("session.terminal.start", { threadId });
-  await client.call("session.terminal.write", { threadId, handle: terminal.handle, dataBase64: Buffer.from("printf 'OFFICE_%s_OK\\n' 'TERMINAL'\n").toString("base64") });
-  await until(() => client.events.filter(e => e.event === "session.terminal").map(e => Buffer.from(e.payload.dataBase64 || "", "base64").toString()).join("").includes("OFFICE_TERMINAL_OK"), "No terminal output");
-  await client.call("session.terminal.resize", { threadId, handle: terminal.handle, cols: 100, rows: 30 });
-  await client.call("session.terminal.stop", { threadId, handle: terminal.handle });
-  check("public terminal execution, write, resize and stop", true);
+  let terminalDenied = false;
+  try { await client.call("session.terminal.subscribe", { threadId }); }
+  catch (error) { terminalDenied = /authenticated Office browser/.test(error.message); }
+  check("a direct Gateway client cannot open the Office Mac terminal", terminalDenied);
   await client.call("session.subscribe", { threadId, subscriptionId: "check-1" });
   const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAFklEQVR4nGMwqthCEmIY1TCqYfhqAACQaV4Qe+XGAAAAAABJRU5ErkJggg==", "base64");
   const attachment = await saveUpload(new Request("http://localhost/upload", { method: "POST", body: png }), threadId, "check.png", { root: uploads, key: token });

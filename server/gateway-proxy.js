@@ -1,3 +1,4 @@
+const { TERMINAL_BROWSER_HEADER, terminalBrowserProof } = require("./office-terminal-browser");
 const { Buffer } = require("node:buffer");
 const { WebSocket, WebSocketServer } = require("ws");
 
@@ -335,7 +336,10 @@ function createGatewayProxy(options) {
 
       upstreamWs = new WebSocket(upstreamUrl, {
         origin: upstreamOrigin,
-        headers: request?.headers["x-office-push-identity"] ? { "x-office-push-identity": request.headers["x-office-push-identity"] } : {},
+        headers: {
+          ...(request?.headers["x-office-push-identity"] ? { "x-office-push-identity": request.headers["x-office-push-identity"] } : {}),
+          ...(hostTokenOnly && upstreamToken && request?.headers.origin ? { [TERMINAL_BROWSER_HEADER]: terminalBrowserProof(upstreamToken) } : {}),
+        },
         handshakeTimeout: upstreamHandshakeTimeoutMs,
       });
 
