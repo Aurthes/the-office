@@ -44,15 +44,46 @@ const MessageBody = memo(function MessageBody({ message, truncatedLabel, onRunSh
   </>;
 });
 
-const ToolSummary = memo(function ToolSummary({ message }: { message: LiveSessionItem }) {
-  const t = useUiText();
+function toolSummaryText(message: LiveSessionItem, t: ReturnType<typeof useUiText>): { text: string; mono: boolean } {
   const firstLine = message.content.trimStart().split(/\r?\n/, 1)[0].replace(/\s+/g, " ");
+  const ws = message.workSummary;
+  if (ws) {
+    const key = message.status === "completed" && completedAction[ws.key] ? completedAction[ws.key] : ws.key;
+    const base = ws.text || t(key);
+    const genericNoTarget = !ws.target && !ws.text && (ws.key === "Using a tool" || ws.key === "Using an Office tool");
+    if (genericNoTarget && firstLine) {
+      return { text: firstLine.length > 120 ? `${firstLine.slice(0, 119)}…` : firstLine, mono: true };
+    }
+    return { text: ws.target ? `${base} · ${ws.target}` : base, mono: false };
+  }
   const summary = firstLine.length > 120 ? `${firstLine.slice(0, 119)}…` : firstLine || t("Tool");
-  return <p className="flex min-w-0 items-center gap-2 text-xs text-white/55">
+  return { text: summary, mono: Boolean(firstLine) };
+}
+
+const ToolCallItem = memo(function ToolCallItem({ message }: { message: LiveSessionItem }) {
+  const t = useUiText();
+  const [open, setOpen] = useState(false);
+  const { text, mono } = toolSummaryText(message, t);
+  const trimmed = message.content.trim();
+  const hasDetails = Boolean(message.content.includes("\n") || message.content.length > 120 || message.truncated || (trimmed && trimmed !== text));
+  const line = <>
     <span aria-hidden="true" className="shrink-0 text-white/30">›</span>
-    <span className="min-w-0 truncate font-mono">{summary}</span>
+    <span className={`min-w-0 truncate${mono ? " font-mono" : ""}`}>{text}</span>
     {message.status === "inProgress" || message.status === "failed" ? <span className={`shrink-0 text-[10px] ${message.status === "failed" ? "text-rose-300" : "text-white/40"}`}>{t(message.status === "inProgress" ? " · In progress" : " · Failed")}</span> : null}
-  </p>;
+  </>;
+  if (!hasDetails) {
+    return <p className="flex min-w-0 items-center gap-2 text-xs text-white/55">{line}</p>;
+  }
+  return <details open={open} onToggle={event => setOpen(event.currentTarget.open)} className="min-w-0">
+    <summary className="flex min-w-0 cursor-pointer list-none items-center gap-2 text-xs text-white/55 [&::-webkit-details-marker]:hidden">
+      {line}
+      <span className="ml-auto shrink-0 text-[10px] text-white/35">{t(open ? "Hide details" : "Details")}</span>
+    </summary>
+    {open ? <>
+      {message.content ? <pre className="mt-1 max-h-80 overflow-auto whitespace-pre-wrap break-all rounded border border-white/10 bg-black/20 p-2 text-xs text-white/50">{message.content}</pre> : null}
+      {message.truncated ? <p className="mt-1 text-[10px] text-amber-200/70">{t("This message is long. View the rest in the desktop app.")}</p> : null}
+    </> : null}
+  </details>;
 });
 
 function ToolCalls({ items }: { items: LiveSessionItem[] }) {
@@ -60,11 +91,7 @@ function ToolCalls({ items }: { items: LiveSessionItem[] }) {
   const [open, setOpen] = useState(false);
   return <details open={open} onToggle={event => setOpen(event.currentTarget.open)} aria-label={t("Tool calls")}>
     <summary className="cursor-pointer text-xs text-white/45">{t("Tool calls · {count} items", { count: items.length })}</summary>
-    {open ? <div className="mt-2 space-y-3">{items.map(message => <div key={message.id}>
-      <ToolSummary message={message} />
-      {message.content.includes("\n") || message.content.length > 120 ? <pre className="mt-1 max-h-80 overflow-auto whitespace-pre-wrap break-all text-xs text-white/50">{message.content}</pre> : null}
-      {message.truncated ? <p className="mt-1 text-[10px] text-amber-200/70">{t("This message is long. View the rest in the desktop app.")}</p> : null}
-    </div>)}</div> : null}
+    {open ? <div className="mt-2 space-y-1.5">{items.map(message => <ToolCallItem key={message.id} message={message} />)}</div> : null}
   </details>;
 }
 
@@ -86,18 +113,21 @@ const completedAction: Record<string, string> = {
   "Reading files": "Read files", "Searching files": "Searched files", "Listing files": "Listed files", "Editing files": "Edited files",
   "Running checks": "Ran checks", "Building the app": "Built the app", "Running a command": "Ran commands", "Running a script": "Ran scripts",
   "Searching the web": "Searched the web", "Viewing an image": "Viewed an image", "Compacting context": "Compacted context",
-  "Updating task": "Updated task", "Reading task": "Read task", "Creating task": "Created task", "Submitting task result": "Submitted task result",
+  "Updating task": "Updated task", "Reading task": "Read task", "Finding tasks": "Found tasks", "Creating task": "Created task",
+  "Starting task": "Started task", "Pausing task": "Paused task", "Submitting task result": "Submitted task result",
+  "Reviewing task result": "Reviewed task result", "Assigning task": "Assigned task", "Contacting a colleague": "Contacted a colleague",
+  "Checking scheduled tasks": "Checked scheduled tasks", "Scheduling follow-up": "Scheduled follow-up", "Updating follow-up": "Updated follow-up",
+  "Working with another agent": "Worked with another agent",
   "Updating question context": "Updated question context", "Using a tool": "Used tools", "Using an Office tool": "Used Office tools", "Running Office tool": "Ran Office tools",
 };
 
 function WorkProcess({ items, defaultOpen, highlightedMessageId, onOpenQuestion, recoveryStatus, activity, isCurrent, onRunShell }: { onRunShell?: (command: string) => void; isCurrent: boolean; activity?: WorkActivity | null; items: LiveSessionItem[]; defaultOpen: boolean; recoveryStatus?: string | null; highlightedMessageId?: string; onOpenQuestion?: (source: ReplySource) => void }) {
   const t = useUiText();
   const [open, setOpen] = useState(defaultOpen);
-  const finished = [...new Set(items.filter(item => item.status === "completed" && item.workSummary).map(item => {
-    const label = completedAction[item.workSummary!.key];
-    return label ? t(label) + (item.workSummary?.target ? ` · ${item.workSummary.target}` : "") : null;
-  }).filter(Boolean))];
-  const completed = !isCurrent && !activity && !recoveryStatus && finished.length ? finished.slice(-3).join(" · ") + (finished.length > 3 ? ` · +${finished.length - 3}` : "") : null;
+  const latestFinished = [...items].reverse().find(item => item.status === "completed" && item.workSummary && completedAction[item.workSummary.key]);
+  const completed = !isCurrent && !activity && !recoveryStatus && latestFinished
+    ? t(completedAction[latestFinished.workSummary!.key]) + (latestFinished.workSummary?.target ? ` · ${latestFinished.workSummary.target}` : "")
+    : null;
   const report = activity?.report || (!isCurrent ? latestProgress(items) : null);
   const sourceLabel = report ? ({ commentary: "Last update", plan: "Plan update", summary: "Public summary" })[report.source] : null;
   const lastAction = activity?.lastAction;

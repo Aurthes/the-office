@@ -144,13 +144,14 @@ if (tokenUsage.management.enabled) {
   for (const item of fixedInventory(nativeWorkflow, TASK_WORKFLOW)) tokenUsage.management.record({ kind: "inventory", operation: "suppliedToNative", ...item });
   store.managementMeasurements = tokenUsage.management;
 }
+// Display lookup only, using already loaded records; no I/O or native RPC.
+const workContext = {
+  task: (id, phaseId) => { const row = todos?.raw(id), phase = phaseId ? row?.phases.find(p => p.id === phaseId) : null; return { code: row?.code, title: row?.title, phaseTitle: phase?.title, phaseKnown: !phaseId || Boolean(phase) }; },
+  question: id => replyContext.questionCache.get(id)?.summary,
+  agent: id => store.data.sessions.find(row => row.id === id)?.name,
+};
 controls = new CodexSessionControls(store, id => store.pendingQuestions(id), { settings: store, features, replyContext, usageMetadata: true, nativeGeneration: () => native?.scopeGeneration, conversationVersion: id => store.conversationVersion(id), userJournal: userSends, nativeThread: id => store.get(id).codexThreadId, reconcileUserSends: id => reconcileUserSends(id),
-  // Display lookup only, using already loaded records; no I/O or native RPC.
-  workContext: {
-    task: (id, phaseId) => { const row = todos?.raw(id), phase = phaseId ? row?.phases.find(p => p.id === phaseId) : null; return { code: row?.code, title: row?.title, phaseTitle: phase?.title, phaseKnown: !phaseId || Boolean(phase) }; },
-    question: id => replyContext.questionCache.get(id)?.summary,
-    agent: id => store.data.sessions.find(row => row.id === id)?.name,
-  },
+  workContext,
   changed: id => { stream?.changed(id); changed(); },
   resumed: id => setImmediate(() => delivery?.notify(id)),
   editBlocked: id => voice?.active?.threadId === id || store.starting.has(id),
@@ -204,7 +205,7 @@ function openSelectedRuntime(provider) {
   if (provider === "antigravity") {
     const { AntigravitySessionRuntime } = require("./antigravity-session-runtime");
     return new AntigravitySessionRuntime({ command: process.env.CLAW3D_OFFICE_AGY_BIN, directory, store,
-      publish: publishRuntimeFact, disconnected: () => runtime.exited("antigravity"), mcpServers: antigravityMcpServers, mcpForSession, replyContext, taskScope,
+      publish: publishRuntimeFact, disconnected: () => runtime.exited("antigravity"), mcpServers: antigravityMcpServers, mcpForSession, replyContext, taskScope, workContext,
       instructions: WORKFLOW + "\n" + TASK_WORKFLOW });
   }
   native = openCodex(); native.reservation = reservation; store.client = native; refresh.native = native; workspace.client = native;

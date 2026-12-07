@@ -1,5 +1,6 @@
 "use strict";
 const { safeText, fileTarget, targets, shellAction, wrapperCalls } = require("./codex-work-targets");
+const { resolveOfficeToolName } = require("./office-tool-permissions");
 // Display only evidence from the invoked tool or its exact explicit destination.
 // No inference from the employee's general task, code/output or hidden reasoning.
 const officeActions = {
@@ -56,8 +57,74 @@ function wrapperAction(source, context) {
   }
   return null;
 }
+function urlHostTarget(value) {
+  if (typeof value !== "string") return undefined;
+  try {
+    const u = new URL(value);
+    return ["https:", "http:"].includes(u.protocol) && !u.username && !u.password ? safeText(u.hostname) : undefined;
+  } catch { return undefined; }
+}
+function acpToolAction(item, context) {
+  const args = argsObject(item.rawInput) || {};
+  const rawName = typeof item.name === "string" ? item.name.trim() : "";
+  const name = rawName.startsWith("default_api:") ? rawName.slice(12) : rawName;
+  const kind = typeof item.kind === "string" ? item.kind.toLowerCase() : "";
+  const locations = Array.isArray(item.locations) ? item.locations.slice(0, 32).map(loc => fileTarget(loc?.path)) : [];
+  const officeName = resolveOfficeToolName(name) || (name.startsWith("mcp__office_tasks__") ? name.slice(19) : null);
+  if (officeName) return officeAction(officeName, args, context) || { key: "Using an Office tool" };
+  if (["invoke_subagent", "send_message", "define_subagent", "manage_subagents", "swarm"].includes(name)) {
+    const target = safeText(args.Role || args.role || args.name, 48);
+    return { key: "Working with another agent", ...(target ? { target } : {}) };
+  }
+  const cmd = typeof args.CommandLine === "string" ? args.CommandLine : typeof args.command === "string" ? args.command : typeof args.cmd === "string" ? args.cmd : null;
+  if (["run_command", "exec_command", "bash", "shell", "terminal"].includes(name) || (kind === "execute" && cmd)) {
+    const parsed = cmd ? shellAction(cmd) : null;
+    if (parsed) return parsed;
+    const summary = safeText(args.toolSummary, 68);
+    return { key: "Running a command", ...(summary ? { target: summary } : {}) };
+  }
+  if (["read_file", "view_file", "view_file_outline", "view_code_item", "read_resource"].includes(name) || kind === "read") {
+    const rawPath = args.Path || args.path || args.AbsolutePath || args.File || args.file;
+    const target = targets([fileTarget(rawPath), ...locations]);
+    if (typeof rawPath === "string" && /\.(?:png|jpe?g|webp|gif|svg)$/i.test(rawPath)) {
+      return { key: "Viewing an image", ...(target ? { target } : {}) };
+    }
+    return { key: "Reading files", ...(target ? { target } : {}) };
+  }
+  if (["edit_file", "write_file", "write_to_file", "replace_file_content", "multi_replace_file_content", "apply_patch"].includes(name) || ["edit", "delete", "move"].includes(kind)) {
+    const target = targets([fileTarget(args.Path || args.path || args.TargetFile || args.File || args.file), ...locations]);
+    return { key: "Editing files", ...(target ? { target } : {}) };
+  }
+  if (["list_dir", "list_files", "ls"].includes(name)) {
+    const target = targets([fileTarget(args.DirectoryPath || args.Path || args.path), ...locations]);
+    return { key: "Listing files", ...(target ? { target } : {}) };
+  }
+  if (["grep_search", "find_by_name", "search_files", "glob", "ripgrep"].includes(name) || kind === "search") {
+    const target = targets([safeText(args.Query || args.query || args.Pattern || args.pattern, 48),
+      fileTarget(args.SearchPath || args.SearchDirectory || args.Path || args.path), ...locations]);
+    return { key: "Searching files", ...(target ? { target } : {}) };
+  }
+  if (["search_web", "web_search"].includes(name)) {
+    const target = safeText(args.query || args.Query, 64);
+    return { key: "Searching the web", ...(target ? { target } : {}) };
+  }
+  if (["read_url_content", "fetch_url", "web_fetch"].includes(name) || kind === "fetch") {
+    const target = urlHostTarget(args.Url || args.url || args.uri);
+    return { key: "Reading a web page", ...(target ? { target } : {}) };
+  }
+  if (kind === "execute") {
+    const summary = safeText(args.toolSummary, 68);
+    return { key: "Running a command", ...(summary ? { target: summary } : {}) };
+  }
+  if (typeof item.title === "string") {
+    const prog = progressAction(item.title);
+    if (prog) return prog;
+  }
+  return { key: "Using a tool" };
+}
 function workAction(item, context) {
   if (!item || typeof item !== "object") return null;
+  if (item.type === "acpToolCall") return acpToolAction(item, context);
   if (item.type === "commandExecution") {
     const actions = Array.isArray(item.commandActions) ? item.commandActions.slice(0, 32) : [];
     if (actions.length && actions.every(a => ["read", "search", "listFiles"].includes(a?.type))) {

@@ -11,6 +11,7 @@ const { AntigravityAcpClient, OFFICE_CLOSED_REQUEST } = require("./antigravity-a
 const { readAntigravityQuota } = require("./antigravity-quota");
 const { unavailable } = require("./office-session-runtime");
 const { autoOfficePermission } = require("./office-tool-permissions");
+const { workAction, currentWorkActivity } = require("./codex-work-activity");
 
 const MAX_SUBAGENT_ACTIVITIES = 20;
 const stopReasons = new Set(["end_turn", "cancelled", "max_tokens", "max_turn_requests", "refusal"]);
@@ -71,12 +72,12 @@ class AntigravitySessionRuntime {
   id = "antigravity";
   label = "Antigravity";
   templates = false;
-  constructor({ command, directory, store, publish, disconnected, mcpForSession, replyContext, taskScope, instructions, mcpServers = [] }) {
+  constructor({ command, directory, store, publish, disconnected, mcpForSession, replyContext, taskScope, instructions, workContext, mcpServers = [] }) {
     this.command = command;
     this.directory = path.join(directory, "antigravity");
     this.store = store;
     this.publish = publish; this.disconnected = disconnected;
-    Object.assign(this, { mcpServers, mcpForSession, replyContext, taskScope, instructions });
+    Object.assign(this, { mcpServers, mcpForSession, replyContext, taskScope, instructions, workContext });
     this.sessions = new Map();
     this.joined = new Map();
     this.byNative = new Map();
@@ -319,6 +320,16 @@ class AntigravitySessionRuntime {
     return { threadId: row.id, historyEpoch: state.epoch, messages: this.replyContext.decorate(id, state.items.slice(start, end)),
       nextCursor: start ? String(start) : null, historyEnd: start ? undefined : "start" };
   }
+  workActivity(state) {
+    const turn = state.turn;
+    if (!turn) return null;
+    const items = state.items.filter(item => item.turnId === turn.id).map(item => {
+      const meta = turn.workMeta?.get(item.id);
+      return meta ? { ...item, ...meta } : item;
+    });
+    const requests = [...state.approvals.values()].map(() => ({ params: { turnId: turn.id }, submitted: false }));
+    return currentWorkActivity({ activeTurnId: turn.id, recovery: { stopped: Boolean(turn.stopped) }, items }, requests);
+  }
   snapshot(id, since) {
     const state = this.data(this.store.get(id));
     const changes = since > 0 ? state.items.filter(item => item.version > since).sort((a, b) => a.version - b.version) : state.items.slice(-4);
@@ -328,6 +339,7 @@ class AntigravitySessionRuntime {
     return { connected: this.ready(), version: hasMore ? items.at(-1).version : state.version, hasMore, historyEpoch: state.epoch,
       settingsRevision: native ? JSON.stringify([native.model, native.thought.selected?.id ?? null, native.mode]) : null,
       activeTurnId: state.turn?.id ?? null, activeTurnStartedAt: state.turn?.startedAt ?? null,
+      workActivity: this.workActivity(state),
       turnStatus: state.turnStatus, error: state.error, stopped: state.stopped,
       items: this.replyContext.decorate(id, items).map(item => ({ ...item })), approvals: [...state.approvals.values()].slice(0, 2).map(({ ui }) => ui),
       approvalCount: state.approvals.size, features: { ...features,
@@ -374,7 +386,14 @@ class AntigravitySessionRuntime {
     if (state.turn?.stopped) throw unavailable("sending while Antigravity is stopping");
     const startedAt = Date.now(), previous = state.turn;
     const turn = previous || { id: crypto.randomUUID(), startedAt, client: null, stopped: false,
-      pending: new Set(), sequence: 0, latest: null, chunks: new Map(), tools: new Map() };
+      pending: new Set(), sequence: 0, latest: null, chunks: new Map(), tools: new Map(), workMeta: new Map() };
+    if (previous) {
+      for (const prior of state.items) {
+        if (prior.turnId !== turn.id) continue;
+        const meta = turn.workMeta?.get(prior.id) || {};
+        if (!meta.workSuppressed) turn.workMeta?.set(prior.id, { ...meta, workSuppressed: true });
+      }
+    }
     const input = { id: `${turn.id}:${crypto.randomUUID()}`, turnId: turn.id, ...(!inbox ? { clientId: requestId, delivery: "sending" } : {}),
       role: "user", content: message, ...(attachments.length ? { attachments, assets } : {}), timestamp: startedAt, status: "inProgress", version: state.version + 1 };
     const operation = { input, order: ++turn.sequence, requestId, inbox, context, originalInputs, blocks, runtimeDispatch,
@@ -581,8 +600,19 @@ class AntigravitySessionRuntime {
         turn.tools.set(update.toolCallId, item); state.items.push(item);
       }
       if (!item) return;
+      const meta = turn.workMeta?.get(item.id) || {};
+      const rawTool = { ...(meta.rawTool || {}), ...(update.name ? { name: update.name } : {}),
+        ...(update.kind ? { kind: update.kind } : {}), ...(update.title ? { title: update.title } : {}),
+        ...(update.rawInput !== undefined ? { rawInput: update.rawInput } : {}),
+        ...(Array.isArray(update.locations) ? { locations: update.locations } : {}) };
+      const action = workAction({ type: "acpToolCall", ...rawTool }, this.workContext);
+      if (action) item.workSummary = action;
       if (typeof update.title === "string") item.content = update.title.slice(0, 1000);
-      if (update.status === "completed" || update.status === "failed") item.status = update.status;
+      if (item.status === "inProgress" && (update.status === "completed" || update.status === "failed" || update.status === "cancelled")) {
+        item.status = update.status === "cancelled" ? "failed" : update.status;
+      }
+      turn.workMeta?.set(item.id, { ...meta, rawTool, workAction: action || meta.workAction || null,
+        workObserved: true, workStartedVersion: meta.workStartedVersion ?? version });
       this.observeDelegation(row, state, item, update);
       item.version = version; this.update(row, state);
     }

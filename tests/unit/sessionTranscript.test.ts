@@ -211,7 +211,7 @@ it("keeps large folded logs out of the DOM and renders the latest items when reo
   expect(view.container.querySelector("pre")).toBeNull();
 });
 
-it("keeps tool parameters and output folded until their tool group is opened", async () => {
+it("keeps tool parameters and output folded per individual tool item until that item is expanded", async () => {
   const view = render(React.createElement(SessionTranscript, { messages: [
     { id: "tool", turnId: "t", role: "tool", content: '\nfunctions.exec_command\n{"cmd":"FULL_ARGUMENTS_MARKER"}\nFULL_OUTPUT_MARKER', status: "inProgress", truncated: true },
     { id: "shell", turnId: "t", role: "tool", content: 'rg  -n "pattern" src\r\nSECOND_COMMAND_MARKER', status: "failed" },
@@ -225,10 +225,36 @@ it("keeps tool parameters and output folded until their tool group is opened", a
   expect(screen.getByText('rg -n "pattern" src')).toBeInTheDocument();
   expect(screen.getByText("· In progress")).toBeInTheDocument();
   expect(screen.getByText("· Failed")).toBeInTheDocument();
+  // Opening the Tool calls group keeps individual raw details collapsed.
+  expect(view.container.querySelectorAll("pre")).toHaveLength(0);
+  expect(view.container.textContent).not.toMatch(/FULL_ARGUMENTS_MARKER|FULL_OUTPUT_MARKER|SECOND_COMMAND_MARKER/);
+  // Expanding the first tool reveals only its own raw payload, leaving the sibling collapsed.
+  fireEvent.click(screen.getByText("functions.exec_command"));
+  await waitFor(() => expect(view.container.querySelectorAll("pre")).toHaveLength(1));
   expect(view.container.textContent).toContain("FULL_ARGUMENTS_MARKER");
   expect(view.container.textContent).toContain("FULL_OUTPUT_MARKER");
+  expect(view.container.textContent).not.toContain("SECOND_COMMAND_MARKER");
+  // Expanding the second tool reveals its own raw payload.
+  fireEvent.click(screen.getByText('rg -n "pattern" src'));
+  await waitFor(() => expect(view.container.querySelectorAll("pre")).toHaveLength(2));
   expect(view.container.textContent).toContain("SECOND_COMMAND_MARKER");
-  expect(view.container.querySelectorAll("pre")).toHaveLength(2);
+});
+
+it("renders one informative workSummary line per tool call and collapses raw details behind a per-item toggle", async () => {
+  const view = render(React.createElement(SessionTranscript, { messages: [
+    { id: "t1", turnId: "t", role: "tool", content: "cat /Users/ys/workspace/claw3d/src/SessionTranscript.tsx\nline 1\nline 2", status: "completed", workSummary: { key: "Reading files", target: "SessionTranscript.tsx" } },
+    { id: "t2", turnId: "t", role: "tool", content: "vitest run tests/unit/sessionTranscript.test.ts\nPASS", status: "inProgress", workSummary: { key: "Running checks", target: "sessionTranscript.test.ts" } },
+  ] }));
+  fireEvent.click(screen.getByText("Work process · 2 items"));
+  fireEvent.click(await screen.findByText("Tool calls · 2 items"));
+  const tools = within(screen.getByLabelText("Tool calls"));
+  expect(await tools.findByText("Read files · SessionTranscript.tsx")).toBeVisible();
+  expect(tools.getByText("Running checks · sessionTranscript.test.ts")).toBeVisible();
+  expect(view.container.querySelectorAll("pre")).toHaveLength(0);
+  fireEvent.click(tools.getByText("Read files · SessionTranscript.tsx"));
+  await waitFor(() => expect(view.container.querySelectorAll("pre")).toHaveLength(1));
+  expect(view.container.textContent).toContain("line 1");
+  expect(view.container.textContent).not.toContain("PASS");
 });
 
 it("defers long call payloads and keeps their headings short when expanded", async () => {
@@ -242,7 +268,9 @@ it("defers long call payloads and keeps their headings short when expanded", asy
   const summary = await screen.findByText(/^functions\.exec.*…$/);
   expect(summary.textContent?.length).toBeLessThanOrEqual(120);
   expect(summary.textContent).toMatch(/…$/);
-  expect(view.container.querySelector("pre")?.textContent).toBe(full);
+  expect(view.container.querySelector("pre")).toBeNull();
+  fireEvent.click(summary);
+  await waitFor(() => expect(view.container.querySelector("pre")?.textContent).toBe(full));
 });
 
 it("opens current work on request, separates tool batches, and folds when the official answer starts", async () => {
@@ -261,7 +289,9 @@ it("opens current work on request, separates tool batches, and folds when the of
   expect(screen.queryByText("First command")).toBeNull();
   fireEvent.click(screen.getByText("Tool calls · 2 items"));
   await screen.findByText("First command");
-  expect(view.container.textContent).toContain("FIRST_RESULT");
+  expect(view.container.textContent).not.toContain("FIRST_RESULT");
+  fireEvent.click(screen.getByText("First command"));
+  await waitFor(() => expect(view.container.textContent).toContain("FIRST_RESULT"));
   expect(screen.queryByText("Third command")).toBeNull();
   const final = { id: "final", turnId: "running", role: "assistant", phase: "final_answer", content: "" };
   view.rerender(React.createElement(SessionTranscript, { messages: [...messages, final], activeTurnId: "running" }));
