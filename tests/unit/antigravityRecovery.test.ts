@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { createRequire } from "node:module";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
@@ -43,5 +43,64 @@ it.each(["Office is stopping", "Native permission denied"])("describes a previou
     expect(runtime.data(row).nativeId).toBe("native-id");
     expect(publish).not.toHaveBeenCalled();
     expect(runtime.wire).toBeUndefined();
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
+it("recovers an inProgress turn as stopped without auto-resending and clears stopped on explicit Continue", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "agy-restart-continue-"));
+  try {
+    mkdirSync(join(directory, "antigravity"));
+    const row = { id: "chat", workspace: directory, agyBinding: "original-native" }, publish = vi.fn();
+    const persistedPath = join(directory, "antigravity/original-native.json");
+    writeFileSync(persistedPath, JSON.stringify({
+      nativeId: "native-id", epoch: "same-history", turnStatus: "inProgress", stopped: false,
+      items: [{ id: "prior:user", turnId: "prior", role: "user", content: "Keep my message", status: "inProgress", delivery: "sending", version: 1 }],
+    }));
+    const calls: string[] = [];
+    let releasePrompt!: () => void;
+    const promptDone = new Promise<void>(resolve => { releasePrompt = resolve; });
+    let promptEntered!: () => void;
+    const entered = new Promise<void>(resolve => { promptEntered = resolve; });
+    const wire = {
+      call: vi.fn(async (method: string) => {
+        calls.push(method);
+        if (method === "session/resume") return { configOptions: [] };
+        if (method === "session/prompt") { promptEntered(); await promptDone; return { stopReason: "end_turn" }; }
+        throw new Error("unexpected " + method);
+      }),
+    };
+    const capabilities = { sessionCapabilities: { resume: true } };
+    const prepare = vi.fn(), record = vi.fn();
+    const runtime = new AntigravitySessionRuntime({
+      directory, publish,
+      store: { get: () => row, contextPacket: () => ({ contextText: "", questionText: "" }) },
+      replyContext: { decorate: (_id: string, items: unknown[]) => items, prepare, record },
+      taskScope: () => ({}),
+      mcpForSession: () => ({ server: { name: "office" }, close: () => {} }),
+    });
+    Object.assign(runtime, { wire, agentCapabilities: capabilities, ready: () => true, client: async () => ({ client: wire, capabilities }) });
+
+    const before = runtime.snapshot(row.id, 0);
+    expect(before).toMatchObject({
+      connected: true, activeTurnId: null, turnStatus: "failed", stopped: true,
+      error: "Office restarted before the previous turn was confirmed. It was not resent.",
+    });
+    expect(before.items).toEqual([expect.objectContaining({ id: "prior:user", status: "failed", delivery: "unknown" })]);
+    expect(calls).toEqual([]);
+    expect(() => runtime.enqueue(row.id, "Background agent message", "bg-1")).toThrow(/Wait for the conversation to become eligible/);
+    expect(await runtime.send(row.id, "Background idle work", "bg-2", [], { onlyIfIdle: true })).toEqual({ status: "busy" });
+    expect(calls).toEqual([]);
+
+    const continued = await runtime.send(row.id, "Continue where you left off.", "continue-1", [], { resumeInterrupted: true });
+    expect(continued).toMatchObject({ status: "submitted", turnId: expect.any(String) });
+    expect(runtime.snapshot(row.id, 0)).toMatchObject({ activeTurnId: continued.turnId, turnStatus: "inProgress", stopped: false, error: null });
+    expect(JSON.parse(readFileSync(persistedPath, "utf8"))).toMatchObject({ stopped: false, turnStatus: "inProgress", error: null });
+    await entered;
+    expect(prepare).toHaveBeenCalledWith("chat", "continue-1", undefined, "continue");
+    expect(calls).toEqual(["session/resume", "session/prompt"]);
+
+    releasePrompt();
+    await vi.waitFor(() => expect(runtime.snapshot(row.id, 0)).toMatchObject({ activeTurnId: null, turnStatus: "completed", stopped: false, error: null }));
+    expect(JSON.parse(readFileSync(persistedPath, "utf8"))).toMatchObject({ stopped: false, turnStatus: "completed", error: null });
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
