@@ -1,5 +1,5 @@
 import type { LiveSessionItem, SessionClient } from "./SessionControls";
-export type SendReceipt = { status: "started" | "steered" | "saved" | "queued" | "submitted"; turnId?: string; journalId?: string; operationId?: string; paused?: boolean; error?: string };
+export type SendReceipt = { status: "started" | "steered" | "saved" | "queued" | "submitted"; turnId?: string; journalId?: string; queueId?: string; operationId?: string; paused?: boolean; error?: string };
 export class SessionSendError extends Error {
   constructor(message: string, public delivery: "failed" | "unknown") { super(message); }
 }
@@ -18,7 +18,8 @@ export async function sendSessionMessage(client: SessionClient, threadId: string
   options.onSendState?.(threadId, local);
   try {
     const result = await client.call("session.send", { threadId, ...params }) as SendReceipt | null;
-    if (result?.status === "queued" && result.journalId === params.requestId) { options.onSendState?.(threadId, { ...local, delivery: "queued", ...(result.paused ? { deliveryError: "Paused" } : {}) }); options.onHistorySync?.(); return result; }
+    const queuedConfirmed = result?.status === "queued" && (result.journalId === params.requestId || (!result.journalId && typeof result.queueId === "string" && result.queueId.length > 0));
+    if (queuedConfirmed) { options.onSendState?.(threadId, { ...local, delivery: "queued", ...(result.paused ? { deliveryError: "Paused" } : {}) }); options.onHistorySync?.(); return result; }
     if (result?.status === "saved" && result.journalId === params.requestId) { options.onSendState?.(threadId, { ...local, delivery: "unknown", deliveryError: result.error || "Input is saved; review its delivery status below." }); options.onHistorySync?.(); return result; }
     if (result?.status === "submitted" && result.turnId) { options.onHistorySync?.(); return result; }
     if (!result || !["started", "steered"].includes(result.status) || typeof result.turnId !== "string" || !result.turnId) throw new SessionSendError("Could not confirm delivery. Check the conversation before sending again.", "unknown");

@@ -31,6 +31,18 @@ it("returns a healthy queued receipt without claiming native acceptance or sugge
   expect(states.mock.calls.at(-1)?.[1]).toMatchObject({ delivery: "queued", clientId: "held" }); expect(call).toHaveBeenCalledOnce();
 });
 
+it("accepts queued receipts with journalId or native queueId and rejects unconfirmed queued receipts", async () => {
+  const withQueueId = vi.fn(), callWithQueueId = vi.fn(async () => ({ status: "queued", queueId: "native-q1" }));
+  await expect(sendSessionMessage({ call: callWithQueueId }, "employee", { requestId: "req-q1", message: "later" }, { onSendState: withQueueId })).resolves.toEqual({ status: "queued", queueId: "native-q1" });
+  expect(withQueueId.mock.calls.at(-1)?.[1]).toMatchObject({ delivery: "queued", clientId: "req-q1" });
+
+  for (const invalid of [{ status: "queued" }, { status: "queued", journalId: "other-id" }]) {
+    const states = vi.fn();
+    await expect(sendSessionMessage({ call: vi.fn(async () => invalid) }, "employee", { requestId: "req-bad", message: "later" }, { onSendState: states })).rejects.toMatchObject({ delivery: "unknown" });
+    expect(states.mock.calls.at(-1)?.[1]).toMatchObject({ delivery: "unknown", clientId: "req-bad" });
+  }
+});
+
 it("does not replay a durable receipt whose native acknowledgement was lost", async () => {
   const saved = { status: "saved", journalId: "held", error: "Input is saved, but native delivery is unconfirmed." };
   const call = vi.fn(async () => saved), states = vi.fn(), sync = vi.fn();
