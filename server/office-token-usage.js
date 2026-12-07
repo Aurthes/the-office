@@ -93,9 +93,9 @@ function parameters(p, now) {
 }
 
 class OfficeTokenUsage {
-  constructor({ directory, home, sessions, resolveSource, listSources, tasks = () => new Map(), nativeVersion = VERSION, runtimePending = false, now = Date.now, maxBytes = 64 * 1024 * 1024, chunkBytes = 1024 * 1024, lineBytes = 64 * 1024 }) {
+  constructor({ directory, home, sessions, resolveSource, listSources, nativeContext, tasks = () => new Map(), nativeVersion = VERSION, runtimePending = false, now = Date.now, maxBytes = 64 * 1024 * 1024, chunkBytes = 1024 * 1024, lineBytes = 64 * 1024 }) {
     this.directory = path.join(directory, "token-usage"); this.home = path.resolve(home);
-    this.sessions = sessions; this.resolveSource = resolveSource; this.listSources = listSources; this.tasks = tasks; this.now = now;
+    this.sessions = sessions; this.resolveSource = resolveSource; this.listSources = listSources; this.nativeContext = nativeContext; this.tasks = tasks; this.now = now;
     this.maxBytes = maxBytes; this.reserve = Math.min(2 * 1024 * 1024, Math.floor(maxBytes / 4));
     this.chunkBytes = chunkBytes; this.lineBytes = lineBytes;
     this.rows = new Map(); this.sources = {}; this.bindings = {}; this.shards = new Map(); this.pending = new Map(); this.deleted = new Set();
@@ -103,7 +103,7 @@ class OfficeTokenUsage {
     this.communicationRecordedFrom = new Date(now()).toISOString();
     this.adaptersEnabledAt = new Date(now()).toISOString();
     this.dayBytes = new Map(); this.pendingBytes = 0;
-    this.queue = new Set(); this.snapshots = new Map(); this.secret = crypto.randomBytes(32);
+    this.queue = new Set(); this.refreshOwners = new Map(); this.snapshots = new Map(); this.secret = crypto.randomBytes(32);
     this.bytes = 0; this.gaps = {}; this.floor = ""; this.closed = false; this.running = null;
     this.actions = new ActionIndex(this.directory, now, reason => this.gap(reason));
     this.management = new ManagementMeasurements({ directory, now });
@@ -115,7 +115,10 @@ class OfficeTokenUsage {
   setRuntimeVersion(version) { this.nativeVersion = version; this.unavailable = version !== VERSION || Boolean(this.gaps.indexUnavailable); if (version !== VERSION) this.gap("unsupportedRuntimeVersion"); }
   gap(reason, source) { if (source) source.gaps[reason] = (source.gaps[reason] || 0) + 1; else this.gaps[reason] = (this.gaps[reason] || 0) + 1; }
   known() {
-    const roots = new Map(this.sessions().filter(s => id(s.id)).flatMap(s => [s.codexThreadId, ...(s.previousConversations || []).map(v => v.nativeThreadId)].filter(id).map(nativeId => [nativeId, s])));
+    const roots = new Map(this.sessions().filter(s => id(s.id)).flatMap(s =>
+      [s, ...(s.runtimeHistory || []), s.runtimeHandoff?.source].filter(binding => binding && (binding.runtimeProvider ?? "codex") === "codex")
+        .flatMap(binding => [binding.codexThreadId, ...(binding.previousConversations || []).map(v => v.nativeThreadId)])
+        .filter(id).map(nativeId => [nativeId, s])));
     const visit = (nativeId, seen = new Set()) => {
       if (roots.has(nativeId)) return roots.get(nativeId);
       const source = this.sources[nativeId];
@@ -181,15 +184,16 @@ class OfficeTokenUsage {
     source.ownershipBasis = source.parentNativeThreadId ? "parentThread" : "officeRuntimeHelper";
     this.sources[value.nativeThreadId] = source; this.queue.add(value.nativeThreadId);
   }
-  async discover() {
+  async discover(native) {
     this.discoveryPending = false;
-    if (!this.listSources || this.now() - this.lastDiscovery < 60000) return;
-    this.lastDiscovery = this.now();
+    if (!this.listSources || this.nativeContext && !native) return;
+    if (this.lastDiscoveryNative === native && this.now() - this.lastDiscovery < 60000) return;
+    this.lastDiscoveryNative = native; this.lastDiscovery = this.now();
     try {
       for (const archived of [false, true]) {
         let cursor = null;
         for (let page = 0; page < 21; page++) {
-          const result = await this.listSources({ archived, limit: 100, cursor, useStateDbOnly: true, sourceKinds: ["subAgent", "subAgentReview", "subAgentCompact", "subAgentThreadSpawn", "subAgentOther"] });
+          const result = await this.listSources({ archived, limit: 100, cursor, useStateDbOnly: true, sourceKinds: ["subAgent", "subAgentReview", "subAgentCompact", "subAgentThreadSpawn", "subAgentOther"] }, ...(this.nativeContext ? [native] : []));
           if (!Array.isArray(result?.data)) { this.gap("sourceDiscoveryUnavailable"); break; }
           for (const thread of result.data.slice(0, 100)) this.registerSource(nativeMetadata(thread));
           cursor = result.nextCursor;
@@ -198,7 +202,10 @@ class OfficeTokenUsage {
           await yieldLoop();
         }
       }
-    } catch { this.gap("sourceDiscoveryUnavailable"); }
+    } catch (error) {
+      if (error.code === "AI_USAGE_TARGET_CHANGED") this.lastDiscovery = -Infinity;
+      else this.gap("sourceDiscoveryUnavailable");
+    }
   }
   async init() {
     if (!this.initializing) this.initializing = this.load().catch(() => { this.unavailable = true; this.gap("indexUnavailable"); });
@@ -384,7 +391,16 @@ class OfficeTokenUsage {
     this.queue.add(nativeThreadId);
     this.kick();
   }
-  refresh() { if (this.closed || this.unavailable) return; for (const nativeId of [...this.known().keys()].slice(0, 2048)) this.queue.add(nativeId); if (this.known().size > 2048) this.gap("sourceLimit"); this.discoveryPending = true; this.kick(); }
+  refresh(native = this.nativeContext?.()) {
+    if (this.closed || this.unavailable || this.nativeContext && !native) return;
+    const roots = this.known();
+    for (const nativeId of [...roots.keys()].slice(0, 2048)) {
+      this.queue.add(nativeId);
+      this.refreshOwners.set(nativeId, native);
+    }
+    if (roots.size > 2048) this.gap("sourceLimit");
+    this.discoveryNative = native; this.discoveryPending = true; this.kick();
+  }
   kick() {
     if (this.running || this.closed || this.unavailable || this.storageLimit || !(this.scopeQueue.length || this.activityQueue.length || this.queue.size || this.bindingQueue.length || this.sampleQueue.length || this.dictationQueue.length || this.sourceQueue.length || this.discoveryPending || this.gapPending)) return;
     this.running = this.run().finally(() => { this.running = null; this.kick(); });
@@ -394,24 +410,30 @@ class OfficeTokenUsage {
     try {
       while ((this.scopeQueue.length || this.activityQueue.length || this.queue.size || this.bindingQueue.length || this.sampleQueue.length || this.dictationQueue.length || this.sourceQueue.length || this.discoveryPending || this.gapPending) && !this.closed && !this.storageLimit) {
         this.gapPending = false;
-        if (this.discoveryPending) await this.discover();
+        if (this.discoveryPending) await this.discover(this.discoveryNative);
         await this.drainMetadata();
         if (!this.queue.size) { await this.flush(); continue; }
         const nativeId = this.queue.values().next().value; this.queue.delete(nativeId);
-        try { await this.collect(nativeId); } catch { this.gap("readerFailure"); this.unavailable = true; break; }
+        const native = this.refreshOwners.has(nativeId) ? this.refreshOwners.get(nativeId) : this.nativeContext?.();
+        this.refreshOwners.delete(nativeId);
+        try { await this.collect(nativeId, native); } catch { this.gap("readerFailure"); this.unavailable = true; break; }
         await yieldLoop();
       }
       if (!this.unavailable) await this.prune();
     } catch { this.unavailable = true; this.gap("indexUnavailable"); }
   }
-  async sourceFile(nativeId, state) {
+  async sourceFile(nativeId, state, native) {
     if (state.resolveFailed && this.now() - state.resolveAttemptAt < 60000) throw new Error("Current source unresolved");
     let candidate = state.file ? path.join(this.home, state.file) : null;
     if (!candidate || !state.resolvedAt || this.now() - state.resolvedAt >= 60000) {
-      state.resolveAttemptAt = this.now(); state.resolveFailed = true;
-      candidate = await this.resolveSource(nativeId);
+      try { candidate = await this.resolveSource(nativeId, ...(this.nativeContext ? [native] : [])); }
+      catch (error) {
+        if (error.code !== "AI_USAGE_TARGET_CHANGED") { state.resolveAttemptAt = this.now(); state.resolveFailed = true; }
+        throw error;
+      }
+      state.resolveAttemptAt = this.now(); state.resolveFailed = !candidate;
       if (!candidate) throw new Error("Current source unresolved");
-      state.resolvedAt = this.now(); state.resolveFailed = false;
+      state.resolvedAt = this.now();
     }
     if (!await fs.access(candidate).then(() => true, () => false)) candidate = path.join(this.home, "archived_sessions", path.basename(candidate));
     if (candidate && (await fs.lstat(candidate)).isSymbolicLink()) throw new Error("Symlink source");
@@ -430,12 +452,16 @@ class OfficeTokenUsage {
     if (metadata?.id !== nativeId || metadata.cli_version !== VERSION) { state.version = metadata?.id === nativeId ? "unsupported" : "unknown"; await handle.close(); throw new Error("Source identity/version mismatch"); }
     return { handle, stat, relative };
   }
-  async collect(nativeId) {
+  async collect(nativeId, native) {
     if (this.sources[nativeId]?.parentNativeThreadId && !this.known().has(this.sources[nativeId].parentNativeThreadId) || !this.known().has(nativeId) && !this.sources[nativeId]?.helperKind) { this.gap("unmappedNativeSource"); return; }
     if (!this.sources[nativeId] && Object.keys(this.sources).length >= 2048) { this.gap("sourceLimit"); return; }
     const state = this.sources[nativeId] ||= { offset: 0, gaps: {} };
     let source;
-    try { source = await this.sourceFile(nativeId, state); } catch { state.status = state.version === "unsupported" ? "unsupported" : "unavailable"; this.gap("sourceUnavailable", state); return; }
+    try { source = await this.sourceFile(nativeId, state, native); }
+    catch (error) {
+      if (error.code !== "AI_USAGE_TARGET_CHANGED") { state.status = state.version === "unsupported" ? "unsupported" : "unavailable"; this.gap("sourceUnavailable", state); }
+      return;
+    }
     const { handle, stat, relative } = source;
     try {
       const inode = `${stat.dev}:${stat.ino}`;
@@ -656,10 +682,12 @@ class OfficeTokenUsage {
     if (!match || !Number.isSafeInteger(Number(match[2]))) throw new Error("Invalid usage cursor");
     return { id: match[1], offset: Number(match[2]), query: match[3] };
   }
-  async detail(p) {
+  async detail(p, { guard, scope, native } = {}) {
     const saved = p?.cursor || p?.snapshot ? this.snapshots.get(this.decodeCursor(p.cursor || p.snapshot).id) : null;
+    if (saved && saved.scope !== scope) throw new Error("Usage page expired. Refresh the detail.");
     const query = parameters(p?.window === "rolling24h" && p.end === undefined && saved?.window ? { ...p, end: saved.window.end } : p, this.now()); await this.init();
-    if (p.refresh && !p.cursor && !p.snapshot) this.refresh();
+    guard?.();
+    if (p.refresh && !p.cursor && !p.snapshot) this.refresh(native);
     const fingerprint = JSON.stringify(query), baseFingerprint = JSON.stringify({ schemaVersion: query.schemaVersion, date: query.date, timeZone: query.timeZone, window: query.window, agentId: query.agentId, configuredModel: query.configuredModel, taskId: query.taskId });
     for (const [key, value] of this.snapshots) if (value.expires < this.now()) this.snapshots.delete(key);
     let snapshot, snapshotId, offset = 0;
@@ -687,6 +715,7 @@ class OfficeTokenUsage {
       for (const siblings of turns.values()) siblings.sort((a, b) => a.observedAt.localeCompare(b.observedAt) || a.source.ordinal - b.source.ordinal);
       snapshot = { baseFingerprint, window: query.window, filterRows, rows, turns, bindings, summary: purposeSummary(rows, this.purposesRecordedFrom), expires: this.now() + 300000 };
       if (query.schemaVersion === 1) snapshot.summary.purposes = snapshot.summary.purposes.filter(bucket => bucket.id !== "dictation");
+      snapshot.scope = scope;
       snapshotId = crypto.randomBytes(16).toString("hex"); this.snapshots.set(snapshotId, snapshot);
       while (this.snapshots.size > 8) this.snapshots.delete(this.snapshots.keys().next().value);
     }

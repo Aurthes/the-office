@@ -29,8 +29,8 @@ function UsageWindow({ value }: { value: QuotaWindow | null }) {
   </div>;
 }
 
-export function AiCenterDashboard({ open, onClose, client, connected, onOpenSession }: {
-  onOpenSession?: (id: string) => void; open: boolean; onClose: () => void; client?: Pick<GatewayClient, "call">; connected: boolean;
+export function AiCenterDashboard({ open, onClose, client, connected, onOpenSession, resetAttemptIds }: {
+  onOpenSession?: (id: string) => void; open: boolean; onClose: () => void; client?: Pick<GatewayClient, "call">; connected: boolean; resetAttemptIds?: Map<string, string>;
 }) {
   const t = useUiText(), dialog = useRef<HTMLDialogElement>(null);
   const [snapshot, setSnapshot] = useState<AiCenterSnapshot | null>(null), [loading, setLoading] = useState(false);
@@ -70,7 +70,8 @@ export function AiCenterDashboard({ open, onClose, client, connected, onOpenSess
   }, [open, client, connected, advanceWindow, acceptWindow]);
   const dayButton = useRef<HTMLButtonElement | null>(null);
   const close = () => { setDetailDate(null); setPurposeEntry(null); onClose(); };
-  const resetAttempts = useRef(new Map<string, string>()), resetInFlight = useRef(false);
+  const localResetAttempts = useRef(new Map<string, string>()), resetInFlight = useRef(false);
+  const resetAttempts = resetAttemptIds ?? localResetAttempts.current;
   const [pendingReset, setPendingReset] = useState<string | null>(null);
   const [resetFeedback, setResetFeedback] = useState<{ text: string; error: boolean } | null>(null);
   useEffect(() => {
@@ -93,8 +94,10 @@ export function AiCenterDashboard({ open, onClose, client, connected, onOpenSess
       finally { pending = false; if (!stopped) setLoading(false); }
     };
     void load();
-    const timer = setInterval(() => { if (document.visibilityState === "visible") void load(); }, 60_000);
-    return () => { stopped = true; clearInterval(timer); };
+    const visible = () => { if (document.visibilityState === "visible") void load(); };
+    const timer = setInterval(visible, 60_000);
+    document.addEventListener("visibilitychange", visible);
+    return () => { stopped = true; clearInterval(timer); document.removeEventListener("visibilitychange", visible); };
   }, [open, client, connected, refresh]);
   const data = snapshot?.providers.find(provider => provider.id === providerId) || snapshot?.providers[0];
   const plan = data?.account?.plan || data?.limits?.find(bucket => bucket.plan)?.plan;
@@ -108,15 +111,15 @@ export function AiCenterDashboard({ open, onClose, client, connected, onOpenSess
       setResetFeedback({ text: "This coupon has expired. Refreshing inventory.", error: false });
       setRefresh(value => value + 1); return;
     }
-    const idempotencyKey = resetAttempts.current.get(coupon.id) || crypto.randomUUID();
-    resetAttempts.current.set(coupon.id, idempotencyKey);
+    const idempotencyKey = resetAttempts.get(coupon.id) || crypto.randomUUID();
+    resetAttempts.set(coupon.id, idempotencyKey);
     resetInFlight.current = true; setPendingReset(coupon.id); setResetFeedback(null);
     try {
       const result = await client.call<ResetCreditResult>("office.resetCredit.consume", { creditId: coupon.id, idempotencyKey });
       const messages = { reset: "Quota reset applied.", alreadyRedeemed: "This reset was already applied.",
         nothingToReset: "No quota window is eligible for a reset. No coupon was used.", noCredit: "No reset coupon is available. Refreshing inventory." };
       if (!Object.hasOwn(messages, result?.outcome)) throw new Error("Unknown reset result");
-      resetAttempts.current.delete(coupon.id);
+      resetAttempts.delete(coupon.id);
       setResetFeedback({ text: messages[result.outcome], error: false });
       // Read the provider's new limits and inventory; never invent a new balance.
       setRefresh(value => value + 1);

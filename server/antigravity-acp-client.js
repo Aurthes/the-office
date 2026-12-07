@@ -4,15 +4,18 @@ const os = require("node:os");
 const { spawn } = require("node:child_process");
 const { createInterface } = require("node:readline");
 
+// Use agy's normal login store, not Office credentials or ambient API keys.
+function antigravityEnvironment() {
+  return Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+    ["HOME", "USER", "LOGNAME", "SHELL", "PATH", "TMPDIR", "LANG"].includes(key) || key.startsWith("LC_")));
+}
+
 class AntigravityAcpClient {
   constructor(command, onMessage, onClose) {
     this.pending = new Map();
     this.next = 0;
     this.failure = null;
-    // Keep Office service credentials and ambient provider API keys out of the
-    // agent process. Google account login comes from agy's normal account store.
-    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
-      ["HOME", "USER", "LOGNAME", "SHELL", "PATH", "TMPDIR", "LANG"].includes(key) || key.startsWith("LC_")));
+    const env = antigravityEnvironment();
     const child = this.child = spawn(command, ["acp", "--sandbox"], { cwd: os.homedir(), env, stdio: ["pipe", "pipe", "ignore"] });
     this.exited = new Promise(resolve => { child.once("close", resolve); });
     child.on("error", error => this.disconnect(error));
@@ -64,4 +67,4 @@ class AntigravityAcpClient {
   async close() { this.disconnect(new Error("Office is stopping")); await this.exited; }
 }
 
-module.exports = { AntigravityAcpClient };
+module.exports = { AntigravityAcpClient, antigravityEnvironment };

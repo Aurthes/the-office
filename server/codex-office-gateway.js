@@ -130,8 +130,9 @@ store = new CodexOfficeStore(directory, native, changed, id => Boolean(voice?.ac
 store.ensureCeo();
 tokenUsage = new OfficeTokenUsage({ directory, home: nativeHome, sessions: () => store.data.sessions,
   tasks: () => todos?.rows || new Map(), nativeVersion: null, runtimePending: true,
-  listSources: p => requireCodex().call("thread/list", p),
-  resolveSource: async threadId => (await requireCodex().call("thread/read", { threadId, includeTurns: false })).thread?.path,
+  nativeContext: () => codexUsageNative(),
+  listSources: (p, native) => codexUsageCall(native, "thread/list", p),
+  resolveSource: async (threadId, native) => (await codexUsageCall(native, "thread/read", { threadId, includeTurns: false })).thread?.path,
 });
 if (tokenUsage.management.enabled) {
   for (const item of fixedInventory(nativeWorkflow, TASK_WORKFLOW)) tokenUsage.management.record({ kind: "inventory", operation: "suppliedToNative", ...item });
@@ -221,7 +222,8 @@ const runtime = new OfficeSessionRuntime(store, selectedBackend, openSelectedRun
     const key = JSON.stringify(state);
     if (key === lastRuntimeStatus) return;
     lastRuntimeStatus = key;
-    broadcast("office.runtime.changed", { ...state, settingsTarget: settingsTarget() });
+    const target = settingsTarget();
+    broadcast("office.runtime.changed", { ...state, settingsTarget: target, usageTarget: target });
     stream?.refresh(); changed();
     if (state.target.ready) setImmediate(() => void delivery?.flush().catch(error => console.warn("Office Inbox:", error.message)));
   },
@@ -297,6 +299,43 @@ function settingsRoute(p, write = false) {
     if (write) refresh.assertAvailable(p.threadId);
   };
   return { target, guard };
+}
+function usageUnavailable() {
+  return Object.assign(new Error("The AI Center backend changed or is not ready."), { code: "AI_USAGE_TARGET_CHANGED" });
+}
+function codexUsageNative() {
+  const target = runtime.settingsTarget();
+  return target.ready && target.provider === "codex" ? target.adapter?.native ?? null : null;
+}
+async function codexUsageCall(client, method, params) {
+  if (!client || client !== codexUsageNative()) throw usageUnavailable();
+  try { return await client.call(method, params); }
+  finally { if (client !== codexUsageNative()) throw usageUnavailable(); }
+}
+function usageScope(params, provider) {
+  const selected = runtime.settingsTarget(), target = settingsTarget(selected);
+  const guard = () => {
+    const current = runtime.settingsTarget();
+    if (!current.ready || current.adapter !== selected.adapter || current.provider !== target.provider ||
+        provider && provider !== current.provider ||
+        params.targetRevision != null && params.targetRevision !== target.revision ||
+        params.provider != null && params.provider !== target.provider) throw usageUnavailable();
+  };
+  guard();
+  return { target, adapter: selected.adapter, guard };
+}
+const usageOverviewPending = new WeakMap();
+function usageOverview(adapter, provider) {
+  if (usageOverviewPending.has(adapter)) return usageOverviewPending.get(adapter);
+  const pending = Promise.resolve(provider === "codex" ? readAiCenter(adapter.native) : adapter.quota?.() ?? { status: "unavailable" })
+    .finally(() => { if (usageOverviewPending.get(adapter) === pending) usageOverviewPending.delete(adapter); });
+  usageOverviewPending.set(adapter, pending);
+  return pending;
+}
+async function withUsageTarget(params, provider, read) {
+  const scope = usageScope(params, provider);
+  try { return await read(scope); }
+  finally { scope.guard(); }
 }
 const runtimeSnapshot = (id, since) => ({ ...runtime.snapshot(id, since), capabilities: runtime.capabilities(id), settingsTarget: settingsTarget() });
 stream = new OfficeSessionStream({ attach: id => runtime.attach(id), snapshot: runtimeSnapshot });
@@ -568,10 +607,17 @@ const methods = {
   "office.notifications.subscribe": async (p, ws) => notifications.subscribe(await browserIdentity(ws), p.subscription),
   "office.notifications.unsubscribe": async (_p, ws) => notifications.unsubscribe(await browserIdentity(ws)),
   "office.notifications.detail": async (p, ws) => notifications.detail(await browserIdentity(ws), p.notificationId),
-  "office.usage": () => native ? readAiCenter(native) : { fetchedAt: new Date().toISOString(), providers: [] },
-  "office.usage.detail": p => tokenUsage.detail(p),
+  "office.usage": p => withUsageTarget(p, null, ({ adapter, target }) => usageOverview(adapter, target.provider)),
+  "office.usage.detail": p => withUsageTarget(p, "codex", ({ target, adapter, guard }) => {
+    const { provider: _provider, targetRevision: _revision, ...query } = p;
+    return tokenUsage.detail(query, { scope: target.revision, guard, native: adapter.native });
+  }),
   "office.usage.management.observe": p => tokenUsage.management.fromMcp(p.events),
-  "office.resetCredit.consume": p => { requireCodex(); return consumeOpenAiResetCredit(native, p); },
+  "office.resetCredit.consume": p => withUsageTarget(p, "codex", async ({ adapter }) => {
+    const result = await consumeOpenAiResetCredit(adapter.native, p);
+    usageOverviewPending.delete(adapter);
+    return result;
+  }),
   "schedule.list": p => { scheduleInput(p); return { ...schedules.list(), sessions: store.list().map(({ id, name, project }) => ({ id, name, project })) }; },
   "schedule.create": p => store.once(p, () => ({ id: schedules.create(scheduleInput(p)).task.id })),
   "schedule.update": p => store.once(p, () => ({ id: schedules.update(scheduleInput(p)).task.id })),
@@ -595,7 +641,7 @@ const methods = {
     void delegation.flush().catch(error => console.warn("Backend release delivery recovery:", error.message));
     return released;
   },
-  "office.runtime.status": () => runtime.status(),
+  "office.runtime.status": () => ({ ...runtime.status(), usageTarget: settingsTarget() }),
   "office.runtime.select": p => runtime.select(p.provider),
   "office.snapshot": async () => { await restoredSessionStates; const listed = agents(); return { defaultId: (listed.find(row => runtime.forId(row.id).ready()) || listed[0])?.id, mainKey: "main", agents: listed, projects: store.projects(), creationAvailable: runtime.ready(), runtimeProviders: runtime.providers() }; },
   "agents.list": async () => methods["office.snapshot"](),
@@ -810,7 +856,7 @@ wss.on("connection", (ws, req) => {
       const unsent = frame.method === "session.send" && !Object.hasOwn(frame.params || {}, "actorId") &&
         error.nativeDispatchPrevented === true;
       const code = unsent ? "SESSION_SEND_NOT_DISPATCHED" :
-        ["SESSION_REFRESHING", "SESSION_REFRESH_CANCELLED", "SESSION_REFRESH_INVALID", "SESSION_VERSION_CHANGED", "RUNTIME_FEATURE_UNAVAILABLE", "INVALID_PARAMS", "USER_SEND_CONFLICT"].includes(error.code) ? error.code : "UNAVAILABLE";
+        ["SESSION_REFRESHING", "SESSION_REFRESH_CANCELLED", "SESSION_REFRESH_INVALID", "SESSION_VERSION_CHANGED", "RUNTIME_FEATURE_UNAVAILABLE", "AI_USAGE_TARGET_CHANGED", "INVALID_PARAMS", "USER_SEND_CONFLICT"].includes(error.code) ? error.code : "UNAVAILABLE";
       send({ type: "res", id: frame.id, ok: false, error: { code, message: error.message } });
     }
   });

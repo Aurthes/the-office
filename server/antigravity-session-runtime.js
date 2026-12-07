@@ -8,6 +8,7 @@ const { TextDecoder } = require("node:util");
 const { resolveUpload, MAX_ATTACHMENTS } = require("./codex-session-uploads");
 const { referenceForPath } = require("./codex-session-assets");
 const { AntigravityAcpClient } = require("./antigravity-acp-client");
+const { readAntigravityQuota } = require("./antigravity-quota");
 const { unavailable } = require("./office-session-runtime");
 
 const MAX_SUBAGENT_ACTIVITIES = 20;
@@ -107,6 +108,11 @@ class AntigravitySessionRuntime {
     const enabled = this.ready();
     return { send: enabled, stop: enabled, queue: enabled, approvals: enabled,
       nativeConversationTools: false, subagents: true, queueWhenIdle: true, schedules: enabled, voice: false, dictation: false };
+  }
+  quota() {
+    if (!this.settingsReady()) return { status: "unavailable" };
+    if (!this.quotaPending) this.quotaPending = readAntigravityQuota(this.command).finally(() => { this.quotaPending = null; });
+    return this.quotaPending;
   }
   settingsReady() { return this.ready() && Boolean(this.wire && !this.wire.failure); }
   modelCatalog() {
