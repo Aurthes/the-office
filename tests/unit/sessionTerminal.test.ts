@@ -1,6 +1,9 @@
 import { createElement } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+// Load the full panel before any case starts so a timed-out import cannot
+// resume later and mount a second panel after cleanup.
+import { ExistingSessionPanel } from "@/features/office/components/ExistingSessionPanel";
 import { SessionTerminal } from "@/features/office/components/SessionTerminal";
 import { RetainedSessionPanels } from "@/features/office/components/RetainedSessionPanels";
 import type { SessionClient } from "@/features/office/components/SessionControls";
@@ -88,7 +91,7 @@ it("reclaims the output stream after returning while an old subscription respons
   await waitFor(() => expect(screen.getByRole("button", { name: "Tab" })).toBeEnabled());
   expect(owner).toBe("A");
 });
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 it.each([["Tab", "\t"], ["Esc", "\x1b"], ["Ctrl C", "\x03"]])(
   "returns focus to terminal input after tapping %s so the next paste reaches the terminal",
@@ -295,7 +298,6 @@ it("reopens an already visible exited terminal for a new click and never replays
 it.each(["running", "empty", "cancelled"] as const)("Run from an assistant fence uses the workspace terminal exactly once (%s)", async mode => {
   const confirm = vi.spyOn(window, "confirm").mockReturnValue(mode !== "cancelled");
   let shell = mode === "running" ? { handle: "owned", running: true, exitCode: null, offset: 0, dataBase64: "" } : null;
-  const { ExistingSessionPanel } = await import('@/features/office/components/ExistingSessionPanel');
   const content = "```sh\nprintf '你好'\n```";
   const call = vi.fn(async (method: string) => {
     if (method === 'session.inspect') return { id: 'A', name: 'Fixture', workspace: '/tmp', project: 'Fixture', status: 'idle', controlsAvailable: true, terminalAvailable: true };
@@ -310,6 +312,7 @@ it.each(["running", "empty", "cancelled"] as const)("Run from an assistant fence
   render(createElement(ExistingSessionPanel, { client: { call }, threadId: 'A', connected: true, onOpenWorkspace }));
   const button = await screen.findByRole('button', { name: 'Run in terminal' });
   expect(screen.getAllByRole('button', { name: 'Run in terminal' })).toHaveLength(1);
+  expect(screen.getByRole('article', { name: 'Assistant' })).toContainElement(button);
   expect(call.mock.calls.filter(([m]) => m.startsWith('session.terminal.'))).toHaveLength(0);
   fireEvent.click(button);
   expect(onOpenWorkspace).toHaveBeenCalledOnce();
@@ -318,7 +321,7 @@ it.each(["running", "empty", "cancelled"] as const)("Run from an assistant fence
   else expect(confirm).not.toHaveBeenCalled();
   if (mode === "cancelled") {
     expect(call.mock.calls.filter(([m]) => ["session.terminal.start", "session.terminal.write"].includes(m))).toHaveLength(0);
-    confirm.mockRestore(); return;
+    return;
   }
   await waitFor(() => expect(call.mock.calls.filter(([m]) => m === 'session.terminal.write')).toHaveLength(1));
   const params = (call.mock.calls.find(([m]) => m === 'session.terminal.write') as unknown as [string, { threadId: string; handle: string; dataBase64: string }])[1];
@@ -327,5 +330,4 @@ it.each(["running", "empty", "cancelled"] as const)("Run from an assistant fence
   const starts = call.mock.calls.filter(([m]) => m === 'session.terminal.start');
   if (mode === "running") expect(starts).toHaveLength(0);
   else expect(starts).toEqual([["session.terminal.start", { threadId: "A", handle: undefined, confirmLocalShell: true }]]);
-  confirm.mockRestore();
 });
