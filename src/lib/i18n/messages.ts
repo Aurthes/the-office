@@ -1846,6 +1846,8 @@ export const ZH_CN: Record<string, string> = {
   "Read question context": "查看了问题上下文",
   "Checked source changes": "检查了源码改动",
   "Inspected source history": "查看了源码历史",
+  "Managing worktrees": "正在管理工作树",
+  "Managed worktrees": "管理了工作树",
   "Staged source changes": "暂存了源码改动",
   "Committed source changes": "提交了源码改动",
   "Published source changes": "发布了源码改动",
