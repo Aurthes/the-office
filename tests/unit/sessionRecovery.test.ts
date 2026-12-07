@@ -95,3 +95,90 @@ it("shows the original Codex policy error even when the core supplies additional
   expect(f.props.onRecoveryChange).toHaveBeenLastCalledWith("Model request failed");
   expect(screen.queryByRole("button", { name: "Reconnect" })).toBeNull();
 });
+
+it("renders Antigravity rate_limited and action_required modelRecovery once in a red alert with rose ! status", async () => {
+  const f = fixture("agy-non-retryable");
+  const quotaMessage = "Antigravity quota limit reached. Try again later.";
+  await act(async () => f.push({
+    activeTurnId: null,
+    turnStatus: "failed",
+    stopped: false,
+    error: quotaMessage,
+    capabilities: { send: true, stop: true, approvals: true, nativeConversationTools: false },
+    modelRecovery: {
+      layer: "model",
+      turnId: "t-quota",
+      phase: "rate_limited",
+      code: "rate_limited",
+      message: quotaMessage,
+      willRetry: false,
+      attempt: null,
+      maxAttempts: null,
+      nextRetryAt: null,
+    },
+  }));
+  const status = screen.getByRole("status");
+  expect(status).toHaveTextContent("!Model · Rate or usage limit");
+  expect(status).toHaveClass("text-rose-300");
+  expect(f.view.container.querySelectorAll("[data-session-recovery]")).toHaveLength(1);
+  expect(screen.getAllByRole("alert")).toHaveLength(1);
+  expect(screen.getByRole("alert")).toHaveClass("text-rose-200");
+  expect(screen.getAllByText(quotaMessage)).toHaveLength(1);
+  expect(screen.getByRole("button", { name: "Continue interrupted task" })).toBeEnabled();
+
+  const authMessage = "Sign in to Antigravity before sending.";
+  await act(async () => f.push({
+    activeTurnId: null,
+    turnStatus: "failed",
+    stopped: false,
+    error: authMessage,
+    capabilities: { send: true, stop: true, approvals: true, nativeConversationTools: false },
+    modelRecovery: {
+      layer: "model",
+      turnId: "t-auth",
+      phase: "action_required",
+      code: "unauthorized",
+      message: authMessage,
+      willRetry: false,
+      attempt: null,
+      maxAttempts: null,
+      nextRetryAt: null,
+    },
+  }));
+  const authStatus = screen.getByRole("status");
+  expect(authStatus).toHaveTextContent("!Model · Sign-in or access needs attention");
+  expect(authStatus).toHaveClass("text-rose-300");
+  expect(screen.getAllByRole("alert")).toHaveLength(1);
+  expect(screen.getAllByText(authMessage)).toHaveLength(1);
+});
+
+it("prioritizes faultLabel over turnStatus failed and uses amber ! only while actively waiting to retry", async () => {
+  const f = fixture("fault-priority");
+  await act(async () => f.push({
+    activeTurnId: null,
+    turnStatus: "failed",
+    error: "Upstream error",
+    retryAt: Date.now() + 15000,
+    retrying: true,
+    retryAttempt: 2,
+    retryMaxAttempts: 3,
+  }));
+  const waitingStatuses = screen.getAllByRole("status");
+  expect(waitingStatuses[0]).toHaveTextContent("!Office · Retrying the session…");
+  expect(waitingStatuses[0]).toHaveClass("text-amber-200");
+  expect(screen.getByText(/^Retrying the session…/)).toBeInTheDocument();
+  expect(screen.getByText(/Attempt 2 of 3/)).toBeInTheDocument();
+
+  await act(async () => f.push({
+    activeTurnId: null,
+    turnStatus: "failed",
+    error: "Upstream error",
+    retryAt: null,
+    retrying: false,
+    retryExhausted: true,
+  }));
+  const exhaustedStatus = screen.getByRole("status");
+  expect(exhaustedStatus).toHaveTextContent("!Office · Automatic retry failed");
+  expect(exhaustedStatus).toHaveClass("text-rose-300");
+  expect(screen.getByRole("alert")).toHaveTextContent("Automatic retry stopped after 3 attempts.");
+});
