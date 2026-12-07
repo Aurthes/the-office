@@ -12,6 +12,14 @@ const { readAntigravityQuota } = require("./antigravity-quota");
 const { unavailable } = require("./office-session-runtime");
 const { autoOfficePermission } = require("./office-tool-permissions");
 const { workAction, currentWorkActivity } = require("./codex-work-activity");
+const {
+  RETRY_DELAY_MS,
+  MAX_AUTO_RETRIES,
+  isNonRetryableModelIssue,
+  sessionStatus,
+  recoverySnapshot,
+  OfficeAutoRetryScheduler,
+} = require("./office-session-recovery");
 
 const MAX_SUBAGENT_ACTIVITIES = 20;
 const QUEUE_MODES = Object.freeze([
@@ -74,19 +82,82 @@ function defaultAccessMode(row, choices = []) {
   return null;
 }
 
+const AGY_AUTH_WARNING_RE = /\b(sign\s*in|log\s*in|logged\s*out|authentication\s+(required|failed|expired)|not\s+authenticated|unauthenticated|unauthorized|session\s+expired|invalid\s+credentials|re-?authenticate)\b/i;
+const AGY_QUOTA_WARNING_RE = /\b(individual\s+quota|quota\s+(reached|exceeded|limit|exhausted)|rate\s*limit(\s+reached|\s+exceeded|\s+hit)?|too\s+many\s+requests|(at|reached|exceeded)\s+capacity|capacity\s+(reached|exceeded|limit)|usage\s+limit(\s+reached|\s+exceeded)?|upgrade\s+your\s+subscription)\b/i;
+
+function classifyAntigravityWarning(turn) {
+  const chunks = [...(turn?.chunks?.values?.() || [])].filter(item => typeof item?.content === "string" && item.content.trim());
+  const finalChunk = chunks.at(-1);
+  if (!finalChunk) return null;
+  const trimmed = finalChunk.content.trim();
+  if (!trimmed || trimmed.length > 400 || trimmed.includes("\n\n") || trimmed.includes("```") || trimmed.split("\n").length > 2) return null;
+  const match = /^⚠\uFE0F?\s+(.+)$/s.exec(trimmed);
+  if (!match) return null;
+  const body = match[1];
+  if (AGY_AUTH_WARNING_RE.test(body)) {
+    return { phase: "action_required", code: "auth_required", message: trimmed };
+  }
+  if (AGY_QUOTA_WARNING_RE.test(body)) {
+    const code = /rate\s*limit|too\s+many\s+requests/i.test(body) ? "rate_limited"
+      : /capacity/i.test(body) ? "capacity_exceeded" : "quota_exceeded";
+    return { phase: "rate_limited", code, message: trimmed };
+  }
+  return null;
+}
+
 class AntigravitySessionRuntime {
   id = "antigravity";
   label = "Antigravity";
   templates = false;
-  constructor({ command, directory, store, publish, disconnected, mcpForSession, replyContext, taskScope, instructions, workContext, mcpServers = [], queueUser = null, hasQueued = null, queuedReceipt = null }) {
+  constructor({ command, directory, store, publish, disconnected, mcpForSession, replyContext, taskScope, instructions, workContext, mcpServers = [], queueUser = null, hasQueued = null, queuedReceipt = null, maintenanceHeld = () => false, canRetry = null, resumed = null, retryDelayMs = RETRY_DELAY_MS, maxAutoRetries = MAX_AUTO_RETRIES }) {
     this.command = command;
     this.directory = path.join(directory, "antigravity");
     this.store = store;
     this.publish = publish; this.disconnected = disconnected;
-    Object.assign(this, { mcpServers, mcpForSession, replyContext, taskScope, instructions, workContext, queueUser, hasQueued, queuedReceipt });
+    Object.assign(this, { mcpServers, mcpForSession, replyContext, taskScope, instructions, workContext, queueUser, hasQueued, queuedReceipt, maintenanceHeld, canRetry, resumed });
     this.sessions = new Map();
     this.joined = new Map();
     this.byNative = new Map();
+    this.closed = false;
+    this.scheduler = new OfficeAutoRetryScheduler({
+      delayMs: retryDelayMs,
+      maxAttempts: maxAutoRetries,
+      readRecovery: id => this.data(this.store.get(id)).recovery,
+      saveRecovery: (id, patch) => {
+        const row = this.store.get(id), state = this.data(row);
+        this.saveRecovery(row, state, patch);
+      },
+      maintenanceHeld: id => Boolean(this.maintenanceHeld?.(id)),
+      isBlocked: id => {
+        const state = this.data(this.store.get(id));
+        return Boolean(state.turn || state.approvals.size);
+      },
+      canRetry: async id => {
+        if (this.closed || !this.ready()) return false;
+        const state = this.data(this.store.get(id));
+        if (state.turn || state.approvals.size) return false;
+        return this.canRetry ? Boolean(await this.canRetry(id)) : true;
+      },
+      getLatestTurn: id => {
+        const state = this.data(this.store.get(id));
+        return { id: state.lastTurnId, status: state.turnStatus, active: Boolean(state.turn) };
+      },
+      dispatch: (id, { message, requestId, retry }) => this.send(id, message, requestId, [], { automaticRetry: retry }),
+      onError: (id, error) => {
+        try {
+          const row = this.store.get(id), state = this.data(row);
+          state.error = error.message;
+          try { this.save(state); } catch {}
+          this.update(row, state, true);
+        } catch {}
+      },
+      onChanged: id => {
+        try {
+          const row = this.store.get(id), state = this.data(row);
+          this.update(row, state, true);
+        } catch {}
+      },
+    });
   }
   available() {
     if (!this.command || !path.isAbsolute(this.command)) return false;
@@ -98,11 +169,18 @@ class AntigravitySessionRuntime {
     const file = path.join(this.directory, `${key}.json`);
     const stored = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {};
     const items = stored.items || [], uncertain = items.some(item => item.status === "inProgress");
+    const storedRecovery = stored.recovery && typeof stored.recovery === "object" ? stored.recovery : {};
+    const recovery = {
+      attempts: Number.isSafeInteger(storedRecovery.attempts) && storedRecovery.attempts >= 0 ? storedRecovery.attempts : 0,
+      stopped: Boolean(storedRecovery.stopped ?? stored.stopped),
+      modelIssue: storedRecovery.modelIssue || null,
+    };
     const state = { key, file, nativeId: stored.nativeId, items, epoch: stored.epoch || row.historyEpoch || crypto.randomUUID(),
       version: items.reduce((version, item) => Math.max(version, item.version || 0), 0) + 1,
-      stopped: Boolean(stored.stopped || uncertain), stopVersion: 0, turn: null, approvals: new Map(),
+      recovery, stopVersion: 0, turn: null, approvals: new Map(), uncertain,
+      lastTurnId: stored.lastTurnId || items.at(-1)?.turnId || null,
       subagentActivities: new Map((stored.subagentActivities || []).map(activity => [activity.id, activity])),
-      turnStatus: uncertain ? "failed" : stored.turnStatus,
+      turnStatus: uncertain ? "interrupted" : stored.turnStatus,
       error: uncertain ? "Office restarted before the previous turn was confirmed. It was not resent." :
         stored.error === "Office is stopping" ? OFFICE_CLOSED_REQUEST : stored.error };
     for (const item of items) {
@@ -112,11 +190,23 @@ class AntigravitySessionRuntime {
     this.sessions.set(row.id, state);
     return state;
   }
+  saveRecovery(row, state, patch, { persist = true } = {}) {
+    const next = { ...state.recovery, ...patch };
+    if (JSON.stringify(next) === JSON.stringify(state.recovery)) return false;
+    const resumed = state.recovery.stopped && !next.stopped;
+    state.recovery = next;
+    if (persist) {
+      try { this.save(state); } catch {}
+    }
+    if (resumed) this.resumed?.(row.id);
+    return true;
+  }
   save(state) {
     fs.mkdirSync(this.directory, { recursive: true, mode: 0o700 });
     const next = state.file + ".tmp";
     fs.writeFileSync(next, JSON.stringify({ nativeId: state.nativeId, epoch: state.epoch, items: state.items,
-      turnStatus: state.turnStatus, error: state.error, stopped: state.stopped,
+      lastTurnId: state.lastTurnId, turnStatus: state.turnStatus, error: state.error,
+      stopped: Boolean(state.recovery.stopped), recovery: state.recovery,
       subagentActivities: [...state.subagentActivities.values()] }), { mode: 0o600, flush: true });
     fs.renameSync(next, state.file);
   }
@@ -285,8 +375,10 @@ class AntigravitySessionRuntime {
   activeTurn(id) { return this.sessions.get(id)?.turn?.id; }
   state(id) {
     const state = this.data(this.store.get(id));
-    return { status: state.turn ? "running" : "idle", historyEpoch: state.epoch,
-      activeTurnId: state.turn?.id ?? null, turnKnown: true, stopped: state.stopped,
+    const retrying = Boolean(this.scheduler.getRetry(id));
+    return { status: sessionStatus({ active: Boolean(state.turn), retrying, turnStatus: state.turnStatus }),
+      historyEpoch: state.epoch, activeTurnId: state.turn?.id ?? null, turnKnown: true,
+      stopped: Boolean(state.recovery.stopped), retrying,
       busy: Boolean(state.turn), starting: Boolean(state.turn && !state.turn.client),
       waitingForInput: Boolean(state.approvals.size) };
   }
@@ -373,7 +465,8 @@ class AntigravitySessionRuntime {
       settingsRevision: JSON.stringify([native?.model ?? null, native?.thought.selected?.id ?? null, native?.mode ?? null, this.queueModeOf(row)]),
       activeTurnId: state.turn?.id ?? null, activeTurnStartedAt: state.turn?.startedAt ?? null,
       workActivity: this.workActivity(state),
-      turnStatus: state.turnStatus, error: state.error, stopped: state.stopped,
+      turnStatus: state.turnStatus, error: state.error, stopped: Boolean(state.recovery.stopped),
+      ...recoverySnapshot({ turnStatus: state.turnStatus, retry: this.scheduler.getRetry(id), recovery: state.recovery, maxAttempts: this.scheduler.maxAttempts }),
       items: this.replyContext.decorate(id, items).map(item => ({ ...item })), approvals: [...state.approvals.values()].slice(0, 2).map(({ ui }) => ui),
       approvalCount: state.approvals.size, features: { ...features,
         attachments: Boolean(this.agentCapabilities?.promptCapabilities?.image || this.agentCapabilities?.promptCapabilities?.embeddedContext),
@@ -410,16 +503,19 @@ class AntigravitySessionRuntime {
     }
     if (this.queuedReceipt?.(id, requestId)) return this.enqueueHuman(id, message, requestId, attachments, input);
     if (this.queueModeOf(row) !== "queue") return null;
-    if (!state.turn && (state.stopped || !this.hasQueued?.(id))) return null;
+    if (!state.turn && (state.recovery.stopped || state.uncertain || Boolean(this.scheduler.getRetry(id)) || !this.hasQueued?.(id))) return null;
     if (state.turn?.stopped) throw unavailable("sending while Antigravity is stopping");
     input.guard?.();
     return this.enqueueHuman(id, message, requestId, attachments, input);
   }
   send(id, message, requestId, attachments, options = {}) {
     if (options.references?.length || options.beforeUserSend || options.userSend?.sourcePurpose) throw unavailable("References or special dispatch");
-    const input = { onlyIfIdle: options.onlyIfIdle || options.resumeInterrupted,
-      background: options.onlyIfIdle, context: options.replyContext, trigger: options.usage?.trigger,
-      originalInputs: options.originalInputs, continuation: options.resumeInterrupted, guard: options.dispatchGuard, runtimeDispatch: options };
+    const automaticRetry = options.automaticRetry || null;
+    const input = { onlyIfIdle: Boolean(options.onlyIfIdle || options.resumeInterrupted || automaticRetry),
+      background: Boolean(options.onlyIfIdle && !options.resumeInterrupted && !automaticRetry),
+      automaticRetry,
+      context: options.replyContext, trigger: automaticRetry ? "automaticRetry" : options.usage?.trigger,
+      originalInputs: options.originalInputs, continuation: Boolean(options.resumeInterrupted || automaticRetry), guard: options.dispatchGuard, runtimeDispatch: options };
     const humanQueueable = Boolean(options.userSend && !input.onlyIfIdle && !options.bufferContinuation && this.queueUser);
     if (!attachments?.length) {
       if (humanQueueable) {
@@ -443,6 +539,9 @@ class AntigravitySessionRuntime {
       return this.prompt(id, message, requestId, { ...input, blocks, assets, attachments });
     });
   }
+  enqueueBlocked(id, state) {
+    return Boolean(state.turn || state.recovery.stopped || state.uncertain || this.scheduler.getRetry(id) || isNonRetryableModelIssue(state.recovery.modelIssue));
+  }
   enqueue(id, message, requestId, context, originalInputs, guard, runtimeDispatch) {
     const first = originalInputs?.[0];
     const human = first?.sourceKind === "human";
@@ -453,20 +552,24 @@ class AntigravitySessionRuntime {
     const prevented = text => Object.assign(new Error(text), { nativeDispatchPrevented: true });
     if (!this.ready()) throw prevented("Antigravity on this host is unavailable");
     const state = this.data(this.store.get(id)), stopVersion = state.stopVersion;
-    if (state.turn || state.stopped) throw prevented("Wait for the conversation to become eligible");
+    if (this.enqueueBlocked(id, state)) throw prevented("Wait for the conversation to become eligible");
     return attachmentBlocks(id, attachments, this.agentCapabilities?.promptCapabilities || {}).then(({ blocks, assets }) => {
-      if (state.stopVersion !== stopVersion || state.stopped || state.turn) throw prevented("Wait for the conversation to become eligible");
+      if (state.stopVersion !== stopVersion || this.enqueueBlocked(id, state)) throw prevented("Wait for the conversation to become eligible");
       guard?.();
       return this.prompt(id, message, requestId, { ...input, blocks, assets, attachments });
     });
   }
-  prompt(id, message, requestId, { onlyIfIdle, guard, inbox, human = false, clientId = requestId, context, originalInputs, background, trigger, continuation, runtimeDispatch, blocks = [], assets, attachments = [] } = {}) {
+  prompt(id, message, requestId, { onlyIfIdle, guard, inbox, human = false, clientId = requestId, context, originalInputs, background, automaticRetry = null, trigger, continuation, runtimeDispatch, blocks = [], assets, attachments = [] } = {}) {
     if (!this.ready()) throw unavailable("Antigravity on this host");
     this.validatePromptInput(message, requestId, blocks.length > 0);
     const row = this.store.get(id), state = this.data(row);
     const prevented = message => Object.assign(new Error(message), { nativeDispatchPrevented: true });
-    if (inbox && (state.turn || state.stopped)) throw prevented("Wait for the conversation to become eligible");
-    if (onlyIfIdle && (state.turn || (background && state.stopped))) return { status: "busy" };
+    if (inbox && this.enqueueBlocked(id, state)) throw prevented("Wait for the conversation to become eligible");
+    if (automaticRetry) {
+      if (this.closed || state.turn || state.recovery.stopped || state.approvals.size) return { status: "cancelled" };
+    } else if (onlyIfIdle && (state.turn || (background && (state.recovery.stopped || state.uncertain || Boolean(this.scheduler.getRetry(id)) || isNonRetryableModelIssue(state.recovery.modelIssue))))) {
+      return { status: "busy" };
+    }
     const prior = !inbox && state.items.find(item => item.role === "user" && item.clientId === requestId);
     if (prior) {
       if (prior.content !== message || JSON.stringify(prior.attachments || []) !== JSON.stringify(attachments)) throw Object.assign(new Error("Operation ID conflict"), { code: "USER_SEND_CONFLICT" });
@@ -474,8 +577,12 @@ class AntigravitySessionRuntime {
     }
     if (state.approvals.size) throw unavailable("Steer while Antigravity is waiting for approval");
     if (state.turn?.stopped) throw unavailable("sending while Antigravity is stopping");
+    if (!automaticRetry && !background && !inbox) {
+      this.scheduler.cancelRetry(id, { notify: false });
+      this.scheduler.clearHandled(id);
+    }
     const startedAt = Date.now(), previous = state.turn;
-    const turn = previous || { id: crypto.randomUUID(), startedAt, client: null, stopped: false,
+    const turn = previous || { id: crypto.randomUUID(), startedAt, client: null, stopped: false, disconnected: false, written: false,
       pending: new Set(), sequence: 0, latest: null, chunks: new Map(), tools: new Map(),
       thoughts: [], activeThought: null, activeThoughtKey: null, workMeta: new Map() };
     if (previous) {
@@ -494,14 +601,21 @@ class AntigravitySessionRuntime {
     const confirmed = handoff || background && trigger !== "schedule" && !inbox
       ? new Promise((resolve, reject) => { operation.confirm = resolve; operation.reject = reject; })
       : null;
-    const before = { turn: state.turn, turnStatus: state.turnStatus, error: state.error, stopped: state.stopped };
-    state.turn = turn; state.items.push(input); state.turnStatus = "inProgress"; state.error = null; state.stopped = false;
+    const wasStopped = state.recovery.stopped;
+    const before = { turn: state.turn, turnStatus: state.turnStatus, error: state.error, uncertain: state.uncertain, lastTurnId: state.lastTurnId, recovery: { ...state.recovery } };
+    state.turn = turn; state.lastTurnId = turn.id; state.items.push(input); state.turnStatus = "inProgress"; state.error = null; state.uncertain = false;
+    if (automaticRetry) {
+      state.recovery = { ...state.recovery, modelIssue: null };
+    } else if (!background && !inbox) {
+      state.recovery = { ...state.recovery, attempts: 0, stopped: false, modelIssue: null };
+    }
     try { this.save(state); }
     catch (error) {
       state.items.pop(); Object.assign(state, before);
       if (inbox) throw prevented(error.message);
       throw error;
     }
+    if (wasStopped && !state.recovery.stopped) this.resumed?.(row.id);
     turn.pending.add(operation);
     turn.activeThought = null; turn.activeThoughtKey = null;
     this.update(row, state, true);
@@ -535,6 +649,7 @@ class AntigravitySessionRuntime {
         ...(operation.originalInputs?.length ? ["Original Office message identities: " + JSON.stringify(operation.originalInputs.map(({ uid, sourceKind, senderId }) => ({ uid, sourceKind, senderId })))] : [])];
       operation.runtimeDispatch?.onDispatch?.();
       written = true;
+      turn.written = true;
       const response = await turn.client.call("session/prompt",
         { sessionId: state.nativeId, prompt: [{ type: "text", text: text.join("\n\n") }, ...operation.blocks] }, 0);
       if (!stopReasons.has(response.stopReason)) throw new Error("Antigravity returned no recognized prompt outcome");
@@ -549,13 +664,13 @@ class AntigravitySessionRuntime {
       operation.reject?.(error);
       if (!written) error.nativeDispatchPrevented = true;
       if (!turn.stopped) state.error = error.message;
-      // Losing the wire leaves native execution unknown. Explicit human input
-      // can resume it later; pending Agent originals are held in the Inbox.
-      if (written && turn.client.failure) state.stopped = true;
+      // Losing the wire leaves native execution interrupted and recoverable via
+      // Continue ("Continue where you left off."), never replaying the original input.
+      if (turn.client?.failure || !this.wire || this.wire.failure) turn.disconnected = true;
       if (!written && guard) state.items.splice(state.items.indexOf(operation.input), 1);
     } finally {
       turn.pending.delete(operation);
-      operation.input.status = result ? (result.stopReason === "cancelled" ? "interrupted" : "completed") : "failed";
+      operation.input.status = result ? (result.stopReason === "cancelled" ? "interrupted" : "completed") : (turn.disconnected ? "interrupted" : "failed");
       if (!result && !operation.confirmed && !operation.inbox) {
         operation.input.delivery = written && turn.client?.failure ? "unknown" : "failed";
       }
@@ -593,30 +708,70 @@ class AntigravitySessionRuntime {
   }
   finish(row, state, turn) {
     const reason = turn.latest?.reason;
-    const status = reason === "cancelled" || (turn.stopped && !reason && !turn.client?.failure) ? "interrupted"
-      : reason === "end_turn" && !turn.stopped && !turn.client?.failure ? "completed" : "failed";
-    if (status === "failed") {
-      state.stopped = true;
+    const disconnected = Boolean(turn.disconnected || turn.client?.failure);
+    let status;
+    if (disconnected) {
+      status = "interrupted";
+    } else if (reason === "cancelled" || (turn.stopped && !reason)) {
+      status = "interrupted";
+    } else if (reason === "end_turn" && !turn.stopped) {
+      const warning = classifyAntigravityWarning(turn);
+      if (warning) {
+        status = "failed";
+        state.error = warning.message;
+        state.recovery = {
+          ...state.recovery,
+          modelIssue: {
+            layer: "model",
+            turnId: turn.id,
+            phase: warning.phase,
+            code: warning.code,
+            message: warning.message,
+            source: "acp-warning",
+            willRetry: false,
+            attempt: null,
+            maxAttempts: null,
+            nextRetryAt: null,
+          },
+        };
+      } else {
+        status = "completed";
+        state.error = null;
+        state.recovery = { ...state.recovery, attempts: 0, modelIssue: null };
+        this.scheduler.clearHandled(row.id);
+      }
+    } else {
+      status = "failed";
       state.error ||= turn.stopped ? "Antigravity did not confirm cancellation." : `Antigravity ended the turn: ${reason || "unknown result"}.`;
     }
-    if (status === "interrupted") state.stopped = true;
+    state.lastTurnId = turn.id;
     state.turnStatus = status;
+    state.uncertain = Boolean(turn.written && disconnected);
     state.approvals.clear();
     for (const item of [...turn.chunks.values(), ...turn.tools.values(), ...turn.thoughts]) {
       if (item.status === "inProgress") item.status = status;
       item.version = ++state.version;
     }
     state.turn = null;
+    let saveFailed = false;
     try { this.save(state); }
-    catch { state.stopped = true; state.error = "Antigravity result could not be saved. Check the conversation before retrying."; }
+    catch {
+      saveFailed = true;
+      state.recovery = { ...state.recovery, stopped: true };
+      state.error = "Antigravity result could not be saved. Check the conversation before retrying.";
+    }
     this.update(row, state, true);
-    this.publish({ type: "turnEnded", threadId: row.id, turnId: turn.id, status, error: state.error, uncertain: Boolean(turn.client?.failure) });
+    this.publish({ type: "turnEnded", threadId: row.id, turnId: turn.id, status, error: state.error, uncertain: state.uncertain });
+    if (!saveFailed && (status === "failed" || status === "interrupted")) {
+      this.scheduler.scheduleRetry(row.id, { id: turn.id, status });
+    }
   }
   stop(id, turnId) {
     const row = this.store.get(id), state = this.data(row), turn = state.turn;
     if (turnId && turn?.id !== turnId) throw unavailable("Stop for a turn that is no longer running");
     if (turn?.stopped) return { status: "stopping" };
-    state.stopped = true;
+    this.scheduler.cancelRetry(id, { notify: false });
+    state.recovery = { ...state.recovery, stopped: true };
     state.stopVersion++;
     if (turn) turn.stopped = true;
     this.save(state);
@@ -627,6 +782,35 @@ class AntigravitySessionRuntime {
     }
     this.update(row, state, true);
     return { status: turn ? "stopping" : "stopped" };
+  }
+  async recover(id) {
+    const row = this.store.get(id), state = this.data(row);
+    if (state.turn) return;
+    if (state.turnStatus === "failed" || state.turnStatus === "interrupted") {
+      const turnId = state.lastTurnId || state.items.at(-1)?.turnId || `persisted-${state.epoch}`;
+      this.scheduler.scheduleRetry(id, { id: turnId, status: state.turnStatus });
+    }
+  }
+  scheduleRecovery(id) { void this.recover(id); }
+  cancelRecovery(id) { this.scheduler.cancelRetry(id); }
+  recoverAll() {
+    for (const row of this.store.list()) {
+      if (row.runtimeProvider === "antigravity" || this.sessions.has(row.id)) {
+        void this.recover(row.id);
+      }
+    }
+  }
+  async restore(stopping = () => false) {
+    const rows = this.store.list().filter(row => row.runtimeProvider === "antigravity");
+    for (const row of rows) {
+      if (stopping()) break;
+      try {
+        await this.recover(row.id);
+        this.publish({ type: "sessionChanged", threadId: row.id });
+      } catch (error) {
+        console.warn(`Could not restore Antigravity session status ${row.id}: ${error.message}`);
+      }
+    }
   }
   replyApproval(id, requestId, decision) {
     const row = this.store.get(id);
@@ -749,12 +933,19 @@ class AntigravitySessionRuntime {
     this.publish({ type: "subagentActivity", threadId: row.id, activity });
   }
   async closeSession(row) {
+    this.scheduler.cancelRetry(row.id, { notify: false });
+    this.scheduler.clearHandled(row.id);
     const state = this.sessions.get(row.id), client = this.joined.get(state?.key);
     state?.bridge?.close();
     if (!state?.nativeId || !client || client.failure) return;
     await client.call("session/close", { sessionId: state.nativeId }).catch(() => {});
     this.joined.delete(state.key); this.byNative.delete(state.nativeId); this.sessions.delete(row.id);
   }
-  async close() { const wire = this.process; if (wire) await wire.close(); }
+  async close() {
+    this.closed = true;
+    this.scheduler.close();
+    const wire = this.process;
+    if (wire) await wire.close();
+  }
 }
-module.exports = { AntigravitySessionRuntime };
+module.exports = { AntigravitySessionRuntime, classifyAntigravityWarning };

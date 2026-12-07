@@ -1,12 +1,20 @@
 // @vitest-environment node
 import { createRequire } from "node:module";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-const { AntigravitySessionRuntime } = createRequire(import.meta.url)("../../server/antigravity-session-runtime");
-const { AntigravityAcpClient } = createRequire(import.meta.url)("../../server/antigravity-acp-client");
+const require = createRequire(import.meta.url);
+const { AntigravitySessionRuntime, classifyAntigravityWarning } = require("../../server/antigravity-session-runtime");
+const { AntigravityAcpClient } = require("../../server/antigravity-acp-client");
+const { coldAntigravityState } = require("../../server/antigravity-cold-history");
+
+const closers: Array<() => Promise<unknown> | unknown> = [];
+afterEach(async () => {
+  while (closers.length) await closers.pop()?.();
+  vi.useRealTimers();
+});
 
 it("labels a pending ACP request as a previous disconnection when the process closes", async () => {
   const directory = mkdtempSync(join(tmpdir(), "agy-close-message-"));
@@ -46,11 +54,11 @@ it.each(["Office is stopping", "Native permission denied"])("describes a previou
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
 
-it("recovers an inProgress turn as stopped without auto-resending and clears stopped on explicit Continue", async () => {
+it("recovers an inProgress turn as interrupted without auto-resending or marking userStopped, and clears error on explicit Continue", async () => {
   const directory = mkdtempSync(join(tmpdir(), "agy-restart-continue-"));
   try {
     mkdirSync(join(directory, "antigravity"));
-    const row = { id: "chat", workspace: directory, agyBinding: "original-native" }, publish = vi.fn();
+    const row = { id: "chat", workspace: directory, agyBinding: "original-native", runtimeProvider: "antigravity" }, publish = vi.fn();
     const persistedPath = join(directory, "antigravity/original-native.json");
     writeFileSync(persistedPath, JSON.stringify({
       nativeId: "native-id", epoch: "same-history", turnStatus: "inProgress", stopped: false,
@@ -73,18 +81,21 @@ it("recovers an inProgress turn as stopped without auto-resending and clears sto
     const prepare = vi.fn(), record = vi.fn();
     const runtime = new AntigravitySessionRuntime({
       directory, publish,
-      store: { get: () => row, contextPacket: () => ({ contextText: "", questionText: "" }) },
+      store: { get: () => row, list: () => [row], contextPacket: () => ({ contextText: "", questionText: "" }) },
       replyContext: { decorate: (_id: string, items: unknown[]) => items, prepare, record },
       taskScope: () => ({}),
       mcpForSession: () => ({ server: { name: "office" }, close: () => {} }),
     });
+    closers.push(() => runtime.close());
     Object.assign(runtime, { wire, agentCapabilities: capabilities, ready: () => true, client: async () => ({ client: wire, capabilities }) });
 
     const before = runtime.snapshot(row.id, 0);
     expect(before).toMatchObject({
-      connected: true, activeTurnId: null, turnStatus: "failed", stopped: true,
+      connected: true, activeTurnId: null, turnStatus: "interrupted", stopped: false, retryStopped: false,
+      retryAt: null, retrying: false, retryAttempt: 0, retryMaxAttempts: 3, retryExhausted: false, modelRecovery: null,
       error: "Office restarted before the previous turn was confirmed. It was not resent.",
     });
+    expect(runtime.state(row.id)).toMatchObject({ status: "error", stopped: false, retrying: false });
     expect(before.items).toEqual([expect.objectContaining({ id: "prior:user", status: "failed", delivery: "unknown" })]);
     expect(calls).toEqual([]);
     expect(() => runtime.enqueue(row.id, "Background agent message", "bg-1")).toThrow(/Wait for the conversation to become eligible/);
@@ -93,7 +104,7 @@ it("recovers an inProgress turn as stopped without auto-resending and clears sto
 
     const continued = await runtime.send(row.id, "Continue where you left off.", "continue-1", [], { resumeInterrupted: true });
     expect(continued).toMatchObject({ status: "submitted", turnId: expect.any(String) });
-    expect(runtime.snapshot(row.id, 0)).toMatchObject({ activeTurnId: continued.turnId, turnStatus: "inProgress", stopped: false, error: null });
+    expect(runtime.snapshot(row.id, 0)).toMatchObject({ activeTurnId: continued.turnId, turnStatus: "inProgress", stopped: false, retryStopped: false, error: null });
     expect(JSON.parse(readFileSync(persistedPath, "utf8"))).toMatchObject({ stopped: false, turnStatus: "inProgress", error: null });
     await entered;
     expect(prepare).toHaveBeenCalledWith("chat", "continue-1", undefined, "continue");
@@ -101,6 +112,230 @@ it("recovers an inProgress turn as stopped without auto-resending and clears sto
 
     releasePrompt();
     await vi.waitFor(() => expect(runtime.snapshot(row.id, 0)).toMatchObject({ activeTurnId: null, turnStatus: "completed", stopped: false, error: null }));
+    expect(runtime.state(row.id)).toMatchObject({ status: "idle", stopped: false, retrying: false });
     expect(JSON.parse(readFileSync(persistedPath, "utf8"))).toMatchObject({ stopped: false, turnStatus: "completed", error: null });
   } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
+describe("Antigravity shared recovery parity", () => {
+  function setupRuntime(options: { initialPersisted?: Record<string, unknown>; maintenanceHeld?: () => boolean; promptImpl?: (params: Record<string, unknown>, runtime: InstanceType<typeof AntigravitySessionRuntime>, wire: Record<string, unknown>) => Promise<{ stopReason: string }> } = {}) {
+    const directory = realpathSync(mkdtempSync(join(tmpdir(), "agy-shared-recovery-")));
+    mkdirSync(join(directory, "antigravity"), { recursive: true });
+    const row = { id: "11111111-1111-4111-8111-111111111111", workspace: directory, agyBinding: "22222222-2222-4222-8222-222222222222", runtimeProvider: "antigravity" };
+    const persistedPath = join(directory, `antigravity/${row.agyBinding}.json`);
+    if (options.initialPersisted) {
+      writeFileSync(persistedPath, JSON.stringify(options.initialPersisted));
+    }
+    const prompts: Array<Record<string, unknown>> = [];
+    const publish = vi.fn();
+    let runtime!: InstanceType<typeof AntigravitySessionRuntime>;
+    const wire: Record<string, unknown> = {
+      failure: null as Error | null,
+      call: vi.fn(async (method: string, params: Record<string, unknown>) => {
+        if (method === "session/new") return { sessionId: "native-agy", configOptions: [] };
+        if (method === "session/resume") return { sessionId: params.sessionId, configOptions: [] };
+        if (method === "session/prompt") {
+          prompts.push(params);
+          if (options.promptImpl) return options.promptImpl(params, runtime, wire);
+          return { stopReason: "end_turn" };
+        }
+        return {};
+      }),
+      notify: vi.fn(),
+      answer: vi.fn(),
+      reject: vi.fn(),
+    };
+    const capabilities = { sessionCapabilities: { resume: true } };
+    const makeRuntime = () => {
+      const instance = new AntigravitySessionRuntime({
+        directory,
+        publish,
+        maintenanceHeld: options.maintenanceHeld,
+        store: { get: () => row, list: () => [row], contextPacket: () => ({ contextText: "", questionText: "" }) },
+        replyContext: { decorate: (_id: string, items: unknown[]) => items, prepare: vi.fn(), record: vi.fn() },
+        taskScope: () => ({}),
+        mcpForSession: () => ({ server: { name: "office" }, close: () => {} }),
+      });
+      Object.assign(instance, { wire, agentCapabilities: capabilities, ready: () => !wire.failure, client: async () => ({ client: wire, capabilities }) });
+      closers.push(() => instance.close());
+      return instance;
+    };
+    runtime = makeRuntime();
+    closers.push(() => rmSync(directory, { recursive: true, force: true }));
+    return { directory, persistedPath, row, wire, prompts, publish, get runtime() { return runtime; }, restart: async () => { await runtime.close(); runtime = makeRuntime(); return runtime; } };
+  }
+
+  it("classifies standalone AGY quota and auth warning chunks as non-retryable failed turns without false positives", async () => {
+    // Direct classifier checks
+    const makeTurn = (text: string) => ({ chunks: new Map([["m1", { content: text }]]) });
+    expect(classifyAntigravityWarning(makeTurn("\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h7m53s.\n"))).toMatchObject({
+      phase: "rate_limited",
+      code: "quota_exceeded",
+    });
+    expect(classifyAntigravityWarning(makeTurn("⚠ Please sign in again to continue."))).toMatchObject({
+      phase: "action_required",
+      code: "auth_required",
+    });
+    // Negative cases: ordinary assistant replies mentioning ⚠ or quota must NOT trigger
+    expect(classifyAntigravityWarning(makeTurn("In production logs, AGY emitted:\n⚠ Individual quota reached."))).toBeNull();
+    expect(classifyAntigravityWarning(makeTurn("⚠ Quota warning summary:\n\nHere is how we handle quota limits in Office."))).toBeNull();
+    expect(classifyAntigravityWarning(makeTurn("⚠ Be careful editing quota.ts because line 12 parses JSON."))).toBeNull();
+    expect(classifyAntigravityWarning(makeTurn("```text\n⚠ Individual quota reached.\n```"))).toBeNull();
+
+    vi.useFakeTimers();
+    const warningText = "\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h7m53s.\n";
+    const f = setupRuntime({
+      promptImpl: async (_params, runtime, wire) => {
+        runtime.frame({
+          method: "session/update",
+          params: { sessionId: "native-agy", update: { sessionUpdate: "agent_message_chunk", messageId: "w1", content: { type: "text", text: warningText } } },
+        }, wire);
+        return { stopReason: "end_turn" };
+      },
+    });
+
+    await f.runtime.send(f.row.id, "Run analysis", "quota-req-1", [], { userSend: {} });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(f.runtime.state(f.row.id)).toMatchObject({ status: "error", stopped: false, retrying: false });
+    expect(f.runtime.snapshot(f.row.id, 0)).toMatchObject({
+      activeTurnId: null,
+      turnStatus: "failed",
+      stopped: false,
+      retryStopped: false,
+      retryAt: null,
+      retrying: false,
+      retryExhausted: false,
+      error: warningText.trim(),
+      modelRecovery: {
+        layer: "model",
+        phase: "rate_limited",
+        code: "quota_exceeded",
+        message: warningText.trim(),
+        willRetry: false,
+        attempt: null,
+        maxAttempts: null,
+        nextRetryAt: null,
+      },
+    });
+    // Must NOT auto-retry a non-retryable quota failure
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(f.prompts).toHaveLength(1);
+  });
+
+  it("auto-retries persisted interrupted turns via restore()/recover() with 15s x 3 budget persisted across restarts", async () => {
+    vi.useFakeTimers();
+    let shouldFail = true;
+    const f = setupRuntime({
+      initialPersisted: {
+        nativeId: "native-agy",
+        epoch: "same-history",
+        turnStatus: "inProgress",
+        stopped: false,
+        items: [{ id: "prior:user", turnId: "prior-turn", role: "user", content: "Original unconfirmed prompt", status: "inProgress", delivery: "sending", version: 1 }],
+      },
+      promptImpl: async () => {
+        if (shouldFail) throw new Error("Transient upstream failure");
+        return { stopReason: "end_turn" };
+      },
+    });
+
+    await f.runtime.restore();
+    expect(f.runtime.state(f.row.id)).toMatchObject({ status: "running", retrying: true, stopped: false });
+    expect(f.runtime.snapshot(f.row.id, 0)).toMatchObject({
+      turnStatus: "interrupted",
+      retryAttempt: 1,
+      retryMaxAttempts: 3,
+      retryStopped: false,
+      retryExhausted: false,
+    });
+    expect(f.runtime.snapshot(f.row.id, 0).retryAt).toBe(Date.now() + 15000);
+
+    // Attempt 1 fails -> restarts -> Attempt 2 fails -> Attempt 3 fails -> retryExhausted
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      await vi.advanceTimersByTimeAsync(15000);
+      expect(f.prompts).toHaveLength(attempt);
+      expect((f.prompts[attempt - 1].prompt as Array<{ text: string }>)[0].text).toContain("Continue where you left off.");
+      expect((f.prompts[attempt - 1].prompt as Array<{ text: string }>)[0].text).not.toContain("Original unconfirmed prompt");
+      expect(JSON.parse(readFileSync(f.persistedPath, "utf8")).recovery.attempts).toBe(attempt);
+      if (attempt < 3) {
+        const restarted = await f.restart();
+        await restarted.restore();
+      }
+    }
+
+    expect(f.runtime.snapshot(f.row.id, 0)).toMatchObject({
+      turnStatus: "failed",
+      retryAt: null,
+      retrying: false,
+      retryAttempt: 3,
+      retryExhausted: true,
+      stopped: false,
+    });
+    expect(f.runtime.state(f.row.id)).toMatchObject({ status: "error", retrying: false, stopped: false });
+
+    // No 4th attempt
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(f.prompts).toHaveLength(3);
+
+    // Explicit new human message resets attempts and clears error on completion
+    shouldFail = false;
+    await f.runtime.send(f.row.id, "Fresh instruction", "human-reset-1", [], { userSend: {} });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.runtime.snapshot(f.row.id, 0)).toMatchObject({ turnStatus: "completed", retryAttempt: 0, retryExhausted: false, error: null });
+    expect(f.runtime.state(f.row.id)).toMatchObject({ status: "idle", retrying: false, stopped: false });
+  });
+
+  it("separates explicit stop() from ACP wire disconnect and honors maintenanceHeld + recoverAll()", async () => {
+    vi.useFakeTimers();
+    let held = false;
+    let promptGate!: { resolve: (r: { stopReason: string }) => void; reject: (e: Error) => void };
+    const f = setupRuntime({
+      maintenanceHeld: () => held,
+      promptImpl: () => new Promise((resolve, reject) => { promptGate = { resolve, reject }; }),
+    });
+
+    // 1. ACP wire disconnect -> interrupted, NOT userStopped, arms 15s retry
+    const sent = await f.runtime.send(f.row.id, "Do work", "disc-1", [], { userSend: {} });
+    await vi.advanceTimersByTimeAsync(0);
+    const disconnectError = new Error("Antigravity runtime disconnected");
+    f.wire.failure = disconnectError;
+    promptGate.reject(disconnectError);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(f.runtime.snapshot(f.row.id, 0)).toMatchObject({
+      turnStatus: "interrupted",
+      stopped: false,
+      retryStopped: false,
+      retryAttempt: 1,
+    });
+    expect(f.runtime.snapshot(f.row.id, 0).retryAt).toBe(Date.now() + 15000);
+
+    // 2. Maintenance hold defers retry without consuming attempt; recoverAll re-arms after release
+    f.wire.failure = null;
+    held = true;
+    await vi.advanceTimersByTimeAsync(15000);
+    expect(f.prompts).toHaveLength(1);
+    expect(JSON.parse(readFileSync(f.persistedPath, "utf8")).recovery.attempts).toBe(0);
+
+    held = false;
+    f.runtime.recoverAll();
+    expect(f.runtime.snapshot(f.row.id, 0).retryAt).toBe(Date.now() + 15000);
+
+    // 3. Explicit stop() cancels pending retry, marks userStopped, and suppresses future recover()
+    f.runtime.stop(f.row.id);
+    expect(f.runtime.snapshot(f.row.id, 0)).toMatchObject({ stopped: true, retryStopped: true, retryAt: null });
+    expect(f.runtime.state(f.row.id)).toMatchObject({ status: "error", stopped: true, retrying: false });
+    await f.runtime.recover(f.row.id);
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(f.prompts).toHaveLength(1);
+    expect(sent.turnId).toBeTruthy();
+
+    // 4. Cold state reflects interrupted/error status and explicit stopped flag accurately
+    expect(coldAntigravityState(f.directory, f.row.id, { agyBinding: f.row.agyBinding })).toMatchObject({
+      stopped: true,
+      status: "error",
+      turnStatus: "interrupted",
+    });
+  });
 });

@@ -3,6 +3,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const { QUEUE_MODES, normalizeQueueMode, sessionChoices, settingsPatch } = require("./codex-session-settings");
+const { sessionStatus } = require("./office-session-recovery");
 const { loadSessionHistoryPage } = require("./codex-session-history");
 const { clipText } = require("./codex-session-items");
 const { pendingAfterItem } = require("./codex-session-questions");
@@ -510,7 +511,7 @@ class CodexOfficeStore {
         // A live event received during this read remains authoritative.
         if (latestRead && readEpoch === row.historyEpoch && row.status === previousStatus && row.completionKey === previousCompletion && row.lastTurnId === previousTurn) {
           const turn = result.data[0], turnStatus = turn?.status || null;
-          const status = turnStatus === "inProgress" ? "running" : ["failed", "interrupted"].includes(turnStatus) ? "error" : "idle";
+          const status = sessionStatus({ active: turnStatus === "inProgress", turnStatus });
           const completionKey = turn?.status === "completed" ? turn.id : null;
           if (row.status !== status || row.completionKey !== completionKey || row.turnStatus !== turnStatus || row.lastTurnId !== (turn?.id || null)) {
             row.status = status; row.turnStatus = turnStatus; row.lastTurnId = turn?.id || null; row.completionKey = completionKey; updated = true;
@@ -551,7 +552,7 @@ class CodexOfficeStore {
     if (["item/started", "item/completed"].includes(frame.method)) this.observeQueuedInput(row, p.item, p.turnId);
     if (frame.method === "thread/reverted") this.reverted(row.id);
     if (frame.method === "turn/started") { row.codexRuntimeVersion = this.runtimeVersion?.() || row.codexRuntimeVersion; row.hasTurns = true; row.status = "running"; row.turnStatus = "inProgress"; row.lastTurnId = p.turn.id; row.completionKey = null; row.updatedAt = Date.now(); this.save(); }
-    if (frame.method === "turn/completed") { row.status = ["failed", "interrupted"].includes(p.turn.status) ? "error" : "idle"; row.turnStatus = p.turn.status; row.lastTurnId = p.turn.id; row.updatedAt = Date.now(); row.completionKey = p.turn.status === "completed" ? p.turn.id : null; this.save({ durable: this.settleQueuedTurn(row, p.turn.id, p.turn.status) }); }
+    if (frame.method === "turn/completed") { row.status = sessionStatus({ active: false, turnStatus: p.turn.status }); row.turnStatus = p.turn.status; row.lastTurnId = p.turn.id; row.updatedAt = Date.now(); row.completionKey = p.turn.status === "completed" ? p.turn.id : null; this.save({ durable: this.settleQueuedTurn(row, p.turn.id, p.turn.status) }); }
     if (frame.method === "item/completed" && ["agentMessage", "userMessage"].includes(p.item?.type)) {
       const previous = row.pendingQuestions || [], pending = pendingAfterItem(previous, p.item);
       if (pending !== previous) { row.pendingQuestions = pending; this.save(); }

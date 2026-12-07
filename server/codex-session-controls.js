@@ -8,9 +8,8 @@ const { interruptedInput } = require("./codex-session-edit");
 const { answerQuestions } = require("./codex-session-questions");
 const { messageInput } = require("./codex-session-uploads");
 const { normalizeQueueMode, sessionSettings, sessionChoices, settingsPatch } = require("./codex-session-settings");
+const { RETRY_DELAY_MS, MAX_AUTO_RETRIES, CONTINUE_PROMPT, recoverySnapshot } = require("./office-session-recovery");
 const supportedApprovals = new Set(["item/commandExecution/requestApproval", "item/fileChange/requestApproval", "item/permissions/requestApproval"]);
-const RETRY_DELAY_MS = 15000;
-const MAX_AUTO_RETRIES = 3;
 
 class CodexSessionControls {
   constructor(client, asyncQuestions = () => [], options = {}) { this.client = client; this.asyncQuestions = asyncQuestions; this.options = options; this.states = new Map(); this.requests = new Map(); this.sends = new Map(); this.attaching = new Map(); this.pendingNativeRetries = new Map(); this.userSending = new Map(); }
@@ -174,7 +173,7 @@ class CodexSessionControls {
           return;
         }
         this.saveRecovery(id, { attempts: state.recovery.attempts + 1 });
-        return this.send(id, "Continue where you left off.", `retry-${crypto.randomUUID()}`, [], { automaticRetry: retry });
+        return this.send(id, CONTINUE_PROMPT, `retry-${crypto.randomUUID()}`, [], { automaticRetry: retry });
       }).catch(error => { if (state.retry === retry) { state.error = error.message; retry.failed = true; } })
         .finally(() => {
           if (state.retry !== retry) return;
@@ -474,11 +473,8 @@ class CodexSessionControls {
       items.push(visible); bytes += size;
     }
     const hasMore = items.length < changed.length;
-    return { connected: true, userSends: this.options.userJournal?.summary(id), historyEpoch: state.historyEpoch, version: hasMore ? items.at(-1).version : state.version, hasMore, activeTurnId: state.activeTurnId, activeTurnStartedAt: state.activeTurnStartedAt, turnStatus: state.turnStatus, error: state.error, retryAt: state.retry?.at ?? null, retrying: Boolean(state.retry?.dispatching),
-      retryAttempt: state.retry?.attempt ?? state.recovery.attempts,
-      retryMaxAttempts: MAX_AUTO_RETRIES, retryStopped: state.recovery.stopped,
-      modelRecovery: state.recovery.modelIssue || null,
-      retryExhausted: !state.retry && !state.recovery.stopped && state.recovery.attempts >= MAX_AUTO_RETRIES && ["failed", "interrupted"].includes(state.turnStatus),
+    return { connected: true, userSends: this.options.userJournal?.summary(id), historyEpoch: state.historyEpoch, version: hasMore ? items.at(-1).version : state.version, hasMore, activeTurnId: state.activeTurnId, activeTurnStartedAt: state.activeTurnStartedAt, turnStatus: state.turnStatus, error: state.error,
+      ...recoverySnapshot({ turnStatus: state.turnStatus, retry: state.retry, recovery: state.recovery }),
       workActivity: currentWorkActivity(state, [...this.requests.values()].filter(r => r.params.threadId === id && r.method !== "item/tool/requestUserInput"), questions),
       settings: state.settings, tokenUsage: state.tokenUsage, ...(this.options.features ? { features: { ...this.options.features, ...(this.options.composer ? { chatReferences: this.options.composer.canReference(id) } : {}) } } : {}), items,
       questions,

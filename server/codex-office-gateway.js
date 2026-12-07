@@ -81,12 +81,19 @@ const clients = new Set(); let seq = 0, rosterTimer, stopping = false, controls,
 let restoredSessionStates = Promise.resolve(), native;
 const versions = new Map();
 const userSends = new OfficeUserSends(directory, { generation: () => native?.scopeGeneration, changed: (id, change) => {
-  if (!controls || !id) return;
-  const state = controls.state(id); state.version++;
+  if (!id) return;
+  if (controls) controls.state(id).version++;
   // Discard only changes the saved-copy view; it is not a retry or Stop.
   if (change !== "discard") {
-    if (userSends.blocked(id)) controls.cancelRetry(id);
-    else if (state.turnStateKnown && !state.activeTurnId) controls.scheduleRetry(id, { id: state.lastTurnId, status: state.turnStatus });
+    const adapter = typeof runtime !== "undefined" ? runtime?.forId(id) : null;
+    if (userSends.blocked(id)) {
+      if (adapter?.cancelRecovery) adapter.cancelRecovery(id);
+      else controls?.cancelRetry(id);
+    } else if (adapter?.scheduleRecovery) adapter.scheduleRecovery(id);
+    else if (controls) {
+      const state = controls.state(id);
+      if (state.turnStateKnown && !state.activeTurnId) controls.scheduleRetry(id, { id: state.lastTurnId, status: state.turnStatus });
+    }
   }
   stream?.changed(id); changed();
 } });
@@ -209,7 +216,10 @@ function openSelectedRuntime(provider) {
       instructions: WORKFLOW + "\n" + TASK_WORKFLOW,
       queueUser: input => delivery.enqueue(input),
       hasQueued: id => delivery.pending(id).length > 0,
-      queuedReceipt: (id, requestId) => delivery.receiptFor(id, requestId) });
+      queuedReceipt: (id, requestId) => delivery.receiptFor(id, requestId),
+      maintenanceHeld: id => reservation.held || Boolean(maintenanceRefresh?.held(id)),
+      canRetry: async id => !reservation.held && !stopping && runtime.backend === "antigravity" && runtime.forId(id).ready() && !store.isBusy(id) && !store.pendingQuestions(id).length,
+      resumed: id => setImmediate(() => delivery?.notify(id)) });
   }
   native = openCodex(); native.reservation = reservation; store.client = native; refresh.native = native; workspace.client = native;
   accountContext = new CodexOfficeAccount(native);
@@ -242,6 +252,10 @@ const runtime = new OfficeSessionRuntime(store, selectedBackend, openSelectedRun
     if (id === "codex" && adapter.native?.identity) {
       versions.set(id, adapter.native.identity.version);
       tokenUsage.setRuntimeVersion(adapter.native.identity.version);
+    }
+    if (runtime.switched) {
+      void Promise.resolve(adapter.restore?.(() => stopping) ?? adapter.recoverAll?.()).then(() => changed())
+        .catch(error => console.warn(`Could not recover ${id} sessions:`, error.message));
     }
   },
   retired: id => { if (id === "antigravity") agyColdStates.clear(); },
@@ -527,7 +541,7 @@ controls.options.assertRefreshAvailable = id => refresh.assertAvailable(id);
 controls.options.cancelRefresh = id => refresh.cancel(id);
 controls.options.refreshSettled = (id, requestId) => refresh.settleTrigger(id, requestId);
 // Agent messages retain the current conversation. Refresh is an explicit control.
-delivery.dispatchReady = id => runtime.readyForInput(id) && (!runtime.capabilities(id).queueWhenIdle || (!runtime.state(id).busy && !runtime.state(id).waitingForInput && !delivery.isSending(id)));
+delivery.dispatchReady = id => runtime.readyForInput(id) && (!runtime.capabilities(id).queueWhenIdle || (!runtime.state(id).busy && !runtime.state(id).retrying && !runtime.state(id).waitingForInput && !delivery.isSending(id)));
 delivery.dispatchAllowed = (id, originalId) => runtime.capabilities(id).queue && !runtime.state(id).stopped &&
   (bufferRefresh.active.get(id)?.deliveryUID ? originalId === bufferRefresh.active.get(id).deliveryUID : !refresh.held(id)) &&
   (!store.get(id).refreshNextRequest || store.get(id).refreshNextRequest.id === originalId && !store.get(id).refreshNextRequest.dispatchRequestId);
@@ -646,8 +660,8 @@ const methods = {
   "office.backend.release": p => {
     requireCodex();
     const released = reservation.release(p.jobId);
-    for (const [id, state] of controls.states) {
-      if (state.turnStateKnown && !state.activeTurnId) controls.scheduleRetry(id, { id: state.lastTurnId, status: state.turnStatus });
+    for (const record of runtime.records.values()) {
+      if (!record.closing) record.adapter?.recoverAll?.();
     }
     void delegation.flush().catch(error => console.warn("Backend release delivery recovery:", error.message));
     return released;

@@ -12,8 +12,10 @@ const { OfficeReplyContext } = require("../../server/office-reply-context");
 const { saveUpload } = require("../../server/codex-session-uploads");
 
 const dirs: string[] = [];
+const runtimes: Array<{ close: () => Promise<unknown> }> = [];
 const savedEnv = { uploadDir: process.env.CLAW3D_UPLOAD_DIR, token: process.env.CLAW3D_GATEWAY_TOKEN };
-afterEach(() => {
+afterEach(async () => {
+  while (runtimes.length) await runtimes.pop()?.close();
   dirs.splice(0).forEach(directory => fs.rmSync(directory, { recursive: true, force: true }));
   if (savedEnv.uploadDir === undefined) delete process.env.CLAW3D_UPLOAD_DIR;
   else process.env.CLAW3D_UPLOAD_DIR = savedEnv.uploadDir;
@@ -137,6 +139,7 @@ function createRuntimeFixture({ refreshHeld = false }: { refreshHeld?: boolean }
     queuedReceipt: (id: string, requestId: string) => delivery.receiptFor(id, requestId),
   });
   ref.runtime = runtime;
+  runtimes.push(runtime);
 
   Object.assign(runtime, {
     wire,
@@ -146,7 +149,7 @@ function createRuntimeFixture({ refreshHeld = false }: { refreshHeld?: boolean }
   });
 
   delivery.dispatchReady = (id: string) =>
-    runtime.ready() && !runtime.state(id).busy && !runtime.state(id).waitingForInput && !delivery.isSending(id);
+    runtime.ready() && !runtime.state(id).busy && !runtime.state(id).retrying && !runtime.state(id).waitingForInput && !delivery.isSending(id);
   delivery.dispatchAllowed = (id: string) =>
     runtime.capabilities(id).queue && !runtime.state(id).stopped && !held;
 
@@ -364,11 +367,12 @@ it("respects pending approvals, Stop, disconnect, and refresh fences for queued 
   await vi.waitFor(() => expect(f.prompts).toHaveLength(3));
   expect(f.prompts[2].params.prompt[0].text).toContain("After approval");
 
-  // Queue another message then disconnect wire -> failed turn marks stopped and reconnect does NOT auto-dispatch.
+  // Queue another message then disconnect wire -> interrupted turn is NOT marked userStopped, arms retry, and reconnect does NOT auto-dispatch queued safe-4.
   expect(await f.userSend("Hold on disconnect", "safe-4")).toEqual({ status: "queued", journalId: "safe-4" });
   f.disconnect();
   await vi.waitFor(() => expect(f.runtime.activeTurn(f.row.id)).toBeUndefined());
-  expect(f.runtime.state(f.row.id).stopped).toBe(true);
+  expect(f.runtime.state(f.row.id)).toMatchObject({ stopped: false, retrying: true, status: "running" });
+  expect(f.runtime.snapshot(f.row.id, 0)).toMatchObject({ turnStatus: "interrupted", stopped: false, retryStopped: false });
   f.reconnect();
   await f.delivery.flush();
   expect(f.prompts).toHaveLength(0);

@@ -136,6 +136,15 @@ class CodexSessionRuntime {
   async receipt(...args) { return receipt(await this.controls.queueReceipt(...args)); }
   stop(id, turnId) { return this.controls.stop(id, turnId); }
   replyApproval(id, requestId, decision) { return this.controls.reply(id, requestId, decision); }
+  recover(id) { return this.controls.recover(id); }
+  scheduleRecovery(id) {
+    const state = this.controls.state(id);
+    if (state.turnStateKnown && !state.activeTurnId) this.controls.scheduleRetry(id, { id: state.lastTurnId, status: state.turnStatus });
+  }
+  cancelRecovery(id) { this.controls.cancelRetry(id); }
+  recoverAll() {
+    for (const [id] of this.controls.states) this.scheduleRecovery(id);
+  }
   async restore(stopping) {
     // The existing native binding and retry budget survive Gateway restart.
     const rows = this.store.list().filter(row => row.codexThreadId);

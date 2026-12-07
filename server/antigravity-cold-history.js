@@ -3,6 +3,7 @@ const fs = require("node:fs/promises");
 const { readFileSync, realpathSync } = require("node:fs");
 const path = require("node:path");
 const { unavailableContext } = require("./office-runtime-handoff");
+const { sessionStatus } = require("./office-session-recovery");
 
 async function coldAntigravityHistory(directory, id, binding) {
   const key = binding.agyBinding || id;
@@ -25,10 +26,18 @@ function coldAntigravityState(directory, id, binding) {
   try {
     if (realpathSync(file) !== file) return {};
     const state = JSON.parse(readFileSync(file, "utf8"));
-    return { stopped: Boolean(state.stopped || state.items.some(item => ["unknown", "sending"].includes(item.delivery))),
-      historyEpoch: state.epoch, turnStatus: state.turnStatus };
+    const items = Array.isArray(state.items) ? state.items : [];
+    const uncertain = items.some(item => item.status === "inProgress");
+    const turnStatus = uncertain ? "interrupted" : state.turnStatus || null;
+    const stopped = Boolean(state.recovery?.stopped ?? state.stopped);
+    return {
+      stopped,
+      status: sessionStatus({ active: false, retrying: false, turnStatus }),
+      historyEpoch: state.epoch,
+      turnStatus,
+    };
   } catch (error) {
-    return error.code === "ENOENT" && !binding.attemptedTurn ? { stopped: false } : {};
+    return error.code === "ENOENT" && !binding.attemptedTurn ? { stopped: false, status: "idle" } : {};
   }
 }
 module.exports = { coldAntigravityHistory, coldAntigravityState };
