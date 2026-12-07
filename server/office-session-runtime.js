@@ -70,8 +70,7 @@ class OfficeSessionRuntime {
     const target = this.records.get(this.backend);
     return { target: { id: this.backend, ready: this.ready() },
       draining: [...this.records.values()].filter(record => record.id !== this.backend).map(({ id }) => ({ id })),
-      ...(target?.error ? { error: target.error } : {}),
-      ...(this.queueHold() ? { waiting: "nativeQueue" } : {}) };
+      ...(target?.error ? { error: target.error } : {}) };
   }
   changed() { this.options.changed?.(this.status()); }
   async start() { await this.openTarget(this.backend); }
@@ -97,7 +96,8 @@ class OfficeSessionRuntime {
     selectedOfficeBackend(id);
     const record = this.records.get(id);
     if (id === this.backend && record && !record.error) return this.status();
-    if (record && !record.error) throw unavailable("The requested backend is still finishing its previous execution");
+    if (record && (!record.error || id !== this.backend && record.adapter?.queueOutstanding?.()))
+      throw unavailable("The requested backend is still finishing its previous execution");
     this.options.selecting?.(id);
     this.switched ||= id !== this.backend;
     this.backend = id;
@@ -115,9 +115,6 @@ class OfficeSessionRuntime {
     const record = this.records.get(id);
     if (record && !record.closing) record.error = runtimeLabels.get(id) + " disconnected. An unconfirmed input was not resent.";
     this.changed(); this.checkDrains();
-  }
-  queueHold() {
-    return [...this.records.values()].some(record => record.id !== this.backend && record.adapter?.queueOutstanding?.());
   }
   busy(adapter, id) {
     if (!adapter?.ready()) return false;
@@ -155,11 +152,13 @@ class OfficeSessionRuntime {
   }
   readyForInput(id) {
     const row = this.store.get(id);
-    if (!this.ready() || this.queueHold() || row.runtimeHandoff || this.inflight.has(id)) return false;
-    return this.providerOf(id) === this.backend || (this.switched === true && !this.records.get(this.providerOf(id))?.pending.has(id) && !this.busy(this.forId(id), id) && !this.options.unsettled?.(id));
+    if (!this.ready() || row.runtimeHandoff || this.inflight.has(id)) return false;
+    const owner = this.forId(id);
+    return owner.id === this.backend || (this.switched === true && !this.records.get(owner.id)?.pending.has(id) &&
+      !owner.queueOutstanding?.(id) && !this.busy(owner, id) && !this.options.unsettled?.(id));
   }
   assertCurrent(record) {
-    if (this.records.get(this.backend) !== record || !this.ready() || this.queueHold())
+    if (this.records.get(this.backend) !== record || !this.ready())
       throw Object.assign(new Error("Office is switching backends. Nothing was sent; keep your draft."), { nativeDispatchPrevented: true });
   }
   assertProvider(provider, id, permit) {
@@ -330,7 +329,7 @@ class OfficeSessionRuntime {
         }
         text = handoff.packet(messages);
         dispatchGuard();
-        if (this.busy(source, id) || this.options.unsettled?.(id)) throw Object.assign(unavailable("A handoff while the previous execution is unsettled"), { nativeDispatchPrevented: true });
+        if (source.queueOutstanding?.(id) || this.busy(source, id) || this.options.unsettled?.(id)) throw Object.assign(unavailable("A handoff while the previous execution is unsettled"), { nativeDispatchPrevented: true });
         intent = handoff.begin(this.store, row, record.id, requestId, fingerprint, text, old);
         this.options.prepare?.(record.id, id, row.historyEpoch);
       }

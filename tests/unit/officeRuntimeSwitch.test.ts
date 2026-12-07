@@ -13,7 +13,7 @@ function setup(failAfterWrite = false) {
   const runtime = new OfficeSessionRuntime(store, "codex", (id: string) => ({
     id, start: () => starts.push(id), ready: () => true, close: () => exits.push(id),
     state: (thread: string) => ({ busy: id === "codex" && thread === "hot" && running }),
-    queueOutstanding: () => id === "codex" && queue,
+    queueOutstanding: (thread?: string) => id === "codex" && queue && (thread === undefined || thread === "hot"),
     capabilities: () => ({ send: true }),
     stop: (_thread: string, turn: string) => { controls.push(id + ":stop:" + turn); running = false; return {}; },
     replyApproval: (_thread: string, request: string) => controls.push(id + ":approval:" + request),
@@ -61,16 +61,22 @@ it("admits only to the target and retains exact controls and cold history owners
   await runtime.close();
 });
 
-it("starts the selected backend without reassigning native queued work for which there is no cutover disposition", async () => {
+it("admits unrelated work while holding only the old queue owner and its conversation", async () => {
   const { runtime, exits, writes, queue } = setup();
   await runtime.start();
-  queue(true);
+  runtime.stop("hot", "old-turn");
+  queue(true); // unresolved ownership even while the old session reports idle
   runtime.select("antigravity");
   await setImmediate();
-  expect(runtime.status()).toMatchObject({ target: { id: "antigravity", ready: true }, draining: [{ id: "codex" }], waiting: "nativeQueue" });
-  await expect(runtime.send("cold", "Keep draft", "r-wait", [])).rejects.toThrow(/Nothing was sent/);
-  expect(writes).toEqual([]);
+  expect(runtime.status()).toEqual({ target: { id: "antigravity", ready: true }, draining: [{ id: "codex" }] });
+  await expect(runtime.send("hot", "Keep draft", "r-wait", [])).rejects.toThrow(/Nothing was sent/);
+  await runtime.send("cold", "Ready now", "r-unrelated", []);
+  expect(writes).toEqual([["antigravity", "cold", "Ready now", expect.stringContaining("Prior marker")]]);
   expect(exits).toEqual([]);
+  queue(false);
+  runtime.checkDrains();
+  await setImmediate();
+  expect(exits).toEqual(["codex"]);
   await runtime.close();
 });
 

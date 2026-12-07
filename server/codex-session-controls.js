@@ -555,7 +555,7 @@ class CodexSessionControls {
       const item = turn.items?.find(item => item.type === "userMessage" && item.clientId === requestId);
       if (!item) continue;
       this.queuedInputAccepted(id, requestId, { turnId: turn.id, nativeThreadId });
-      this.client.observeQueuedInput(this.client.get(id), item, turn.id);
+      this.client.observeQueuedInput(this.client.get(id), item, turn.id, turn.status);
       return { status: "accepted", turnId: turn.id, nativeThreadId };
     }
     return null;

@@ -11,6 +11,7 @@ import { once } from "node:events";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { WebSocket } from "ws";
+import { checkNativeDrain } from "./check-office-native-drain.mjs";
 import { checkHotSwitch } from "./check-office-hot-switch.mjs";
 import { checkNativeRouting } from "./check-office-native-routing.mjs";
 import { checkOfficeDelegation } from "./check-office-delegation.mjs";
@@ -134,8 +135,11 @@ try {
   provider.listen(0, "127.0.0.1"); await once(provider, "listening");
   fs.writeFileSync(path.join(home, "config.toml"), `model = "gpt-6.1-sol"\nmodel_provider = "office_check"\n[model_providers.office_check]\nname = "Local test fixture"\nbase_url = "http://127.0.0.1:${provider.address().port}/v1"\nwire_api = "responses"\nrequires_openai_auth = false\nrequest_max_retries = 0\nstream_max_retries = 0\n`);
   const portProbe = net.createServer(); portProbe.listen(0, "127.0.0.1"); await once(portProbe, "listening"); port = portProbe.address().port; await new Promise(r => portProbe.close(r));
-  let client = await start(!process.argv.includes("--native-routing-only") && !process.argv.includes("--hot-switch-only"));
-  if (process.argv.includes("--hot-switch-only")) {
+  let client = await start(!process.argv.includes("--native-routing-only") && !process.argv.includes("--hot-switch-only") && !process.argv.includes("--native-drain-only"));
+  if (process.argv.includes("--native-drain-only")) {
+    await checkNativeDrain({ client, gateway, workspace, check, setModelFixture: value => { modelFixture = value; },
+      until: async (predicate, label) => { const end=Date.now()+45000; while (!await predicate()) { if (Date.now()>end) throw new Error(label); await pause(50); } } });
+  } else if (process.argv.includes("--hot-switch-only")) {
     await checkHotSwitch({ client, gateway, workspace, data, fs, path, check, setModelFixture: value => { modelFixture = value; },
       until: async (predicate, label) => { const end=Date.now()+45000; while (!await predicate()) { if (Date.now()>end) throw new Error(label); await pause(50); } } });
   } else if (process.argv.includes("--native-routing-only")) {
@@ -347,7 +351,7 @@ try {
   check("CEO and its conversation survive restart without a duplicate", ceos.length === 1 && (await client.call("session.history", { threadId: CEO_ID })).messages.some(message => message.role === "assistant" && message.content.includes("OFFICE_CHECK_OK")));
   check("foreign state untouched", JSON.stringify(sourceSnapshot()) === sourceBefore);
   }
-  console.log(JSON.stringify({ passed: checks.length, ...(process.argv.includes("--hot-switch-only") ? { codexModel: "loopback-fixture", antigravityModel: "actual ACP with existing login", codexUserAppHomeUsed: false } : { syntheticModelOnly: true, userAppHomeUsed: false }) }));
+  console.log(JSON.stringify({ passed: checks.length, ...((process.argv.includes("--hot-switch-only") || process.argv.includes("--native-drain-only")) ? { codexModel: "loopback-fixture", antigravityModel: "actual ACP with existing login", codexUserAppHomeUsed: false } : { syntheticModelOnly: true, userAppHomeUsed: false }) }));
 } catch (error) {
   console.log(JSON.stringify({ diagnostic: { error: error.message, socketState: socket?.readyState, requests: payloads.length, events: diagnosticClient?.events.slice(-8).map(e => ({ event: e.event, turnStatus: e.payload?.turnStatus, error: e.payload?.error, itemCount: e.payload?.items?.length })), gatewayErrors, budgetRequests, delegationTasks: process.argv.includes("--delegation-only") && fs.existsSync(path.join(data, "todos")) ? fs.readdirSync(path.join(data, "todos")).filter(file => file.endsWith(".json")).map(file => JSON.parse(fs.readFileSync(path.join(data, "todos", file), "utf8"))) : undefined, toolOutputs: process.argv.includes("--delegation-only") ? payloads.slice(-3).flatMap(payload => payload.input || []).filter(item => /output/.test(item.type)).slice(-5) : undefined, officeStates: fs.existsSync(path.join(data, "office.json")) ? JSON.parse(fs.readFileSync(path.join(data, "office.json"))).sessions.map(row => ({ name: row.name, status: row.status, recovery: row.recovery })) : [] } }));
   throw error;

@@ -70,7 +70,15 @@ it('autonomous input binds exact captured Q/source/task before answers; later mu
  expect(onTurn).toHaveBeenCalledWith(expect.objectContaining({turnId:'autonomous',taskId:'task',phaseId:'phase',handoffId:'handoff',questionIds:[q.id]}));
  expect(f.replies.read(f.row.id).answers['autonomous:answer'].questions[0]).toMatchObject({id:q.id,sources:[expect.objectContaining({threadId:'sender',turnId:'origin',itemId:'human'})]});
  expect(f.native.call.mock.calls.some(([method])=>method==='thread/inject_items')).toBe(false);
- expect(f.row.queuedInputs.dispatch).toBeUndefined();
+ expect(f.store.nativeQueueOutstanding(f.row.id)).toBe(true);
+ const wrong={method:'turn/completed',params:{threadId:'native',turn:{id:'previous',status:'completed'}}};
+ f.store.handle(wrong);
+ expect(f.store.nativeQueueOutstanding(f.row.id)).toBe(true);
+ // Seeing the same native item a second time must not publish a second claim.
+ f.store.handle({method:'item/completed',params:{threadId:'native',turnId:'autonomous',item:{type:'userMessage',clientId:'dispatch'}}});
+ expect(onTurn).toHaveBeenCalledTimes(1);
+ f.store.handle({method:'turn/completed',params:{threadId:'native',turn:{id:'autonomous',status:'completed'}}});
+ expect(f.store.nativeQueueOutstanding(f.row.id)).toBe(false);
 });
 
 it('fresh queue-first and changed existing configuration govern the next autonomous native turn',async()=>{
@@ -130,4 +138,18 @@ it('history-only exact native receipt repairs the real journal without live even
   expect(f.controls.state(f.row.id).items.size).toBe(0);
   expect(f.native.call.mock.calls.filter(([m])=>m==='thread/queue/add')).toHaveLength(1);
  } finally {journal.close();}
+});
+
+it('keeps an unconfirmed native submission outstanding rather than interpreting absence as drain',async()=>{
+ const f=fixture(), native=f.native.call.getMockImplementation()!;
+ f.native.call.mockImplementation(async(method,params)=>{
+   if(method==='thread/queue/add')throw new Error('Lost native queue ACK');
+   if(method==='thread/queue/list'||method==='thread/turns/list')return {data:[],nextCursor:null} as never;
+   return native(method,params);
+ });
+ await expect(f.controls.enqueue(f.row.id,'Result','dispatch',{},f.originals)).rejects.toThrow(/Lost native queue ACK/);
+ expect(await f.controls.queueReceipt(f.row.id,'dispatch')).toBeNull();
+ f.store.handle({method:'turn/completed',params:{threadId:'native',turn:{id:'another-turn',status:'completed'}}});
+ expect(f.store.nativeQueueOutstanding(f.row.id)).toBe(true);
+ expect(f.native.call.mock.calls.filter(([method])=>method==='thread/queue/add')).toHaveLength(1);
 });

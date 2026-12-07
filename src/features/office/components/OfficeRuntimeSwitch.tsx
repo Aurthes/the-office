@@ -5,7 +5,7 @@ import { useUiText } from "@/lib/i18n/ui-language";
 import type { SessionClient } from "./SessionControls";
 
 type Provider = "codex" | "antigravity";
-type RuntimeStatus = { target: { id: Provider; ready: boolean }; draining: { id: Provider }[]; error?: string; waiting?: "nativeQueue" };
+type RuntimeStatus = { target: { id: Provider; ready: boolean }; draining: { id: Provider }[]; error?: string };
 function isStatus(value: unknown): value is RuntimeStatus {
   if (!value || typeof value !== "object" || !("target" in value)) return false;
   const status = value as RuntimeStatus;
@@ -47,9 +47,8 @@ export function OfficeRuntimeSwitch({ client, disabled }: { client: SessionClien
       {t("Switch backend")} · {labels[next]}
     </button>
     {status.error ? <button disabled={disabled || pending} onClick={() => void change(status.target.id)}>{t("Retry")}</button> : null}
-    <span role="status">{status.waiting === "nativeQueue" ? t("Waiting for native queued input") :
-      status.error ? t("Backend unavailable") : status.target.ready ? t("Ready") : t("Starting")}
-      {status.draining.map(backend => <span key={backend.id}> · {labels[backend.id]} {t("finishing existing work")}</span>)}
+    <span role="status">{status.error ? t("Backend unavailable") : status.target.ready ? t("Ready") : t("Starting")}
+      {status.draining.map(backend => <span key={backend.id}> · {labels[backend.id]} {t("Pending Close")}</span>)}
     </span>
     {error || status.error ? <span role="alert">{error || status.error}</span> : null}
   </section>;

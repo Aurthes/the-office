@@ -333,12 +333,33 @@ class CodexOfficeStore {
     runtimeDispatch?.onAccepted?.(receipt);
     return receipt;
   }
-  observeQueuedInput(row, item, turnId) {
+  nativeQueueOutstanding(id) {
+    return this.data.sessions.some(row => (id === undefined || row.id === id) && Object.keys(row.queuedInputs || {}).length > 0);
+  }
+  settleQueuedTurn(row, turnId, status) {
+    if (!turnId || !["completed", "failed", "interrupted"].includes(status)) return false;
+    let settled = false;
+    for (const [requestId, queued] of Object.entries(row.queuedInputs || {})) {
+      if (queued.turnId === turnId && queued.binding?.nativeThreadId === row.codexThreadId) {
+        delete row.queuedInputs[requestId]; settled = true;
+      }
+    }
+    return settled;
+  }
+  observeQueuedInput(row, item, turnId, status) {
     const clientId = item?.clientId, queued = row.queuedInputs?.[clientId];
-    if (item?.type !== "userMessage" || !queued || !turnId) return;
-    this.onQueuedInput?.(row.id, clientId, { status: "accepted", turnId, nativeThreadId: row.codexThreadId, queueId: queued.queueId });
-    this.onTurnDispatch?.({ ...queued.binding, turnId });
-    delete row.queuedInputs[clientId]; this.save({ durable: true });
+    if (item?.type !== "userMessage" || !queued || !turnId || queued.binding?.nativeThreadId !== row.codexThreadId ||
+        queued.turnId && queued.turnId !== turnId) return;
+    const newlyBound = !queued.turnId;
+    queued.turnId = turnId;
+    // The receipt can precede turn/started. Keep its existing ownership
+    // record until the exact turn is terminal, not just until it leaves queue.
+    if (newlyBound || this.settleQueuedTurn(row, turnId, status)) this.save({ durable: true });
+    if (newlyBound) {
+      this.onQueuedInput?.(row.id, clientId, { status: "accepted", turnId, nativeThreadId: row.codexThreadId, queueId: queued.queueId });
+      this.onTurnDispatch?.({ ...queued.binding, turnId });
+      if (this.settleQueuedTurn(row, turnId, status)) this.save({ durable: true });
+    }
   }
   async call(method, params = {}, usageMetadata = null, dispatchGuard = null, runtimeDispatch = null) {
     if (!params.threadId) return this.client.call(method, params);
@@ -515,7 +536,7 @@ class CodexOfficeStore {
     if (["item/started", "item/completed"].includes(frame.method)) this.observeQueuedInput(row, p.item, p.turnId);
     if (frame.method === "thread/reverted") this.reverted(row.id);
     if (frame.method === "turn/started") { row.codexRuntimeVersion = this.runtimeVersion?.() || row.codexRuntimeVersion; row.hasTurns = true; row.status = "running"; row.turnStatus = "inProgress"; row.lastTurnId = p.turn.id; row.completionKey = null; row.updatedAt = Date.now(); this.save(); }
-    if (frame.method === "turn/completed") { row.status = ["failed", "interrupted"].includes(p.turn.status) ? "error" : "idle"; row.turnStatus = p.turn.status; row.lastTurnId = p.turn.id; row.updatedAt = Date.now(); row.completionKey = p.turn.status === "completed" ? p.turn.id : null; this.save(); }
+    if (frame.method === "turn/completed") { row.status = ["failed", "interrupted"].includes(p.turn.status) ? "error" : "idle"; row.turnStatus = p.turn.status; row.lastTurnId = p.turn.id; row.updatedAt = Date.now(); row.completionKey = p.turn.status === "completed" ? p.turn.id : null; this.save({ durable: this.settleQueuedTurn(row, p.turn.id, p.turn.status) }); }
     if (frame.method === "item/completed" && ["agentMessage", "userMessage"].includes(p.item?.type)) {
       const previous = row.pendingQuestions || [], pending = pendingAfterItem(previous, p.item);
       if (pending !== previous) { row.pendingQuestions = pending; this.save(); }

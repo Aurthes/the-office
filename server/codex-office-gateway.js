@@ -223,7 +223,7 @@ const runtime = new OfficeSessionRuntime(store, selectedBackend, openSelectedRun
     lastRuntimeStatus = key;
     broadcast("office.runtime.changed", { ...state, settingsTarget: settingsTarget() });
     stream?.refresh(); changed();
-    if (state.target.ready && !state.waiting) setImmediate(() => void delivery?.flush().catch(error => console.warn("Office Inbox:", error.message)));
+    if (state.target.ready) setImmediate(() => void delivery?.flush().catch(error => console.warn("Office Inbox:", error.message)));
   },
   selecting: () => { if (stopping || reservation.held) throw new Error("Office maintenance is holding the runtime"); },
   started: (id, adapter) => {
@@ -244,7 +244,7 @@ const runtime = new OfficeSessionRuntime(store, selectedBackend, openSelectedRun
       throw Object.assign(new Error("The target cannot enforce this conversation's read-only access. Nothing was sent; keep your draft."), { nativeDispatchPrevented: true });
   },
   blockRetire: id => id === "codex" && Boolean(voice?.active || refresh?.fences.size),
-  unsettled: id => userSends.blocked(id) || refresh?.held(id) || store.mutableOperations.has(id) ||
+  unsettled: id => store.nativeQueueOutstanding(id) || userSends.blocked(id) || refresh?.held(id) || store.mutableOperations.has(id) ||
     Object.values(delivery?.data.batches || {}).some(entry => entry.recipient === id && ["uncertain", "queued"].includes(entry.state)),
   userReceipt: (id, requestId, message, attachments, options) => {
     if (!options.userSend || options.bufferContinuation) return null;

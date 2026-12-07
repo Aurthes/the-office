@@ -104,9 +104,7 @@ class CodexSessionRuntime {
       dispatchGuard: other.bufferContinuation || other.maintenanceContinuation ? dispatchGuard : null,
       runtimeDispatch: { onDispatch, onAccepted, handoffContext, dispatchGuard } });
   }
-  queueOutstanding() {
-    return this.store.data.sessions.some(row => Object.keys(row.queuedInputs || {}).length > 0);
-  }
+  queueOutstanding(id) { return this.store.nativeQueueOutstanding(id); }
   hasUnsettledExecution(id) {
     const state = this.controls.states.get(id);
     return Boolean(state?.startDispatch || state?.pendingSends || this.controls.approvalCount(id));

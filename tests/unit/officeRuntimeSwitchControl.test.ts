@@ -17,6 +17,6 @@ it("uses the existing Office client to select and reports the target separately 
   render(React.createElement(OfficeRuntimeSwitch, { client, disabled: false }));
   fireEvent.click(await screen.findByRole("button", { name: /Switch backend.*Antigravity/ }));
   await waitFor(() => expect(client.call).toHaveBeenCalledWith("office.runtime.select", { provider: "antigravity" }));
-  expect(screen.getByRole("status").textContent).toMatch(/Ready.*Codex finishing existing work/);
+  expect(screen.getByRole("status").textContent).toMatch(/Ready.*Codex Pending Close/);
   expect((screen.getByRole("button", { name: /Switch backend.*Codex/ }) as HTMLButtonElement).disabled).toBe(true);
 });
