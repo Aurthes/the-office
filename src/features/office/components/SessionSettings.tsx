@@ -19,8 +19,9 @@ const defaultQueueModes: QueueModeOption[] = [
   { id: "steer", name: "Steer", allowed: true },
 ];
 
-export function SessionSettings({ client, threadId, target, revision, disabled, active, onBusyChange, onQueueModeChange, children, initialPanel }: {
+export function SessionSettings({ client, threadId, target, revision, disabled, active, connected = true, onBusyChange, onQueueModeChange, children, initialPanel }: {
   client: SessionClient; threadId: string; target: SettingsTarget; revision?: string | null; disabled: boolean; active: boolean;
+  connected?: boolean;
   onBusyChange?: (busy: boolean) => void;
   onQueueModeChange?: (mode: QueueMode | null) => void;
   children?: ReactNode;
@@ -28,6 +29,7 @@ export function SessionSettings({ client, threadId, target, revision, disabled, 
 }) {
   const t = useUiText();
   const [loaded, setLoaded] = useState<{ key: string; choices: Choices } | null>(null);
+  const [loadErrorState, setLoadErrorState] = useState({ key: "", error: "" });
   const [feedback, setFeedback] = useState({ key: "", error: "", notice: "" });
   const [busy, setBusy] = useState(false);
   const [confirmKey, setConfirmKey] = useState<string | null>(null);
@@ -38,20 +40,22 @@ export function SessionSettings({ client, threadId, target, revision, disabled, 
   const agy = provider === "antigravity";
   const key = JSON.stringify([threadId, provider, targetRevision, ready]);
   const choices = ready && loaded?.key === key ? loaded.choices : null;
-  const error = feedback.key === key ? feedback.error : "";
+  const loadError = loadErrorState.key === key ? loadErrorState.error : "";
+  const saveError = feedback.key === key ? feedback.error : "";
+  const error = loadError || saveError;
   const notice = feedback.key === key ? feedback.notice : "";
   useEffect(() => {
     let stopped = false;
-    if (ready) void client.call("session.settings.choices", { threadId, provider, targetRevision }).then(result => {
+    if (ready && connected) void client.call("session.settings.choices", { threadId, provider, targetRevision }).then(result => {
       const values = result as Choices;
       if (stopped || values.provider !== provider) return;
-      if (values.ready) setLoaded({ key, choices: values });
-      else { setLoaded(null); setFeedback({ key, notice: "", error: "Backend not ready" }); }
+      if (values.ready) { setLoaded({ key, choices: values }); setLoadErrorState({ key, error: "" }); }
+      else { setLoaded(null); setLoadErrorState({ key, error: "Backend not ready" }); }
     }).catch(cause => {
-      if (!stopped) { setLoaded(null); setFeedback({ key, notice: "", error: cause instanceof Error ? cause.message : "Could not load options" }); }
+      if (!stopped) { setLoaded(null); setLoadErrorState({ key, error: cause instanceof Error ? cause.message : "Could not load options" }); }
     });
     return () => { stopped = true; };
-  }, [client, threadId, provider, ready, key, targetRevision, revision, attempt]);
+  }, [client, threadId, provider, ready, connected, key, targetRevision, revision, attempt]);
   const update = async (settings: Partial<ChatSettings> & { confirmFullAccess?: boolean }) => {
     const unavailable = (settings.model !== undefined || settings.effort !== undefined) && !choices?.modelAvailable
       || settings.accessMode !== undefined && !choices?.accessAvailable
@@ -88,7 +92,7 @@ export function SessionSettings({ client, threadId, target, revision, disabled, 
   const access = choices?.accessModes.find(mode => mode.id === current.accessMode);
   const modelPending = (saved.model && saved.model !== effective.model) ||
     (saved.effort && saved.effort !== effective.effort);
-  const modelState = !ready ? "Backend not ready" : !choices ? error ? null : "Loading options…" :
+  const modelState = !ready ? "Backend not ready" : !choices ? error ? null : connected ? "Loading options…" : null :
     !choices.modelAvailable ? "Unavailable" : null;
   const effortLabel = showEffort && choices?.modelAvailable && effort ? effortName(effort) : null;
   const accessUnavailable = choices && !choices.accessAvailable;

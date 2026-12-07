@@ -46,9 +46,9 @@ const attachmentDrafts = new Map<string, Upload[]>();
 type TurnEdit = { token: string; turnId: string; inputCount: number; originalText: string; originalUploads: Upload[]; outcome?: string };
 const turnEditDrafts = new Map<string, TurnEdit>();
 
-export function SessionControls({ client, threadId, runtimeLabel, settingsTarget, active = true, onItems, onHistorySync, onHistoryReset, onActiveTurnChange, onRecoveryChange, onWorkActivityChange, onSendState, voice: sharedVoice, onOpenThread, onRenamed, onFork, refreshIntent, onRefreshIntentConsumed }: {
+export function SessionControls({ client, threadId, runtimeLabel, settingsTarget, connected: gatewayConnected, active = true, onItems, onHistorySync, onHistoryReset, onActiveTurnChange, onRecoveryChange, onWorkActivityChange, onSendState, voice: sharedVoice, onOpenThread, onRenamed, onFork, refreshIntent, onRefreshIntentConsumed }: {
   client: SessionClient;
-  active?: boolean; runtimeLabel?: string; settingsTarget?: SettingsTarget;
+  active?: boolean; runtimeLabel?: string; settingsTarget?: SettingsTarget; connected?: boolean;
   refreshIntent?: RefreshIntent;
   onRefreshIntentConsumed?: () => void;
   threadId: string; onItems: (items: LiveSessionItem[]) => void;
@@ -101,6 +101,8 @@ export function SessionControls({ client, threadId, runtimeLabel, settingsTarget
   const [settingsBusy, setSettingsBusy] = useState(false);
   const [error, setError] = useState("");
   const [streamError, setStreamError] = useState<SessionStreamError | null>(null);
+  const [transportConnected, setTransportConnected] = useState(true);
+  const settingsConnected = gatewayConnected ?? (transportConnected && (state ? state.connected : !streamError));
   const faultLabel = recoveryLabel(state, streamError);
   useEffect(() => { onRecoveryChange?.(faultLabel ? t(faultLabel) : null); }, [faultLabel, onRecoveryChange, t]);
   const [notice, setNotice] = useState("");
@@ -264,6 +266,7 @@ export function SessionControls({ client, threadId, runtimeLabel, settingsTarget
     // layout, but only the visible conversation may own that stream.
     setState(null);
     setStreamError(null);
+    setTransportConnected(true);
     if (!active) return;
     let stopped = false, pending = false, retry = false, connected = true, version = -1, bootstrapping = true, bootstrapHasItems = false, resuming = false;
     let subscriptionId: string | null = null;
@@ -327,6 +330,7 @@ export function SessionControls({ client, threadId, runtimeLabel, settingsTarget
     });
     const unsubscribeStatus = client.onStatus?.(status => {
       connected = status === "connected";
+      setTransportConnected(connected);
       if (connected) { void subscribe(); return; }
       subscriptionId = null;
       setState(null);
@@ -454,7 +458,7 @@ export function SessionControls({ client, threadId, runtimeLabel, settingsTarget
   };
   return <div onDragOver={event => { if (event.dataTransfer.types.includes("Files")) event.preventDefault(); }} onDrop={event => { if (event.dataTransfer.files.length) { event.preventDefault(); void addFiles(Array.from(event.dataTransfer.files)); } }} className="max-h-[60dvh] shrink-0 overflow-y-auto border-t border-white/10 bg-[#111b27] p-3 text-xs [padding-bottom:max(0.75rem,env(safe-area-inset-bottom))] md:px-4">
     <div className="mx-auto max-w-3xl">
-    {target ? <SessionSettings key={`${threadId}:${state?.features?.accountVersion || 0}:${settingsPanel?.nonce || ""}`} client={client} threadId={threadId} target={target} revision={state?.settingsRevision} disabled={busy || voice.status !== "off"} active={Boolean(state?.activeTurnId)} onBusyChange={setSettingsBusy} onQueueModeChange={handleQueueModeChange} initialPanel={settingsPanel?.kind}>
+    {target ? <SessionSettings key={`${threadId}:${state?.features?.accountVersion || 0}:${settingsPanel?.nonce || ""}`} client={client} threadId={threadId} target={target} revision={state?.settingsRevision} connected={settingsConnected} disabled={busy || voice.status !== "off"} active={Boolean(state?.activeTurnId)} onBusyChange={setSettingsBusy} onQueueModeChange={handleQueueModeChange} initialPanel={settingsPanel?.kind}>
       {state?.tokenUsage ? <SessionContextUsage usage={state.tokenUsage} /> : null}
     </SessionSettings> : null}
     {state?.userSends ? <SavedUserInputs key={threadId} client={client} threadId={threadId} summary={state.userSends} activeTurn={Boolean(state.activeTurnId)} disabled={busy || !state.connected} onRestore={restoreSavedInput} /> : null}

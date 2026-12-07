@@ -243,4 +243,84 @@ describe("native chat setting selectors", () => {
       threadId: "original", provider: "antigravity", targetRevision: 2, settings: { queueMode: "queue" },
     });
   });
+  it("clears prior choices load errors once a subsequent choices reload succeeds", async () => {
+    let calls = 0;
+    const call = vi.fn(async () => {
+      calls++;
+      if (calls === 1) throw new Error("Gateway is not connected.");
+      if (calls === 2) return { ...choices, ready: false };
+      return choices;
+    });
+    render(React.createElement(SessionSettings, { client: { call }, threadId: "original", target, disabled: false, active: false }));
+    await act(async () => {});
+    expect(screen.getByRole("alert")).toHaveTextContent("Gateway is not connected.");
+    fireEvent.click(screen.getByRole("button", { name: "Retry options" }));
+    await act(async () => {});
+    expect(screen.getByRole("alert")).toHaveTextContent("Backend not ready");
+    fireEvent.click(screen.getByRole("button", { name: "Retry options" }));
+    await act(async () => {});
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(modelSummary()).toEqual(["Native A", "high"]);
+    expect(accessSummary()).toEqual(["Default permissions"]);
+  });
+  it("preserves update() save notice and save error across its finally choices reload", async () => {
+    let failSave = false;
+    const call = vi.fn(async (method: string) => {
+      if (method === "session.settings.choices") return choices;
+      if (failSave) throw new Error("Save rejected");
+      return { updated: true };
+    });
+    const client = { call };
+    const view = render(React.createElement(SessionSettings, { client, threadId: "original", target, disabled: false, active: false }));
+    await act(async () => {});
+    fireEvent.click(screen.getByRole("button", { name: "Model settings" }));
+    fireEvent.change(screen.getByLabelText("Select model"), { target: { value: "b" } });
+    await act(async () => {});
+    expect(call.mock.calls.filter(([method]) => method === "session.settings.choices")).toHaveLength(2);
+    expect(screen.getByRole("status")).toHaveTextContent("Settings saved.");
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    view.rerender(React.createElement(SessionSettings, { client, threadId: "original", target, disabled: false, active: true }));
+    fireEvent.change(screen.getByLabelText("Select model"), { target: { value: "b" } });
+    await act(async () => {});
+    expect(call.mock.calls.filter(([method]) => method === "session.settings.choices")).toHaveLength(3);
+    expect(screen.getByRole("status")).toHaveTextContent("Saved for the next turn. The current turn keeps its settings.");
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    failSave = true;
+    fireEvent.change(screen.getByLabelText("Reasoning effort"), { target: { value: "medium" } });
+    await act(async () => {});
+    expect(call.mock.calls.filter(([method]) => method === "session.settings.choices")).toHaveLength(4);
+    expect(screen.getByRole("alert")).toHaveTextContent("Save rejected");
+    expect(screen.queryByRole("button", { name: "Retry options" })).toBeNull();
+  });
+  it("skips choices loading while disconnected and automatically reloads and clears stale load errors on reconnect", async () => {
+    let shouldFail = true;
+    const call = vi.fn(async () => {
+      if (shouldFail) throw new Error("Gateway is not connected.");
+      return choices;
+    });
+    const props = { client: { call }, threadId: "original", target, disabled: false, active: false };
+    const view = render(React.createElement(SessionSettings, { ...props, connected: false }));
+    await act(async () => {});
+    expect(call).not.toHaveBeenCalled();
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    view.rerender(React.createElement(SessionSettings, { ...props, connected: true }));
+    await act(async () => {});
+    expect(call).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("alert")).toHaveTextContent("Gateway is not connected.");
+
+    view.rerender(React.createElement(SessionSettings, { ...props, connected: false }));
+    await act(async () => {});
+    expect(call).toHaveBeenCalledTimes(1);
+
+    shouldFail = false;
+    view.rerender(React.createElement(SessionSettings, { ...props, connected: true }));
+    await act(async () => {});
+    expect(call).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(modelSummary()).toEqual(["Native A", "high"]);
+    expect(accessSummary()).toEqual(["Default permissions"]);
+  });
 });

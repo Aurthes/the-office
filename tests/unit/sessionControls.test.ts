@@ -518,3 +518,41 @@ it("enables empty-input Play/Continue for a stopped Antigravity restart turn wit
   expect(screen.queryByRole("button", { name: "Continue interrupted task" })).toBeNull();
   expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
 });
+
+it("skips SessionSettings choices while disconnected and reloads to clear stale load errors on reconnect", async () => {
+  const settingsTarget = { provider: "antigravity", ready: true };
+  let failChoices = true;
+  const call = vi.fn(async (method: string) => {
+    if (method === "session.settings.choices") {
+      if (failChoices) throw new Error("Gateway is not connected.");
+      return {
+        ...settingsTarget,
+        modelAvailable: true, accessAvailable: true,
+        models: [{ id: "neon", name: "Gemini Neon", efforts: [], defaultEffort: null }],
+        accessModes: [{ id: "auto", name: "Auto", allowed: true }],
+        current: { model: "neon", effort: null, accessMode: "auto" },
+        effective: { model: "neon", effort: null, accessMode: "auto" },
+        defaults: { model: "neon", accessMode: "auto" },
+      };
+    }
+    return { ...snapshot, activeTurnId: null, settingsTarget, features: { dictation: false, voice: false, prediction: false } };
+  });
+  const props = { client: { call }, threadId: "settings-reconnect", settingsTarget, onItems: vi.fn() };
+  const view = render(React.createElement(SessionControls, { ...props, connected: false }));
+  await act(async () => {});
+  expect(call.mock.calls.filter(([method]) => method === "session.settings.choices")).toHaveLength(0);
+
+  view.rerender(React.createElement(SessionControls, { ...props, connected: true }));
+  await screen.findByText("Gateway is not connected.");
+  expect(call.mock.calls.filter(([method]) => method === "session.settings.choices")).toHaveLength(1);
+
+  view.rerender(React.createElement(SessionControls, { ...props, connected: false }));
+  await act(async () => {});
+  expect(call.mock.calls.filter(([method]) => method === "session.settings.choices")).toHaveLength(1);
+
+  failChoices = false;
+  view.rerender(React.createElement(SessionControls, { ...props, connected: true }));
+  await waitFor(() => expect(screen.queryByText("Gateway is not connected.")).toBeNull());
+  expect(call.mock.calls.filter(([method]) => method === "session.settings.choices")).toHaveLength(2);
+  expect(screen.getByRole("button", { name: "Model settings" })).toHaveTextContent("Gemini Neon");
+});
