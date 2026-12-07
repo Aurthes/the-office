@@ -59,7 +59,13 @@ rl.on("line", line => {
     console.log(JSON.stringify({ jsonrpc: "2.0", id: frame.id, result: { sessionId: "agy-" + (++serial), configOptions } }));
     return;
   }
-  if (frame.method === "session/close" || frame.method === "session/set_config_option") {
+  if (frame.method === "session/set_config_option") {
+    const option = configOptions.find(entry => entry.id === frame.params?.configId);
+    if (option && typeof frame.params?.value === "string") option.currentValue = frame.params.value;
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: frame.id, result: { configOptions } }));
+    return;
+  }
+  if (frame.method === "session/close") {
     console.log(JSON.stringify({ jsonrpc: "2.0", id: frame.id, result: { configOptions } }));
     return;
   }

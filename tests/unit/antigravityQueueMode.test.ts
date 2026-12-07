@@ -25,13 +25,6 @@ afterEach(() => {
 const select = (id: string, currentValue: string, entries: string[]) => ({
   id, type: "select", currentValue, options: entries.map(value => ({ value, name: value })),
 });
-const defaultConfig = () => ({
-  configOptions: [
-    select("model", "neon", ["neon"]),
-    select("thought_level", "high", ["high"]),
-    select("mode", "default", ["default", "auto"]),
-  ],
-});
 
 type PromptGate = {
   params: { sessionId: string; prompt: Array<{ type: string; text?: string; mimeType?: string; data?: string }> };
@@ -61,6 +54,14 @@ function createRuntimeFixture({ refreshHeld = false }: { refreshHeld?: boolean }
   const replyContext = new OfficeReplyContext(root);
   const events: Array<{ type: string; [key: string]: unknown }> = [];
 
+  let mode = "default";
+  const currentConfig = () => ({
+    configOptions: [
+      select("model", "neon", ["neon"]),
+      select("thought_level", "high", ["high"]),
+      select("mode", mode, ["default", "auto"]),
+    ],
+  });
   const wire: {
     failure: Error | null;
     call: ReturnType<typeof vi.fn>;
@@ -70,8 +71,12 @@ function createRuntimeFixture({ refreshHeld = false }: { refreshHeld?: boolean }
   } = {
     failure: null,
     call: vi.fn((method: string, params: Record<string, unknown>) => {
-      if (method === "session/new") return Promise.resolve({ sessionId: "native-agy-1", ...defaultConfig() });
-      if (method === "session/resume") return Promise.resolve({ sessionId: params.sessionId, ...defaultConfig() });
+      if (method === "session/new") return Promise.resolve({ sessionId: "native-agy-1", ...currentConfig() });
+      if (method === "session/resume") return Promise.resolve({ sessionId: params.sessionId, ...currentConfig() });
+      if (method === "session/set_config_option") {
+        if (params.configId === "mode" && typeof params.value === "string") mode = params.value;
+        return Promise.resolve(currentConfig());
+      }
       if (method === "session/close") return Promise.resolve({});
       if (method === "session/prompt") {
         return new Promise((resolve, reject) => {

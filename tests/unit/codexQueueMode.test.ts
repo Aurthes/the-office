@@ -42,7 +42,7 @@ function createFixture({ config = {} as Record<string, unknown>, activeTurnId = 
     ? [{ id: activeTurnId, status: "inProgress", items: [] }]
     : [];
 
-  let store!: InstanceType<typeof CodexOfficeStore>;
+  const storeRef: { current?: InstanceType<typeof CodexOfficeStore> } = {};
   const native = {
     ready: true,
     scopeGeneration: generation,
@@ -95,7 +95,7 @@ function createFixture({ config = {} as Record<string, unknown>, activeTurnId = 
         return { data: nativeTurns, nextCursor: null };
       }
       if (method === "thread/settings/update") {
-        store.handle({
+        storeRef.current!.handle({
           method: "thread/settings/updated",
           params: { threadId: params.threadId, threadSettings: { ...params } },
         });
@@ -128,7 +128,8 @@ function createFixture({ config = {} as Record<string, unknown>, activeTurnId = 
     close: vi.fn(async () => {}),
   };
 
-  store = new CodexOfficeStore(root, native);
+  const store = new CodexOfficeStore(root, native);
+  storeRef.current = store;
   const journal = new OfficeUserSends(root, { generation: () => generation });
   closers.push(() => journal.close());
   const replyContext = new OfficeReplyContext(root);
@@ -498,7 +499,7 @@ describe("Codex human session.send Steer vs Queue dispatch", () => {
     f.native.call.mockImplementation(async (method, params) => {
       if (method === "turn/start") {
         return new Promise(resolve => {
-          releaseStart = resolve;
+          releaseStart = value => resolve(value as never);
         });
       }
       return original(method, params);
