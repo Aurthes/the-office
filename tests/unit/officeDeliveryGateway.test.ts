@@ -106,6 +106,18 @@ it('real Gateway preserves unconfirmed user payloads across restart and native-q
  process.kill(Number(fs.readFileSync(pid,'utf8')),'SIGUSR1');await vi.waitFor(async()=>expect((await first.client.call('session.attach',{threadId:target})).turnStatus).toBe('interrupted'));expect((await first.client.call('session.attach',{threadId:target})).retryAt).toBeNull();await first.close();
  const second=await launch();const saved=await second.client.call('session.sends.list',{threadId:target});expect(saved.items.map((r:{id:string})=>r.id)).toEqual(['input-a','input-b']);expect((await second.client.call('session.sends.read',{threadId:target,requestId:'input-a'})).payload.message).toBe('original body A');await second.client.call('session.send',{threadId:target,message:'original body A',requestId:'input-a'});expect(rows().filter(r=>['turn/start','turn/steer'].includes(r.method))).toHaveLength(2);
  const request={threadId:target,originalId:'input-a',requestId:'recovered-a',confirmed:true};await second.client.call('session.sends.resend',request);await second.client.call('session.sends.resend',request);expect(rows().filter(r=>['turn/start','turn/steer'].includes(r.method))).toHaveLength(3);expect((await second.client.call('session.sends.read',{threadId:target,requestId:'recovered-a'})).payload.message).toBe('original body A');
+ const fresh = (requestId: string) => ({ threadId: target, message: requestId, requestId });
+ await expect(second.client.call('session.send', fresh('blocked'))).rejects.toThrow(/Earlier input is not confirmed/);
+ expect(rows().filter(r => ['turn/start','turn/steer'].includes(r.method))).toHaveLength(3);
+ await expect(second.client.call('session.sends.dismiss', { threadId: agent, requestId: 'input-b' })).rejects.toThrow(/another session/);
+ const dismiss = { threadId: target, requestId: 'input-b' };
+ expect(await second.client.call('session.sends.dismiss', dismiss)).toMatchObject({ reviewCount: 0, dismissedCount: 1 });
+ await expect(second.client.call('session.sends.dismiss', dismiss)).resolves.toMatchObject({ reviewCount: 0 });
+ expect(rows().filter(r => ['turn/start','turn/steer'].includes(r.method))).toHaveLength(3);
+ expect((await second.client.call('session.sends.read', dismiss)).payload.message).toBe('original body B');
+ await second.client.call('session.send', fresh('next'));
+ await second.client.call('session.send', fresh('after-next'));
+ expect(rows().filter(r => ['turn/start','turn/steer'].includes(r.method))).toHaveLength(5);
  expect(rows().some(r=>['thread/sample','thread/realtime/start'].includes(r.method))).toBe(false);
  }finally{for(const h of launches.reverse())await h.close();fs.rmSync(root,{recursive:true,force:true});}
 },20000);

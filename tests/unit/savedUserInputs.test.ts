@@ -26,3 +26,28 @@ it('healthy queued inputs do not display an unknown-delivery resend warning',asy
   vi.useRealTimers();
   expect(screen.queryByText(/Review history before resending/)).toBeNull();expect(screen.queryByRole('button',{name:'Resend saved input'})).toBeNull();
 });
+
+it('clears the warning after setting an input aside and keeps its saved body accessible', async () => {
+  const p = props();
+  let dismissed = false;
+  p.client.call.mockImplementation(async (method, args) => {
+    if (method === 'session.sends.dismiss') {
+      expect(args).toEqual({ threadId: 'a', requestId: 'original' });
+      dismissed = true;
+    }
+    if (method === 'session.sends.list') return { threadId: 'a', items: [{ ...row, dismissed }], nextCursor: null };
+    if (method === 'session.sends.read') return { threadId: 'a', payload };
+  });
+  const view = render(React.createElement(SavedUserInputs, p));
+  openReview();
+  fireEvent.click(await screen.findByRole('button', { name: 'Set aside' }));
+  await screen.findByText('Set aside. The original input is still available here.');
+  view.rerender(React.createElement(SavedUserInputs, { ...p, summary: { version: 2, count: 1, reviewCount: 0, dismissedCount: 1 } }));
+  fireEvent.click(screen.getByRole('button', { name: 'Close review' }));
+  expect(screen.queryByText('Delivery unconfirmed · 1')).not.toBeInTheDocument();
+  openReview();
+  await screen.findByText('Set aside · Delivery unconfirmed');
+  fireEvent.click(screen.getByRole('button', { name: 'Append to draft' }));
+  await waitFor(() => expect(p.onRestore).toHaveBeenCalledWith(payload));
+  expect(p.client.call.mock.calls.some(([method]) => method === 'session.send' || method === 'session.sends.resend')).toBe(false);
+});

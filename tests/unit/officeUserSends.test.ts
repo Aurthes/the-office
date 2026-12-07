@@ -13,7 +13,8 @@ it('opens the same chat on a replacement Codex process before sending the next h
  const f = fixture();
  let generationAttached: string | undefined;
  const dispatched: string[] = [];
- f.client.call.mockImplementation(async (method: string, params?: { threadId?: string; clientUserMessageId?: string }) => {
+ f.client.call.mockImplementation(async (method: string, raw?: unknown) => {
+  const params = raw as { threadId?: string; clientUserMessageId?: string } | undefined;
   if (method === 'thread/resume') {
    expect(params?.threadId).toBe('a');
    generationAttached = f.controls.generation();
@@ -56,3 +57,19 @@ it.each(['unknown','epoch','generation','stop'] as const)('rechecks %s after hea
 it('a send waiting for start dispatch rechecks newly unknown earlier input rather than steering past it',async()=>{const f=fixture();let accept!:(v:unknown)=>void;f.client.call.mockImplementation(async(m:string)=>m==='thread/turns/list'?{data:[]}:m==='turn/start'?new Promise(r=>accept=r):{});const one=f.controls.send('a','first','one',[],{userSend:{}});await vi.waitFor(()=>expect(accept).toBeTypeOf('function'));const two=f.controls.send('a','second','two',[],{userSend:{}});await vi.waitFor(()=>expect(f.journal.get('a','two')?.state).toBe('saved'));f.journal.unknown('a','one');accept({turn:{id:'turn-1'}});await one;expect(await two).toMatchObject({status:'saved'});expect(f.client.call.mock.calls.filter(([m])=>m==='turn/start'||m==='turn/steer')).toHaveLength(1);});
 it('process generation alone never authorizes manual recovery of a dispatched input',async()=>{const f=fixture();await f.controls.send('a','first','one',[],{userSend:{}});f.setGeneration('gen-2');f.setTurn(null);const context={userSends:f.journal,controls:f.controls,store:{get:()=>({}),starting:new Set(),call:f.client.call},account:async()=>({loggedIn:true}),reconcileUserSends:async()=>({complete:false})};await expect(resendUserInput(context,{threadId:'a',originalId:'one',requestId:'two',confirmed:true})).rejects.toThrow(/not known to have ended/);expect(f.journal.get('a','two')).toBeUndefined();expect(f.client.call.mock.calls.filter(([m])=>m==='turn/start')).toHaveLength(1);});
 it('late ACK cannot downgrade an already unknown delivery to healthy admission',()=>{const f=fixture();f.journal.admit('a','one',payload(),{epoch:'0'});f.journal.dispatch('a','one','t','native-thread');f.journal.unknown('a','one');f.journal.accepted('a','one',{status:'started',turnId:'t'},'native-thread');expect(f.journal.summary('a')).toMatchObject({count:1,reviewCount:1});expect(()=>f.journal.admit('a','two',payload(),{epoch:'0'})).toThrow(/Earlier input/);});
+
+it('keeps set-aside input durable and reconcilable without admitting it for replay', () => {
+ const f = fixture();
+ f.journal.admit('a', 'earlier', payload(), { epoch: '0', nativeThreadId: 'native-thread' });
+ f.journal.dispatch('a', 'earlier', 'turn-1', 'native-thread');
+ f.journal.unknown('a', 'earlier');
+ f.journal.dismiss('a', 'earlier');
+ const reopened = fixture(f.directory, 'new-process');
+ expect(reopened.journal.summary('a')).toMatchObject({ reviewCount: 0, dismissedCount: 1 });
+ expect(reopened.journal.read('a', 'earlier').payload).toEqual(payload());
+ expect(reopened.journal.blocked('a')).toBe(true);
+ reopened.journal.queue('a', 'ready', payload('queued text'), 'operation', { epoch: '0' });
+ expect(() => reopened.journal.dismiss('a', 'ready')).toThrow(/no longer needs review/);
+ reopened.echo('a', 'earlier');
+ expect(reopened.journal.summary('a')).toMatchObject({ reviewCount: 0, dismissedCount: 0 });
+});

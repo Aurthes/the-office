@@ -528,7 +528,7 @@ const userSessionSend = createUserSessionSend({ store, runtime, refresh, automat
 const nativeConversationMethods = new Set([
   "session.refresh.maintenance", "session.refresh.from", "session.refresh.status", "session.refresh.checkpoint", "session.refresh",
   "session.fork",
-  "session.sends.list", "session.sends.read", "session.sends.reconcile", "session.sends.resend",
+  "session.sends.list", "session.sends.read", "session.sends.reconcile", "session.sends.resend", "session.sends.dismiss",
   "session.edit.prepare", "session.edit.commit", "session.composer.options", "session.compact", "session.mcp",
   "session.question.reply",
   "session.workspace.list", "session.workspace.read", "session.prediction",
@@ -696,6 +696,7 @@ const methods = {
   "session.sends.list": p => { store.get(p.threadId); return { threadId: p.threadId, ...userSends.list(p.threadId, p.cursor) }; },
   "session.sends.read": p => { store.get(p.threadId); return userSends.read(p.threadId, p.requestId); },
   "session.sends.reconcile": async p => { store.get(p.threadId); await controls.refreshTurn(p.threadId); return reconcileUserSends(p.threadId); },
+  "session.sends.dismiss": p => { store.get(p.threadId); return userSends.dismiss(p.threadId, p.requestId); },
   "session.sends.resend": p => resendUserInput({ store, userSends, controls, native, account, reconcileUserSends }, p),
   "session.send": async p => {
     if (Object.hasOwn(p, "actorId")) {
@@ -856,7 +857,7 @@ wss.on("connection", (ws, req) => {
       const unsent = frame.method === "session.send" && !Object.hasOwn(frame.params || {}, "actorId") &&
         error.nativeDispatchPrevented === true;
       const code = unsent ? "SESSION_SEND_NOT_DISPATCHED" :
-        ["SESSION_REFRESHING", "SESSION_REFRESH_CANCELLED", "SESSION_REFRESH_INVALID", "SESSION_VERSION_CHANGED", "RUNTIME_FEATURE_UNAVAILABLE", "AI_USAGE_TARGET_CHANGED", "INVALID_PARAMS", "USER_SEND_CONFLICT"].includes(error.code) ? error.code : "UNAVAILABLE";
+        ["SESSION_REFRESHING", "SESSION_REFRESH_CANCELLED", "SESSION_REFRESH_INVALID", "SESSION_VERSION_CHANGED", "RUNTIME_FEATURE_UNAVAILABLE", "AI_USAGE_TARGET_CHANGED", "INVALID_PARAMS", "USER_SEND_CONFLICT", "USER_INPUT_UNCONFIRMED", "USER_SEND_NOT_SAVED"].includes(error.code) ? error.code : "UNAVAILABLE";
       send({ type: "res", id: frame.id, ok: false, error: { code, message: error.message } });
     }
   });
