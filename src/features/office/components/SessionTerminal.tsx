@@ -10,7 +10,7 @@ type TerminalEvent = TerminalState & { threadId: string; reset?: boolean };
 const decode = (text: string) => Uint8Array.from(atob(text), character => character.charCodeAt(0));
 const encode = (bytes: Uint8Array) => btoa(Array.from(bytes, byte => String.fromCharCode(byte)).join(""));
 
-export type TerminalCommandRequest = { threadId: string; command: string; claim: () => boolean; cancel: () => void };
+export type TerminalCommandRequest = { threadId: string; command: string; isPending: () => boolean; claim: () => boolean; cancel: () => void };
 
 export function SessionTerminal({ client, threadId, active = true, label, localShell = false, autoFocus = false, commandRequest }: { commandRequest?: TerminalCommandRequest | null; client: SessionClient; threadId: string; active?: boolean; label?: string; localShell?: boolean; autoFocus?: boolean }) {
   const t = useUiText();
@@ -90,17 +90,24 @@ export function SessionTerminal({ client, threadId, active = true, label, localS
           current = snapshot;
           terminal.options.disableStdin = false;
           setState(snapshot); setError(""); setConnected(true); ready = true; resize(); consume.current?.();
-          if (autoStart && !snapshot?.running) await performAction("start");
+          if (!snapshot?.running && !acting) {
+            const request = command.current;
+            if (localShell && request?.threadId === threadId && request.isPending()) await performAction("start", request);
+            else if (autoStart) await performAction("start");
+          }
         } catch (cause) {
           if (generation === opening.current.generation) opening.current.pending = false;
           failed(cause);
         }
         finally { syncing = false; if (retry) { retry = false; void synchronize(); } }
       };
-      const performAction = async (method: "start" | "stop") => {
+      const performAction = async (method: "start" | "stop", request?: TerminalCommandRequest) => {
         if (acting || disposed || !activeRef.current) return;
         const confirmLocalShell = localShell && method === "start";
-        if (confirmLocalShell && !window.confirm(t("Open a shell as the Office Mac user? It has your Mac account permissions and runs outside the model sandbox."))) return;
+        if (confirmLocalShell && !window.confirm(t("Open a shell as the Office Mac user? It has your Mac account permissions and runs outside the model sandbox."))) {
+          request?.cancel();
+          return;
+        }
         acting = true; setBusy(true); setError("");
         try {
           await client.call(`session.terminal.${method}`, { threadId, handle: current?.handle, ...(confirmLocalShell ? { confirmLocalShell } : {}) });

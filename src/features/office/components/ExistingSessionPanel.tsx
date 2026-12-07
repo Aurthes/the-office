@@ -151,6 +151,7 @@ export function ExistingSessionPanel({ client, threadId, active = true, onReturn
     }
     if (pendingCommand.current) return;
     const request: TerminalCommandRequest = { threadId, command,
+      isPending: () => pendingCommand.current === request,
       claim: () => {
         if (pendingCommand.current !== request) return false;
         pendingCommand.current = null; setCommandRequest(null); return true;
