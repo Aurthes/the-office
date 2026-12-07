@@ -5,6 +5,10 @@ import { SessionSettings } from "../../src/features/office/components/SessionSet
 const current = { model: "a", effort: "high", accessMode: ":workspace" };
 const target = { provider: "codex", ready: true };
 const choices = { ...target, current, effective: current, defaults: { model: "a", accessMode: null }, modelAvailable: true, accessAvailable: true, models: [{ id: "a", name: "Native A", efforts: ["medium", "high"], defaultEffort: "medium" }, { id: "b", name: "Native B", efforts: ["high"], defaultEffort: "high" }], accessModes: [{ id: ":workspace", name: "Default permissions", allowed: true }, { id: ":danger-full-access", name: "Full access", allowed: true }, { id: ":read-only", name: "Read only", allowed: false }] };
+const summary = (trigger: Element | null) =>
+  Array.from(trigger?.querySelectorAll(":scope > span") || [], x => x.textContent);
+const modelSummary = () => summary(screen.getByRole("button", { name: "Model settings" }));
+const accessSummary = () => summary(screen.getByLabelText("Select access mode").closest("label"));
 afterEach(cleanup);
 describe("native chat setting selectors", () => {
   it("shows original values and sends model changes once without optimistic rewrites", async () => {
@@ -24,17 +28,29 @@ describe("native chat setting selectors", () => {
     render(React.createElement(SessionSettings, { client: { call }, threadId: "original", target, disabled: false, active: false }));
     await act(async () => {});
     const modelButton = screen.getByRole("button", { name: "Model settings" });
-    expect(modelButton).toHaveTextContent(/Native A.*xhigh/);
+    expect(modelSummary()).toEqual(["Native A", "xhigh"]);
     expect(modelButton).toHaveAttribute("aria-expanded", "false");
-    expect(screen.getByLabelText("Select access mode").closest("label")).toHaveTextContent("Full access");
+    expect(accessSummary()).toEqual(["Full access"]);
     expect(screen.queryByText("Applied")).not.toBeInTheDocument();
     expect(call).toHaveBeenCalledTimes(1);
   });
-  it("still marks a saved effort that is not in effect", async () => {
-    const call = vi.fn(async () => ({...choices, effective: {...current, effort: "medium"}}));
+  it("keeps saved model, effort, and access separate from pending-turn feedback", async () => {
+    const saved = { model: "b", effort: "xhigh", accessMode: ":danger-full-access" };
+    const call = vi.fn(async () => ({ ...choices, current: saved, effective: current }));
     render(React.createElement(SessionSettings, { client: { call }, threadId: "original", target, disabled: false, active: true }));
     await act(async () => {});
-    expect(screen.getByRole("button", { name: "Model settings" })).toHaveTextContent(/high.*Saved for next turn/);
+    expect(modelSummary()).toEqual(["Native B", "xhigh"]);
+    expect(accessSummary()).toEqual(["Full access"]);
+    expect(screen.getByRole("status")).toHaveTextContent(/^Saved for next turn$/);
+    expect(call.mock.calls).toHaveLength(1);
+  });
+  it("does not invent an effort or append a default-status label to the backend's model", async () => {
+    const unset = { model: null, effort: null, accessMode: null };
+    const call = vi.fn(async () => ({ ...choices, current: unset, effective: unset }));
+    render(React.createElement(SessionSettings, { client: { call }, threadId: "original", target, disabled: false, active: false }));
+    await act(async () => {});
+    expect(modelSummary()).toEqual(["Native A"]);
+    expect(accessSummary()).toEqual(["Permissions"]);
   });
   it("does not enable Full access until confirmed and leaves denied profiles disabled", async () => {
     const call = vi.fn(async () => choices);
@@ -64,14 +80,19 @@ describe("native chat setting selectors", () => {
     view.rerender(React.createElement(SessionSettings, { ...props, target: agyTarget }));
     await act(async () => {});
     expect(screen.getByRole("option", { name: "Gemini B" })).toBeTruthy();
-    expect(screen.getByText("Saved for next turn")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Model settings" })).not.toHaveTextContent(/high|Default|Applied/);
+    expect(screen.getByRole("status")).toHaveTextContent("Agent Access unavailable · Saved for next turn");
+    expect(modelSummary()).toEqual(["Gemini B"]);
+    expect(accessSummary()).toEqual(["Permissions"]);
+    expect(screen.queryByLabelText("Reasoning effort")).toBeNull();
     expect((screen.getByLabelText("Select access mode") as HTMLSelectElement).disabled).toBe(true);
     expect(screen.queryByRole("option", { name: "Full access" })).toBeNull();
     view.rerender(React.createElement(SessionSettings, { ...props, target: { ...target, revision: 3 } }));
     await act(async () => {});
     expect(screen.getByRole("option", { name: "Native A" })).toBeTruthy();
     expect(screen.queryByRole("option", { name: "Gemini B" })).toBeNull();
+    expect(modelSummary()).toEqual(["Native A", "high"]);
+    expect(accessSummary()).toEqual(["Default permissions"]);
+    expect(call.mock.calls).toHaveLength(3);
   });
   it("preserves current values and provides an error when native saving fails", async () => {
     const call = vi.fn((method: string) => method === "session.settings.choices" ? Promise.resolve(choices) : Promise.reject(new Error("native denied")));
