@@ -10,6 +10,7 @@ const { referenceForPath } = require("./codex-session-assets");
 const { AntigravityAcpClient } = require("./antigravity-acp-client");
 const { readAntigravityQuota } = require("./antigravity-quota");
 const { unavailable } = require("./office-session-runtime");
+const { autoOfficePermission } = require("./office-tool-permissions");
 
 const MAX_SUBAGENT_ACTIVITIES = 20;
 const stopReasons = new Set(["end_turn", "cancelled", "max_tokens", "max_turn_requests", "refusal"]);
@@ -527,6 +528,9 @@ class AntigravitySessionRuntime {
     if (frame.method === "session/request_permission" && frame.id !== undefined) {
       if (!turn || turn.stopped) return source.answer(frame.id, { outcome: { outcome: "cancelled" } });
       this.confirmSingle(row, turn);
+      const automatic = autoOfficePermission({ capabilities: this.agentCapabilities, settings: state.nativeSettings,
+        bridge: state.bridge, actorId: row.id, request: params });
+      if (automatic) return source.answer(frame.id, { outcome: { outcome: "selected", optionId: automatic.optionId } });
       const requestId = crypto.randomUUID(), options = Array.isArray(params.options) ? params.options : [];
       const title = typeof params.toolCall?.title === "string" ? params.toolCall.title : "";
       const detail = JSON.stringify(params.toolCall?.rawInput ?? null);

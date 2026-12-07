@@ -599,7 +599,9 @@ it("replaces live receipt state for the same message and reconciles only its exa
   const failed = { ...input, id: "turn-1:other", clientId: "other-send", delivery: "failed", deliveryError: "Explicit rejection" };
   const unknown = { ...input, id: "turn-1:unknown", clientId: "unknown-send", content: "Uncertain request", delivery: "unknown" };
   await push(2, [{ ...input, delivery: "sending", status: "inProgress" }, failed, unknown]);
-  expect(screen.getAllByText("Waiting for receipt…").length).toBeGreaterThan(0);
+  expect(screen.getAllByText("Waiting for receipt…")).toHaveLength(1);
+  expect(screen.getAllByText("Recall the marker", { exact: true })).toHaveLength(2); // One server echo and an independent rejected request.
+  expect(document.querySelector(`[data-message-id="local-send:${clientId}"]`)).toBeNull();
   expect(onExternalReceipt).not.toHaveBeenCalled();
 
   await push(3, [{ ...input, status: "completed" }, { id: "turn-1:answer", turnId: "turn-1", role: "assistant", content: "MARKER" }]);
@@ -611,4 +613,18 @@ it("replaces live receipt state for the same message and reconciles only its exa
   expect(screen.getByText(/Delivery not confirmed/)).toBeVisible();
   expect(onExternalReceipt).toHaveBeenCalledExactlyOnceWith("original", clientId);
   expect(call.mock.calls.filter(([method]) => method === "session.send")).toHaveLength(1);
+});
+
+it("keeps one pending server echo when a late browser send update has the same clientId", async () => {
+  const pending = { id: "turn:user", turnId: "turn", clientId: "same-request", role: "user", content: "For real", delivery: "sending" as const };
+  const call = vi.fn(async (method: string) => method === "session.inspect" ? metadata() :
+    { threadId: "original", messages: [pending], nextCursor: null });
+  const onExternalReceipt = vi.fn(), props = { client: { call }, threadId: "original", onExternalReceipt };
+  const view = render(React.createElement(ExistingSessionPanel, props));
+  await screen.findByText("For real");
+  view.rerender(React.createElement(ExistingSessionPanel, { ...props, externalSends: [{ ...pending, id: "local-send:same-request" }] }));
+  await act(async () => {});
+  expect(screen.getAllByText("For real")).toHaveLength(1);
+  expect(screen.getByText("Waiting for receipt…")).toBeVisible();
+  expect(onExternalReceipt).not.toHaveBeenCalled();
 });

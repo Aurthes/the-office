@@ -8,10 +8,11 @@ import { appendFileSync } from "node:fs";
 export function trace(command, file) {
   const child = spawn(command, [...process.argv.slice(2), "--include-default-customizations=false", "--disable-telemetry"],
     { stdio: ["pipe", "pipe", "inherit"] });
-  const prompts = new Set(), config = new Map(), newProbes = new Set(), probes = new Set();
+  const prompts = new Set(), config = new Map(), newProbes = new Set(), probes = new Set(), permissions = new Set();
   const record = data => appendFileSync(file, JSON.stringify(data) + "\n");
   createInterface({ input: process.stdin }).on("line", line => {
     const frame = JSON.parse(line);
+    if (!frame.method && permissions.delete(frame.id)) record({ event: "permissionReply", outcome: frame.result?.outcome });
     if (frame.method === "session/prompt") {
       prompts.add(frame.id);
       record({ event: "prompt", id: frame.id });
@@ -31,6 +32,12 @@ export function trace(command, file) {
   createInterface({ input: child.stdout }).on("line", line => {
     try {
       const frame = JSON.parse(line);
+      if (frame.method === "session/request_permission") {
+        permissions.add(frame.id);
+        const review = frame.params?._meta?.antigravity?.autoReview;
+        record({ event: "permissionReview", tool: frame.params?.toolCall?.name,
+          mode: review?.mode, decision: review?.decision, trigger: review?.trigger?.type });
+      }
       if (!frame.method && newProbes.delete(frame.id) && frame.result?.sessionId) probes.add(frame.result.sessionId);
       if (prompts.delete(frame.id)) record({ event: "result", id: frame.id, reason: frame.result?.stopReason, rejected: Boolean(frame.error) });
       if (config.has(frame.id) && !frame.method) {

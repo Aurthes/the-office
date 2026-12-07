@@ -17,6 +17,7 @@ const require = createRequire(import.meta.url);
 const { saveUpload } = require("../../server/codex-session-uploads");
 const hotSettings = process.argv.includes("--settings-hot-switch");
 const settingsOnly = hotSettings || process.argv.includes("--settings-only");
+const officeAutoTools = process.argv.includes("--office-auto-tools");
 const recoveryOnly = process.argv.includes("--recovery-only");
 const thinkingOnly = process.argv.includes("--thinking-only");
 const productPaths = process.argv.includes("--product-paths");
@@ -142,7 +143,42 @@ stream_max_retries = 0
   const newSession = (name, runtimeProvider) =>
     call("session.create", { name, workspace: root, requestId: "new-" + name, ...(runtimeProvider ? { runtimeProvider } : {}) });
   const launchCount = file => read(file).split("\n").filter(Boolean).length;
-  if (recoveryOnly) {
+  if (officeAutoTools) {
+    const { threadId } = await newSession("Office Auto permission fixture");
+    await call("session.settings.update", { threadId, provider: "antigravity", settings: {
+      model: "gemini-4-hydrogen", effort: "high", accessMode: "auto",
+    } });
+    const sent = await call("session.send", { threadId, requestId: "auto-office-greeting",
+      message: "Hi. Select this greeting's question with the Office question_context tool, then reply exactly HELLO-AUTO-TOOL. Use no other tool." });
+    await until("Auto Office bookkeeping and greeting without a prompt", async () => {
+      const state = await call("session.attach", { threadId });
+      assert.equal(state.approvals.length, 0, "Auto unexpectedly showed an Office bookkeeping approval");
+      if (state.turnStatus === "failed") throw Error(state.error);
+      if (state.turnStatus !== "completed") return false;
+      return (await call("session.history", { threadId })).messages.some(item => item.turnId === sent.turnId &&
+        item.role === "assistant" && item.content.trim() === "HELLO-AUTO-TOOL");
+    });
+    assert(wire().some(row => row.event === "permissionReview" && row.tool === "mcp_office_tasks_question_context" &&
+      row.mode === "auto" && row.trigger === "default_fallback"));
+    assert(wire().some(row => row.event === "permissionReply" && row.outcome?.outcome === "selected" && row.outcome?.optionId === "allow"));
+    log("PASS real question_context ran in Auto and greeting completed without an approval card.");
+    await call("session.send", { threadId, requestId: "auto-untrusted-fixture",
+      message: "Call the read_fixture_marker MCP tool once, then report whether it was allowed. Do not call any Office tool." });
+    const approval = await until("unconfigured external MCP tool still asks in Auto", async () => {
+      const state = await call("session.attach", { threadId });
+      return state.approvals[0];
+    });
+    assert.match(approval.params.message, /read_fixture_marker/);
+    assert.equal(read(calls).split("\n").filter(line => line === "called").length, 0);
+    await call("session.approval.reply", { threadId, requestId: approval.requestId, decision: "decline" });
+    await until("declined tool turn finished", async () => {
+      const state = await call("session.attach", { threadId });
+      return !state.activeTurnId && state.turnStatus === "completed";
+    });
+    assert.equal(read(calls).split("\n").filter(line => line === "called").length, 0);
+    assert.equal(prompts().length, 2);
+    log("PASS external MCP fallback still prompted and decline prevented execution. Two native prompts only.");
+  } else if (recoveryOnly) {
     const { threadId } = await newSession("Backend recovery fixture");
     const send = requestId => call("session.send", { threadId, requestId, message: "Use no tools. Reply exactly CODEX-614." });
     const finished = async () => {
@@ -588,5 +624,5 @@ stream_max_retries = 0
 } finally {
   for (const close of cleanup.reverse()) await close();
   fs.rmSync(root, { recursive: true, force: true });
-  if (thinkingOnly || recoveryOnly) log("Isolated Gateway and loopback closed; scratch removed: " + !fs.existsSync(root));
+  if (thinkingOnly || recoveryOnly || officeAutoTools) log("Isolated Gateway and loopback closed; scratch removed: " + !fs.existsSync(root));
 }

@@ -122,6 +122,7 @@ tools.push({
     departmentId: { type: "string", description: "Optional assertion that the department Library is your own." },
   }, required: ["actorId", "scope", "action"], additionalProperties: false },
 });
+require("./office-tool-permissions").annotateOfficeTools(tools);
 function createGatewayClient({ address = process.env.OFFICE_TASK_GATEWAY_URL, token = process.env.OFFICE_TASK_GATEWAY_TOKEN, timeoutMs = 20000 } = {}) {
   let connection, serial = 0, closed = false;
   function retire(current, error) {

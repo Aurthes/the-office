@@ -53,8 +53,11 @@ function mergeMessage(previous: Message, current: Message): Message {
 }
 
 function reconcileLocalSends(messages: Message[]) {
-  const received = new Set(messages.filter(message => message.role === "user" && !message.delivery && message.clientId).map(message => message.clientId));
-  return messages.filter(message => !message.delivery || !received.has(message.clientId));
+  // The server can echo an input before its native receipt arrives. That echo
+  // replaces the browser copy without claiming that native delivery succeeded.
+  const recorded = new Set(messages.filter(message => message.role === "user" &&
+    !message.id.startsWith("local-send:") && message.clientId).map(message => message.clientId));
+  return messages.filter(message => !message.id.startsWith("local-send:") || !recorded.has(message.clientId));
 }
 
 export function ExistingSessionPanel({ client, threadId, active = true, onReturnToEarth, returnDisabled, avatarProfile, agentStatus, agentModel, onSaveCharacter, agentName, onSessionRenamed, onOpenWorkspace, onOpenThread, onFork, forkDisabled, headerStart, headerEnd, projects = [], voice, organization, messageTarget, onCloseMessage, interfacePreset = "standard", onSaveInterfacePreset, onOpenTeaserBoard, taskProgress, externalSends, onExternalReceipt, noteAgents, gateway, connected }: {
@@ -191,7 +194,7 @@ export function ExistingSessionPanel({ client, threadId, active = true, onReturn
   const onSendState = useCallback((id: string, item: LiveSessionItem) => {
     if (owner.current !== id || (item.historyEpoch && historyEpoch.current && item.historyEpoch !== historyEpoch.current)) return;
     setMessages(previous => {
-      if (previous.some(message => message.role === "user" && !message.delivery && message.clientId === item.clientId)) return previous;
+      if (previous.some(message => message.role === "user" && !message.id.startsWith("local-send:") && message.clientId === item.clientId)) return previous;
       const index = previous.findIndex(message => message.id === item.id);
       if (index < 0) return [...previous, item];
       return previous.map((message, i) => i === index ? item : message);
