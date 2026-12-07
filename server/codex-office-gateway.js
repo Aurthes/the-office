@@ -202,7 +202,10 @@ function openSelectedRuntime(provider) {
     const { AntigravitySessionRuntime } = require("./antigravity-session-runtime");
     return new AntigravitySessionRuntime({ command: process.env.CLAW3D_OFFICE_AGY_BIN, directory, store,
       publish: publishRuntimeFact, disconnected: () => runtime.exited("antigravity"), mcpServers: antigravityMcpServers, mcpForSession, replyContext, taskScope,
-      instructions: WORKFLOW + "\n" + TASK_WORKFLOW });
+      instructions: WORKFLOW + "\n" + TASK_WORKFLOW,
+      queueUser: input => delivery.enqueue(input),
+      hasQueued: id => delivery.pending(id).length > 0,
+      queuedReceipt: (id, requestId) => delivery.receiptFor(id, requestId) });
   }
   native = openCodex(); native.reservation = reservation; store.client = native; refresh.native = native; workspace.client = native;
   accountContext = new CodexOfficeAccount(native);
@@ -520,7 +523,7 @@ controls.options.assertRefreshAvailable = id => refresh.assertAvailable(id);
 controls.options.cancelRefresh = id => refresh.cancel(id);
 controls.options.refreshSettled = (id, requestId) => refresh.settleTrigger(id, requestId);
 // Agent messages retain the current conversation. Refresh is an explicit control.
-delivery.dispatchReady = id => runtime.readyForInput(id) && (!runtime.capabilities(id).queueWhenIdle || !runtime.state(id).busy);
+delivery.dispatchReady = id => runtime.readyForInput(id) && (!runtime.capabilities(id).queueWhenIdle || (!runtime.state(id).busy && !runtime.state(id).waitingForInput && !delivery.isSending(id)));
 delivery.dispatchAllowed = (id, originalId) => runtime.capabilities(id).queue && !runtime.state(id).stopped &&
   (bufferRefresh.active.get(id)?.deliveryUID ? originalId === bufferRefresh.active.get(id).deliveryUID : !refresh.held(id)) &&
   (!store.get(id).refreshNextRequest || store.get(id).refreshNextRequest.id === originalId && !store.get(id).refreshNextRequest.dispatchRequestId);

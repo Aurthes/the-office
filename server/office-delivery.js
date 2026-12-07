@@ -122,14 +122,14 @@ class OfficeDelivery {
     // keys rather than scanning historical archives or retaining payload copies.
     const settled = known.slice(0, 40).flatMap(uid => {
       const row = this.data.messages[uid] || this.archive.get("message", uid) || this.archive.get("source", uid);
-      return row?.recipient === recipient && row.state === "sent" ? [{ uid, state: "sent", batchId: row.batchId, result: row.result }] : [];
+      return row?.recipient === recipient && row.state === "sent" ? [{ uid, state: "sent", batchId: row.sender?.source === "user" ? row.id : row.batchId, result: row.result }] : [];
     });
     const start = before ? rows.findIndex(row => row.id === before) + 1 : 0;
     const page = rows.slice(start, start + 40);
     return { recipient, settled, messages: page.map(row => ({ uid: row.id, message: row.message,
       sender: row.sender, state: row.state, result: row.result || this.data.batches[row.batchId]?.result, timestamp: row.createdAt,
       taskId: row.taskId, phaseId: row.phaseId, handoffId: row.handoffId,
-      batchId: row.batchId, lastWait: this.waitFor(recipient, row.id), error: row.error })),
+      batchId: row.sender?.source === "user" ? row.id : row.batchId, lastWait: this.waitFor(recipient, row.id), error: row.error })),
       nextCursor: start + page.length < rows.length ? page.at(-1)?.id : null };
   }
   summary(recipient) {
@@ -149,21 +149,49 @@ class OfficeDelivery {
     return [...new Map([...this.archive.list(kind), ...Object.values(live)].map(row => [row.id, row])).values()]
       .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
   }
+  receiptFor(recipient, id) {
+    if (typeof id !== "string" || !id || ["__proto__", "prototype", "constructor"].includes(id)) return null;
+    const row = this.data.messages[id] || this.archive.get("message", id);
+    if (!row) return null;
+    if (row.recipient !== recipient) throw Object.assign(new Error("Operation ID conflict"), { code: "USER_SEND_CONFLICT" });
+    return row;
+  }
   enqueue(input) {
-    if (typeof input.requestId !== "string" || !input.requestId || input.requestId.length > 100 || ["__proto__", "prototype", "constructor"].includes(input.requestId)) throw new Error("Choose a stable delivery requestId");
-    if (typeof input.message !== "string" || !input.message.trim() || Buffer.byteLength(input.message) > 16000) throw new Error("Agent messages must contain 1–16000 bytes");
+    const human = input.sender?.source === "user";
+    const attachments = human && Array.isArray(input.attachments) ? [...input.attachments] : [];
+    const maxRequestId = human ? 128 : 100;
+    if (typeof input.requestId !== "string" || !input.requestId || input.requestId.length > maxRequestId || ["__proto__", "prototype", "constructor"].includes(input.requestId)) {
+      throw human ? Object.assign(new Error("An operation ID is required"), { code: "INVALID_PARAMS" }) : new Error("Choose a stable delivery requestId");
+    }
+    if (human) {
+      if (typeof input.message !== "string" || (!input.message.trim() && !attachments.length) || Buffer.byteLength(input.message) > 32_000) {
+        throw Object.assign(new Error("Enter message text or attachments, up to 32000 bytes of text."), { code: "INVALID_PARAMS" });
+      }
+    } else if (typeof input.message !== "string" || !input.message.trim() || Buffer.byteLength(input.message) > 16000) {
+      throw new Error("Agent messages must contain 1–16000 bytes");
+    }
     const intent = refreshIntent(input.refreshIntent);
-    const payload = { ...(intent ? { refreshIntent: intent } : {}), recipient: input.recipient, sender: input.sender, message: input.message, context: input.context || null, ...urgency(input) };
-    const fingerprint = hash({ recipient: input.recipient, senderId: input.sender.id, message: input.originalMessage || input.message, ...urgency(input), ...(intent ? { refreshIntent: intent } : {}) });
+    const payload = { ...(intent ? { refreshIntent: intent } : {}), recipient: input.recipient, sender: input.sender, message: input.message,
+      ...(attachments.length ? { attachments } : {}), context: input.context || null, ...urgency(input) };
+    const fingerprint = hash({ recipient: input.recipient, senderId: input.sender.id, message: input.originalMessage || input.message,
+      ...(attachments.length ? { attachments } : {}), ...urgency(input), ...(intent ? { refreshIntent: intent } : {}) });
     const previous = this.data.messages[input.requestId] || this.archive.get("message", input.requestId);
     if (previous) {
-      if (previous.hash !== fingerprint) throw new Error("Delivery requestId conflict; reuse the original payload");
+      if (previous.hash !== fingerprint) {
+        throw human ? Object.assign(new Error("Operation ID conflict"), { code: "USER_SEND_CONFLICT" }) : new Error("Delivery requestId conflict; reuse the original payload");
+      }
       return { deliveryId: previous.id, status: previous.state, ...(previous.result || {}), deliveryState: previous.state, error: previous.error };
     }
-    if (Object.keys(this.data.messages).length >= 2048 || Buffer.byteLength(JSON.stringify(this.data)) > 6 * 1024 * 1024) throw new Error("Office inbox is full; message was not accepted");
+    if (Object.keys(this.data.messages).length >= 2048 || Buffer.byteLength(JSON.stringify(this.data)) > 6 * 1024 * 1024) {
+      throw Object.assign(new Error("Office inbox is full; message was not accepted"), human ? { code: "USER_SEND_NOT_SAVED" } : {});
+    }
     const row = { ...payload, id: input.requestId, hash: fingerprint, createdAt: Date.now(), state: "pending" };
     this.data.messages[row.id] = row;
-    try { this.save(); } catch (error) { delete this.data.messages[row.id]; throw error; }
+    try { this.save(); } catch (error) {
+      delete this.data.messages[row.id];
+      if (human && !error.code) error.code = "USER_SEND_NOT_SAVED";
+      throw error;
+    }
     this.notify(row.recipient);
     return { deliveryId: row.id, status: "saved", deliveryState: row.state };
   }
@@ -227,11 +255,13 @@ class OfficeDelivery {
     try { this.save(); } catch (error) { delete this.data.batches[id]; throw error; }
     this.apply(batch);
     this.claimRefreshTrigger?.(recipient, source.id, id);
-    const context = { questions: source.context?.questions || [], deliveries: [{ ...(source.context || {}), deliveryId: source.id,
+    const human = source.sender?.source === "user";
+    const attachments = Array.isArray(source.attachments) ? source.attachments : [];
+    const context = human ? (source.context || null) : { questions: source.context?.questions || [], deliveries: [{ ...(source.context || {}), deliveryId: source.id,
       sender: source.sender, ...(source.taskId ? { taskId: source.taskId, phaseId: source.phaseId, handoffId: source.handoffId } : {}) }] };
-    const originals = [{ uid: source.id, sourceKind: source.sender?.source === "agent" ? "agent" : source.sender?.source === "user" ? "human" : "office",
+    const originals = [{ uid: source.id, sourceKind: source.sender?.source === "agent" ? "agent" : human ? "human" : "office",
       ...(source.sender?.id ? { senderId: source.sender.id } : {}), origin: "inbox", context: source.context || null,
-      payload: { message: source.message, attachments: [], references: [] } }];
+      payload: { message: source.message, attachments, references: [] } }];
     try {
       const result = await this.send(recipient, source.message, id, context, false, originals, () => {
         const current = this.current(source);
@@ -285,6 +315,9 @@ class OfficeDelivery {
       changed = true;
     }
     if (changed) this.changed(recipient);
+  }
+  isSending(recipient) {
+    return Object.values(this.data.batches).some(row => row.recipient === recipient && row.state === "sending");
   }
   hasNativeInput(recipient) {
     return Object.values(this.data.batches).some(row => row.recipient === recipient && ["queued", "sending", "uncertain"].includes(row.state));
