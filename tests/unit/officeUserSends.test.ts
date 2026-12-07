@@ -9,6 +9,30 @@ function fixture(directory=root(),generation='gen-1'){
  const controls=new CodexSessionControls(client,()=>[],{userJournal:journal,nativeGeneration:()=>generation,nativeThread:()=> 'native-thread'});owners.push(controls);
  return{directory,journal,controls,client,generation,setGeneration:(v:string)=>{generation=v;},setTurn:(t:typeof turn)=>{turn=t;},options:{userSend:{acknowledgeUnconfirmed:true}},echo:(id:string,clientId:string,turnId='turn-1',epoch='0')=>{controls.state(id).historyEpoch=epoch;controls.handle({method:'item/completed',params:{threadId:id,turnId,item:{id:'user-'+clientId,type:'userMessage',clientId,content:[{type:'text',text:'same text'}]}}});}};
 }
+it('opens the same chat on a replacement Codex process before sending the next human message', async () => {
+ const f = fixture();
+ let generationAttached: string | undefined;
+ const dispatched: string[] = [];
+ f.client.call.mockImplementation(async (method: string, params?: { threadId?: string; clientUserMessageId?: string }) => {
+  if (method === 'thread/resume') {
+   expect(params?.threadId).toBe('a');
+   generationAttached = f.controls.generation();
+  }
+  if (method === 'thread/turns/list') return { data: [] };
+  if (method === 'turn/start') {
+   if (generationAttached !== f.controls.generation()) throw new Error('Thread is not loaded on this process');
+   expect(params?.threadId).toBe('a');
+   dispatched.push(params!.clientUserMessageId!);
+   return { turn: { id: 'new-turn' } };
+  }
+  return {};
+ });
+ await f.controls.attach('a');
+ f.setGeneration('gen-2');
+ await expect(f.controls.send('a', 'new message', 'after-switch', [], f.options)).resolves.toMatchObject({ status: 'started', turnId: 'new-turn' });
+ expect(dispatched).toEqual(['after-switch']);
+ expect(f.journal.get('a', 'after-switch').state).toBe('accepted');
+});
 it('persists before native dispatch, keeps accepted payloads, confirms only exact clientId and clears only confirmed bodies',async()=>{const f=fixture();f.client.call.mockImplementation(async(method:string)=>{if(method==='thread/turns/list')return{data:[]};if(method==='turn/start'){const disk=JSON.parse(fs.readFileSync(f.journal.file,'utf8'));expect(disk.rows[0]).toMatchObject({id:'one',state:'dispatching',payload:payload()});return{turn:{id:'turn-1'}};}return{};});await f.controls.send('a','same text','one',[],f.options);expect(f.journal.read('a','one').payload.message).toBe('same text');f.journal.observe('a',[{role:'user',content:'same text',turnId:'turn-1'}],'0','native-thread');expect(f.journal.blocked('a')).toBe(true);f.echo('a','different');expect(f.journal.blocked('a')).toBe(true);f.echo('a','one');expect(f.journal.blocked('a')).toBe(false);expect(f.journal.get('a','one')).toMatchObject({state:'confirmed',turnId:'turn-1'});expect(f.journal.get('a','one').payload).toBeUndefined();});
 it('write failure rejects before native send and corrupt data cannot become an empty queue',async()=>{const f=fixture();fs.mkdirSync(f.journal.file+'.tmp');await expect(f.controls.send('a','keep','one',[],f.options)).rejects.toThrow(/not saved/);expect(f.client.call.mock.calls.some(([m])=>m==='turn/start'||m==='turn/steer')).toBe(false);fs.rmSync(f.journal.file+'.tmp',{recursive:true});fs.writeFileSync(f.journal.file,'{bad');const broken=new OfficeUserSends(f.directory);expect(broken.summary('a').unavailable).toBe(true);expect(()=>broken.admit('a','x',payload(),{})).toThrow(/not saved/);});
 it('stable IDs reject different payload/session and same-process retries share one dispatch',async()=>{const f=fixture();const [a,b]=await Promise.all([f.controls.send('a','same text','one',[],f.options),f.controls.send('a','same text','one',[],f.options)]);expect(a).toEqual(b);expect(f.client.call.mock.calls.filter(([m])=>m==='turn/start')).toHaveLength(1);await expect(f.controls.send('a','changed','one',[],f.options)).rejects.toThrow(/different content/);await expect(f.controls.send('b','same text','one',[],f.options)).rejects.toThrow(/another session/);});

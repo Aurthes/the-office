@@ -196,19 +196,22 @@ class CodexSessionControls {
   async attach(id) {
     this.requireReady();
     const conversation = this.options.conversationVersion?.(id);
-    if (!this.attaching.has(id)) {
+    const generation = this.generation();
+    if (!this.attaching.has(id) || this.attaching.get(id).generation !== generation) {
       // Native resume rejoins a loaded thread or restores the same stored
-      // thread. Omit overrides so Codex restores its tools and configuration.
-      const entry = { ready: false };
+      // thread. A replacement process must resume it again, even for the same ID.
+      const entry = { ready: false, generation };
       entry.pending = this.client.call("thread/resume", { threadId: id, excludeTurns: true }).then(async result => {
-        if (conversation !== this.options.conversationVersion?.(id)) return;
+        if (generation !== this.generation() || conversation !== this.options.conversationVersion?.(id)) return;
         if (!this.state(id).settings) this.saveSettings(id, result);
-        await this.refreshTurn(id); if (conversation === this.options.conversationVersion?.(id)) entry.ready = true;
+        await this.refreshTurn(id);
+        if (generation === this.generation() && conversation === this.options.conversationVersion?.(id)) entry.ready = true;
       }).catch(error => { if (this.attaching.get(id) === entry) this.attaching.delete(id); throw error; });
       this.attaching.set(id, entry);
     }
     const entry = this.attaching.get(id), refreshed = !entry.ready;
     await entry.pending;
+    if (generation !== this.generation()) throw new Error("The Codex process changed while opening this chat. Try again.");
     return refreshed;
   }
   saveSettings(id, result) {
@@ -239,11 +242,12 @@ class CodexSessionControls {
   async refreshTurn(id) {
     const state = this.state(id);
     if (state.startDispatch) return;
-    const version = state.turnVersion, conversation = this.options.conversationVersion?.(id), progressRead = this.beginProgressRead(id);
+    const version = state.turnVersion, conversation = this.options.conversationVersion?.(id), generation = this.generation();
+    const progressRead = this.beginProgressRead(id);
     const result = await this.client.call("thread/turns/list", { threadId: id, limit: 1, itemsView: "notLoaded", sortDirection: "desc" });
     // Token usage, questions and item updates do not supersede a turn read.
     // Only newer lifecycle, model fault or model output can make its status obsolete.
-    if (state.turnVersion !== version || this.states.get(id) !== state || conversation !== this.options.conversationVersion?.(id)) return;
+    if (state.turnVersion !== version || this.states.get(id) !== state || conversation !== this.options.conversationVersion?.(id) || generation !== this.generation()) return;
     state.turnStateKnown = true;
     const turn = result.data[0];
     state.lastTurnId = turn?.id;
