@@ -166,6 +166,7 @@ controls = new CodexSessionControls(store, id => store.pendingQuestions(id), { s
 function publishRuntimeFact(fact) {
   switch (fact.type) {
     case "sessionChanged": stream?.changed(fact.threadId); break;
+    case "subagentActivity": broadcast("session.subagent.activity", { threadId: fact.threadId, activity: fact.activity }); break;
     case "rosterChanged": changed(); break;
     case "turnDispatched": todos?.recordTurn(fact.binding, fact.lastTurn); break;
     case "turnEnded":
@@ -186,7 +187,7 @@ function publishRuntimeFact(fact) {
 const taskScope = id => todos.context(id);
 const primaryRuntime = createRuntime ? createRuntime({ publish: publishRuntimeFact, taskScope }) : new CodexSessionRuntime({
   native, store, controls, account, usage: tokenUsage, publish: publishRuntimeFact,
-  observeVoice: frame => voice?.handle(frame), observeSubagents: frame => subagents.observe(frame),
+  observeVoice: frame => voice?.handle(frame), subagents: new CodexSubagents(store, native, broadcast),
   historyContext: { store, controls, replyContext, userSends,
     journalUnavailable: id => { controls.state(id).version++; stream.changed(id); } },
 });
@@ -221,7 +222,6 @@ features.terminal = terminal.enabled;
 composer = new CodexSessionComposer(store, workspace); controls.options.composer = composer;
 const messageSearch = new CodexMessageSearch(store, replyContext);
 const readMessageContext = p => runtime.forId(p.threadId).messageContext?.(p) ?? messageSearch.context(p);
-const subagents = new CodexSubagents(store, native, broadcast);
 voice = new CodexOfficeVoice(store, controls, (ws, payload) => {
   if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "event", event: "session.voice", payload }));
 });
@@ -395,7 +395,7 @@ const userSessionSend = createUserSessionSend({ store, runtime, refresh, automat
 
 const nativeConversationMethods = new Set([
   "session.refresh.maintenance", "session.refresh.from", "session.refresh.status", "session.refresh.checkpoint", "session.refresh",
-  "session.fork", "session.subagent.list", "session.subagent.history",
+  "session.fork",
   "session.sends.list", "session.sends.read", "session.sends.reconcile", "session.sends.resend",
   "session.edit.prepare", "session.edit.commit", "session.composer.options", "session.compact", "session.mcp",
   "session.settings.choices", "session.settings.update", "session.question.reply",
@@ -540,8 +540,8 @@ const methods = {
   "sessions.list": async p => ({ sessions: store.list().filter(r => !p.agentId || p.agentId === r.id).map(r => ({ key: key(r.id), displayName: r.name, updatedAt: r.updatedAt, model: r.model, thinkingLevel: r.effort })) }),
   "sessions.preview": async p => ({ ts: Date.now(), previews: (p.keys || []).map(key => ({ key, status: "empty", items: [] })) }),
   "chat.history": async p => ({ sessionKey: p.sessionKey, ...await history(String(p.sessionKey).split(":")[1], p.cursor) }),
-  "session.subagent.list": p => subagents.list(p),
-  "session.subagent.history": p => subagents.history(p),
+  "session.subagent.list": p => runtime.listSubagents(p),
+  "session.subagent.history": p => runtime.subagentHistory(p),
   "session.history": p => { store.get(p.threadId); return runtime.history(p.threadId, p); },
   "session.search": p => messageSearch.search(p),
   "session.messageContext": readMessageContext,
@@ -672,7 +672,7 @@ wss.on("connection", (ws, req) => {
         ws.officeTerminalBrowser = operator && isTerminalBrowser(req.headers[TERMINAL_BROWSER_HEADER], token);
         if (!runtime.ready()) throw new Error("Office runtime is starting");
         connected = true; if (operator) clients.add(ws);
-        result = { type: "hello-ok", protocol: 3, adapterType: "openclaw", server: { version: "office-codex-1", connId: crypto.randomUUID() }, features: { methods: Object.keys(methods).filter(method => !method.startsWith("session.terminal.") || ws.officeTerminalBrowser), events: ["office.delivery", "session.subagent.status", "tick", "session.stream", "session.historyReset", "session.refresh", "session.terminal", "session.voice", "roster.updated", "project.updated", "office.account", "session.prediction", "schedules.updated", "todos.updated"] }, snapshot: { health: { agents: agents().map(r => ({ agentId: r.id, name: r.name })), defaultAgentId: store.list()[0]?.id }, sessionDefaults: { mainKey: "main" } }, auth: { role: "operator", scopes: ["operator.read", "operator.write", "operator.approvals"] }, policy: { maxPayload: 262144, maxBufferedBytes: 1048576, tickIntervalMs: 30000, requestTimeoutMs: 20000 } };
+        result = { type: "hello-ok", protocol: 3, adapterType: "openclaw", server: { version: "office-codex-1", connId: crypto.randomUUID() }, features: { methods: Object.keys(methods).filter(method => !method.startsWith("session.terminal.") || ws.officeTerminalBrowser), events: ["office.delivery", "session.subagent.status", "session.subagent.activity", "tick", "session.stream", "session.historyReset", "session.refresh", "session.terminal", "session.voice", "roster.updated", "project.updated", "office.account", "session.prediction", "schedules.updated", "todos.updated"] }, snapshot: { health: { agents: agents().map(r => ({ agentId: r.id, name: r.name })), defaultAgentId: store.list()[0]?.id }, sessionDefaults: { mainKey: "main" } }, auth: { role: "operator", scopes: ["operator.read", "operator.write", "operator.approvals"] }, policy: { maxPayload: 262144, maxBufferedBytes: 1048576, tickIntervalMs: 30000, requestTimeoutMs: 20000 } };
       } else {
         if (!connected) throw new Error("Connect first");
         if (!Object.hasOwn(methods, frame.method)) throw new Error("This feature is not available in Office");

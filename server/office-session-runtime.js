@@ -46,6 +46,16 @@ class OfficeSessionRuntimes {
   attach(id) { return this.forId(id).attach(id); }
   snapshot(id, since) { return this.forId(id).snapshot(id, since); }
   history(id, page) { return this.forId(id).history(id, page); }
+  listSubagents(params) {
+    const adapter = this.forId(params.threadId);
+    if (!adapter.listSubagents) throw unavailable("Subagents");
+    return adapter.listSubagents(params);
+  }
+  subagentHistory(params) {
+    const adapter = this.forId(params.threadId);
+    if (!adapter.subagentHistory) throw unavailable("Subagent history");
+    return adapter.subagentHistory(params);
+  }
   synchronize(id) { return this.forId(id).synchronize(id); }
   send(id, ...args) { return this.forId(id).send(id, ...args); }
   enqueue(id, ...args) { return this.forId(id).enqueue(id, ...args); }

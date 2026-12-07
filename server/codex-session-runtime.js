@@ -1,7 +1,7 @@
 "use strict";
 const { loadConversationHistoryPage, loadContinuousHistoryPage } = require("./codex-session-history");
 
-const capabilities = Object.freeze({ send: true, queue: true, stop: true, approvals: true, voice: true, dictation: true });
+const capabilities = Object.freeze({ send: true, queue: true, stop: true, approvals: true, subagents: true, voice: true, dictation: true });
 // Keep the Office ledger's stages distinct. An absent receipt is inconclusive,
 // and the ledger keeps its existing no-replay rule.
 const receipt = result => result && {
@@ -15,8 +15,8 @@ class CodexSessionRuntime {
   label = "Codex";
   templates = true;
 
-  constructor({ native, store, controls, historyContext, account, publish, observeVoice, observeSubagents, usage }) {
-    Object.assign(this, { native, store, controls, historyContext, account, publish, observeVoice, observeSubagents, usage });
+  constructor({ native, store, controls, historyContext, account, publish, observeVoice, subagents, usage }) {
+    Object.assign(this, { native, store, controls, historyContext, account, publish, observeVoice, subagents, usage });
     store.onQueuedInput = (threadId, requestId, result) => {
       void controls.queuedInputAccepted(threadId, requestId, result);
       publish({ type: "deliveryObserved", threadId, requestId, receipt: receipt(result) });
@@ -31,7 +31,7 @@ class CodexSessionRuntime {
   }
   handle(frame) {
     this.usage.observeNative(frame, this.native.scopeGeneration);
-    this.observeSubagents(frame);
+    this.subagents.observe(frame);
     if (["thread/tokenUsage/updated", "turn/started", "turn/completed"].includes(frame.method)) this.usage.hint(frame.params?.threadId);
     const mapped = this.store.handle(frame);
     if (!mapped) return;
@@ -63,6 +63,8 @@ class CodexSessionRuntime {
       waitingForInput: Boolean(this.controls.approvalCount(id) || this.controls.questions(id).some(question => !question.submitted)),
     };
   }
+  listSubagents(params) { return this.subagents.list(params); }
+  subagentHistory(params) { return this.subagents.history(params); }
   sessionInfo() { return { statusSource: "Office Codex runtime", terminalAvailable: true }; }
   attach(id) { return this.controls.attach(id); }
   snapshot(id, since) { return this.controls.snapshot(id, since); }
