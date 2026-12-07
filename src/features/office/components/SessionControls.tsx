@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Headphones, Mic, Paperclip, PencilLine, Play, Square, X } from "lucide-react";
 import type { RefreshIntent } from "./SessionRefresh";
-import { SessionSettings, type SettingsTarget } from "./SessionSettings";
+import { SessionSettings, type QueueMode, type SettingsTarget } from "./SessionSettings";
 import { SessionContextUsage } from "./SessionContextUsage";
 import { useSessionVoice, type SessionVoiceController } from "./useSessionVoice";
 import { SessionVoiceCall } from "./SessionVoice";
@@ -36,7 +36,7 @@ export type SessionClient = {
   onGap?: (handler: (gap: { expected: number; received: number }) => void) => () => void;
 };
 type Approval = { requestId: string; kind: "command" | "file" | "other"; summary: Record<string, unknown>; details?: string; decisions: string[]; supported: boolean; submitted?: boolean };
-type Snapshot = RecoveryState & { capabilities?: { send: boolean; stop: boolean; approvals: boolean; nativeConversationTools?: boolean }; workActivity?: WorkActivity | null; userSends?: UserSendSummary; historyEpoch?: string; connected: boolean; version: number; hasMore?: boolean; activeTurnId: string | null; activeTurnStartedAt?: number | null; turnStatus?: string; error?: string | null; retryAt?: number | null; retrying?: boolean; retryExhausted?: boolean; settingsTarget?: SettingsTarget; settingsRevision?: string | null; features?: { dictation: boolean; dictationHTTP?: boolean; dictationReason?: string | null; dictationRetryAt?: number | null; voice: boolean; prediction: boolean; accountVersion?: number; composer?: boolean; chatReferences?: boolean; attachments?: boolean; attachmentTypes?: string[] }; tokenUsage?: { last: { inputTokens: number; outputTokens: number }; modelContextWindow?: number | null }; items: LiveSessionItem[]; approvals: Approval[]; approvalCount?: number; questions?: SessionQuestionRequest[] };
+type Snapshot = RecoveryState & { capabilities?: { send: boolean; stop: boolean; approvals: boolean; nativeConversationTools?: boolean }; workActivity?: WorkActivity | null; userSends?: UserSendSummary; historyEpoch?: string; connected: boolean; version: number; hasMore?: boolean; activeTurnId: string | null; activeTurnStartedAt?: number | null; turnStatus?: string; error?: string | null; retryAt?: number | null; retrying?: boolean; retryExhausted?: boolean; settingsTarget?: SettingsTarget; settingsRevision?: string | null; queueMode?: QueueMode | null; features?: { dictation: boolean; dictationHTTP?: boolean; dictationReason?: string | null; dictationRetryAt?: number | null; voice: boolean; prediction: boolean; accountVersion?: number; composer?: boolean; chatReferences?: boolean; attachments?: boolean; attachmentTypes?: string[] }; tokenUsage?: { last: { inputTokens: number; outputTokens: number }; modelContextWindow?: number | null }; items: LiveSessionItem[]; approvals: Approval[]; approvalCount?: number; questions?: SessionQuestionRequest[] };
 type StreamSnapshot = Omit<Snapshot, "items"> & { threadId: string; subscriptionId: string;
   items: (LiveSessionItem | (Omit<LiveSessionItem, "content"> & { append: string; baseVersion: number }))[] };
 type Upload = { id: string; name: string; size: number; ref?: string; error?: string };
@@ -66,6 +66,12 @@ export function SessionControls({ client, threadId, runtimeLabel, settingsTarget
   const t = useUiText();
   const [state, setState] = useState<Snapshot | null>(null);
   const target = settingsTarget ?? state?.settingsTarget;
+  const queueModeKey = target ? `${threadId}:${target.provider}` : "";
+  const [queueModeState, setQueueModeState] = useState<{ key: string; mode: QueueMode | null } | null>(null);
+  const handleQueueModeChange = useCallback((mode: QueueMode | null) => {
+    setQueueModeState({ key: queueModeKey, mode });
+  }, [queueModeKey]);
+  const activeQueueMode: QueueMode | null = queueModeState?.key === queueModeKey ? queueModeState.mode : (state?.queueMode ?? null);
   // Hiding or losing a stream is not a completed turn. Keep the cached work
   // layout until the owner supplies its next authoritative snapshot.
   useEffect(() => { if (state?.connected) onActiveTurnChange?.(state.activeTurnId); }, [onActiveTurnChange, state?.connected, state?.activeTurnId]);
@@ -448,7 +454,7 @@ export function SessionControls({ client, threadId, runtimeLabel, settingsTarget
   };
   return <div onDragOver={event => { if (event.dataTransfer.types.includes("Files")) event.preventDefault(); }} onDrop={event => { if (event.dataTransfer.files.length) { event.preventDefault(); void addFiles(Array.from(event.dataTransfer.files)); } }} className="max-h-[60dvh] shrink-0 overflow-y-auto border-t border-white/10 bg-[#111b27] p-3 text-xs [padding-bottom:max(0.75rem,env(safe-area-inset-bottom))] md:px-4">
     <div className="mx-auto max-w-3xl">
-    {target ? <SessionSettings key={`${threadId}:${state?.features?.accountVersion || 0}:${settingsPanel?.nonce || ""}`} client={client} threadId={threadId} target={target} revision={state?.settingsRevision} disabled={busy || voice.status !== "off"} active={Boolean(state?.activeTurnId)} onBusyChange={setSettingsBusy} initialPanel={settingsPanel?.kind}>
+    {target ? <SessionSettings key={`${threadId}:${state?.features?.accountVersion || 0}:${settingsPanel?.nonce || ""}`} client={client} threadId={threadId} target={target} revision={state?.settingsRevision} disabled={busy || voice.status !== "off"} active={Boolean(state?.activeTurnId)} onBusyChange={setSettingsBusy} onQueueModeChange={handleQueueModeChange} initialPanel={settingsPanel?.kind}>
       {state?.tokenUsage ? <SessionContextUsage usage={state.tokenUsage} /> : null}
     </SessionSettings> : null}
     {state?.userSends ? <SavedUserInputs key={threadId} client={client} threadId={threadId} summary={state.userSends} activeTurn={Boolean(state.activeTurnId)} disabled={busy || !state.connected} onRestore={restoreSavedInput} /> : null}
@@ -527,7 +533,7 @@ export function SessionControls({ client, threadId, runtimeLabel, settingsTarget
         <button aria-label={showStop ? t("Stop") : canContinue ? t("Continue interrupted task") : recording ? t("Transcribe and send") : undefined} title={showStop ? t("Stop") : canContinue ? t("Continue interrupted task") : recording ? t("Transcribe and send (Enter)") : undefined}
           disabled={busy || settingsBusy || !state?.connected || (showStop ? state.capabilities?.stop === false : !readyToSend)} onClick={showStop ? () => void action("session.stop", state?.capabilities?.nativeConversationTools === false ? { turnId: state.activeTurnId } : {}) : send}
           className={showStop ? "session-composer-stop grid h-10 w-10 place-items-center rounded-lg text-rose-200 hover:bg-white/5 disabled:opacity-40" : "min-h-10 rounded-lg bg-cyan-700 px-4 text-sm text-white disabled:opacity-40"}>
-          {showStop ? <Square size={15} fill="currentColor" aria-hidden="true" /> : busy ? t("Submitting…") : edit ? t("Confirm resend") : canContinue ? <Play size={18} fill="currentColor" aria-hidden="true" /> : dictation.busy ? t("Send") : state?.activeTurnId ? t("Steer") : t("Send")}
+          {showStop ? <Square size={15} fill="currentColor" aria-hidden="true" /> : busy ? t("Submitting…") : edit ? t("Confirm resend") : canContinue ? <Play size={18} fill="currentColor" aria-hidden="true" /> : dictation.busy ? t("Send") : state?.activeTurnId ? t(activeQueueMode === "queue" ? "Queue" : "Steer") : t("Send")}
         </button>
       </div>
     </div>

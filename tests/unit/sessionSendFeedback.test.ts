@@ -172,3 +172,55 @@ it("does not let an old send callback inject its message into another thread", a
   await act(async () => f.sends[0].gate.resolve({ status: "steered", turnId: "turn" }));
   expect(screen.queryByText("Old thread message", { selector: "p" })).toBeNull();
 });
+
+it("shows Queue while busy in queue mode, renders Queued receipt without alert, and reconciles on canonical arrival", async () => {
+  const threadId = `send-feedback-queued-${++serial}`;
+  const events = new Set<(event: { event: string; payload: unknown }) => void>();
+  const sends: { gate: ReturnType<typeof deferred>; params: { requestId: string; message: string } }[] = [];
+  const history: LiveSessionItem[] = [{ id: "earlier", role: "user", content: "Earlier message" }];
+  let subscriptionId = "", version = 0;
+  const call = vi.fn(async (method: string, params: unknown) => {
+    const p = params as { threadId: string; subscriptionId: string };
+    if (method === "session.inspect") return { id: p.threadId, name: "Fixture", workspace: "/fixture", project: "Fixture", status: "running", controlsAvailable: true, settingsTarget: { provider: "antigravity", ready: true } };
+    if (method === "session.history") return { threadId: p.threadId, messages: [...history], nextCursor: null };
+    if (method === "session.inbox") return { recipient: p.threadId, messages: [], settled: [] };
+    if (method === "session.settings.choices") return {
+      provider: "antigravity", ready: true, modelAvailable: true, accessAvailable: false, queueModeAvailable: true,
+      models: [{ id: "neon", name: "Gemini Neon", efforts: [], defaultEffort: null }],
+      accessModes: [],
+      queueModes: [{ id: "queue", name: "Queue", allowed: true }, { id: "steer", name: "Steer", allowed: true }],
+      current: { model: "neon", effort: null, accessMode: null, queueMode: "queue" },
+      effective: { model: "neon", effort: null, accessMode: null, queueMode: "queue" },
+      defaults: { model: "neon", accessMode: null, queueMode: "queue" },
+    };
+    if (method === "session.subscribe") subscriptionId = p.subscriptionId;
+    if (method === "session.send") { const gate = deferred(); sends.push({ gate, params: params as typeof sends[number]["params"] }); return gate.promise; }
+    return {};
+  });
+  const client = { call, onEvent: (cb: typeof events extends Set<infer T> ? T : never) => { events.add(cb); return () => { events.delete(cb); }; } };
+  render(React.createElement(ExistingSessionPanel, { client, threadId }));
+  await waitFor(() => expect(subscriptionId).not.toBe(""));
+  const push = async (items: LiveSessionItem[] = [], activeTurnId: string | null = "turn") => act(async () => events.forEach(cb => cb({ event: "session.stream", payload: {
+    threadId, subscriptionId, version: version++, connected: true, activeTurnId, turnStatus: activeTurnId ? "inProgress" : "completed", approvals: [], items,
+    features: { prediction: false, dictation: false, voice: false },
+  } })));
+  await push();
+  const input = screen.getByRole("textbox", { name: "Send to session" });
+  await waitFor(() => expect(input).toBeEnabled());
+  await screen.findByLabelText("Select send mode");
+  fireEvent.change(input, { target: { value: "Queued follow-up" } });
+  const queueButton = await screen.findByRole("button", { name: "Queue" });
+  fireEvent.click(queueButton);
+  expect(screen.getByText("Queued follow-up", { selector: "p" })).toBeInTheDocument();
+  expect(screen.getByText("Waiting for receipt…")).toBeInTheDocument();
+  expect(sends).toHaveLength(1);
+  await act(async () => sends[0].gate.resolve({ status: "queued", journalId: sends[0].params.requestId }));
+  expect(input).toHaveValue("");
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(within(screen.getByLabelText("Session history")).getByText("Queued")).toBeInTheDocument();
+  const canonical: LiveSessionItem = { id: "canonical-queued", clientId: sends[0].params.requestId, turnId: "next-turn", role: "user", content: "Queued follow-up" };
+  history.push(canonical);
+  await push([canonical], "next-turn");
+  expect(screen.getAllByText("Queued follow-up", { selector: "p" })).toHaveLength(1);
+  expect(within(screen.getByLabelText("Session history")).queryByText("Queued")).toBeNull();
+});

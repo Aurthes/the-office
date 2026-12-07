@@ -4,17 +4,25 @@ import { ChevronDown } from "lucide-react";
 import type { SessionClient } from "./SessionControls";
 import { useUiText } from "@/lib/i18n/ui-language";
 
-type ChatSettings = { model: string | null; effort: string | null; accessMode: string | null };
+export type QueueMode = "queue" | "steer";
+type ChatSettings = { model: string | null; effort: string | null; accessMode: string | null; queueMode?: QueueMode | null };
 export type SettingsTarget = { provider: string; ready: boolean; revision?: string | number };
+type QueueModeOption = { id: QueueMode; name: string; description?: string | null; allowed: boolean };
 type Choices = SettingsTarget & { models: { id: string; name: string; efforts: string[]; effortNames?: Record<string, string>; defaultEffort: string | null }[];
   accessModes: { id: string; name: string; description?: string | null; allowed: boolean }[];
-  current: ChatSettings; effective: ChatSettings; defaults: Pick<ChatSettings, "model" | "accessMode">;
-  modelAvailable: boolean; accessAvailable: boolean; nativeMode?: string | null };
-const empty: ChatSettings = { model: null, effort: null, accessMode: null };
+  queueModes?: QueueModeOption[];
+  current: ChatSettings; effective: ChatSettings; defaults: Pick<ChatSettings, "model" | "accessMode" | "queueMode">;
+  modelAvailable: boolean; accessAvailable: boolean; queueModeAvailable?: boolean; nativeMode?: string | null };
+const empty: ChatSettings = { model: null, effort: null, accessMode: null, queueMode: null };
+const defaultQueueModes: QueueModeOption[] = [
+  { id: "queue", name: "Queue", allowed: true },
+  { id: "steer", name: "Steer", allowed: true },
+];
 
-export function SessionSettings({ client, threadId, target, revision, disabled, active, onBusyChange, children, initialPanel }: {
+export function SessionSettings({ client, threadId, target, revision, disabled, active, onBusyChange, onQueueModeChange, children, initialPanel }: {
   client: SessionClient; threadId: string; target: SettingsTarget; revision?: string | null; disabled: boolean; active: boolean;
   onBusyChange?: (busy: boolean) => void;
+  onQueueModeChange?: (mode: QueueMode | null) => void;
   children?: ReactNode;
   initialPanel?: "model" | "permissions";
 }) {
@@ -45,11 +53,14 @@ export function SessionSettings({ client, threadId, target, revision, disabled, 
     return () => { stopped = true; };
   }, [client, threadId, provider, ready, key, targetRevision, revision, attempt]);
   const update = async (settings: Partial<ChatSettings> & { confirmFullAccess?: boolean }) => {
-    if (busy || disabled || !choices || (settings.accessMode ? !choices.accessAvailable : !choices.modelAvailable)) return;
+    const unavailable = (settings.model !== undefined || settings.effort !== undefined) && !choices?.modelAvailable
+      || settings.accessMode !== undefined && !choices?.accessAvailable
+      || settings.queueMode !== undefined && !choices?.queueModeAvailable;
+    if (busy || disabled || !choices || unavailable) return;
     setBusy(true); onBusyChange?.(true); setFeedback({ key, error: "", notice: "" }); setConfirmKey(null);
     try {
       await client.call("session.settings.update", { threadId, provider, targetRevision, settings });
-      setFeedback({ key, error: "", notice: active ? "Saved for the next turn. The current turn keeps its settings." : "Settings saved." });
+      setFeedback({ key, error: "", notice: active && settings.queueMode === undefined ? "Saved for the next turn. The current turn keeps its settings." : "Settings saved." });
     } catch (cause) {
       setFeedback({ key, notice: "", error: cause instanceof Error ? cause.message : "Could not save. Check the current settings before retrying." });
     } finally { setAttempt(n => n + 1); setBusy(false); onBusyChange?.(false); }
@@ -59,7 +70,15 @@ export function SessionSettings({ client, threadId, target, revision, disabled, 
     model: saved.model || effective.model || choices?.defaults?.model || "",
     effort: saved.effort || effective.effort,
     accessMode: saved.accessMode || effective.accessMode || choices?.defaults?.accessMode || "",
+    queueMode: (saved.queueMode || effective.queueMode || choices?.defaults?.queueMode || null) as QueueMode | null,
   };
+  const queueModes = choices?.queueModes?.length ? choices.queueModes : defaultQueueModes;
+  const queueModeOption = queueModes.find(mode => mode.id === current.queueMode);
+  const activeQueueMode: QueueMode | null = choices?.queueModeAvailable ? current.queueMode : null;
+  const queueModeSettled = !ready || Boolean(choices) || Boolean(error);
+  useEffect(() => {
+    if (queueModeSettled) onQueueModeChange?.(activeQueueMode);
+  }, [queueModeSettled, activeQueueMode, onQueueModeChange]);
   const model = choices?.models.find(model => model.id === current.model);
   const agyEffort = saved.effort || (effective.model === current.model ? effective.effort : null);
   const effort = agy ? (agyEffort && model?.efforts.includes(agyEffort) ? agyEffort : null) : current.effort;
@@ -83,9 +102,18 @@ export function SessionSettings({ client, threadId, target, revision, disabled, 
     modelPending || accessPending ? "Saved for next turn" : notice;
   const modelBlocked = disabled || busy || !choices?.modelAvailable;
   const accessBlocked = disabled || busy || !choices?.accessAvailable;
+  const queueModeBlocked = disabled || busy || !choices?.queueModeAvailable;
+  const queueModeLabel = queueModeOption ? t(queueModeOption.name) : current.queueMode === "queue" ? t("Queue") : current.queueMode === "steer" ? t("Steer") : t("Send mode");
+  const queueModeDescription = queueModeOption?.description ? t(queueModeOption.description) : t("Choose how messages sent while working are handled");
   const changeAccess = (value: string) => {
     if (value === ":danger-full-access" && current.accessMode !== value) setConfirmKey(key);
     else void update({ accessMode: value });
+  };
+  const changeQueueMode = (value: string) => {
+    if (value !== "queue" && value !== "steer") return;
+    const option = queueModes.find(mode => mode.id === value);
+    if (option && !option.allowed) return;
+    void update({ queueMode: value });
   };
   const selectClass = "min-h-10 w-full min-w-0 rounded-lg border border-white/15 bg-[#172330] px-2 text-sm text-white disabled:opacity-45";
   const triggerClass = "session-setting-trigger relative inline-flex min-h-10 min-w-0 max-w-full items-center gap-1.5 rounded-lg px-2 text-xs text-white/70 hover:bg-white/5";
@@ -99,6 +127,13 @@ export function SessionSettings({ client, threadId, target, revision, disabled, 
         {choices?.accessModes.map(mode => <option key={mode.id} value={mode.id} disabled={!mode.allowed} title={mode.description ? t(mode.description) : undefined}>{t(mode.name)}</option>)}
       </select>
       </label> : <button className={triggerClass} onClick={() => setPermissionsOpen(false)}>{agy ? accessLabel : t("Permissions")}<ChevronDown size={12} /></button>}
+      {choices?.queueModeAvailable ? <label className={triggerClass + (queueModeBlocked ? " opacity-45" : "")}>
+      <span className="truncate" aria-hidden="true">{queueModeLabel}</span><ChevronDown size={12} className="shrink-0" aria-hidden="true" />
+      <select aria-label={t("Select send mode")} title={queueModeDescription} value={current.queueMode || ""} disabled={queueModeBlocked} onChange={event => changeQueueMode(event.target.value)} className="absolute inset-0 h-full w-full cursor-pointer opacity-0 disabled:cursor-default">
+        {!queueModeOption ? <option value={current.queueMode || ""}>{queueModeLabel}</option> : null}
+        {queueModes.map(mode => <option key={mode.id} value={mode.id} disabled={!mode.allowed} title={mode.description ? t(mode.description) : undefined}>{t(mode.name)}</option>)}
+      </select>
+      </label> : null}
       {busy ? <span role="status" className="text-xs text-white/45">{t("Saving…")}</span> : null}
       {children}
     </div>

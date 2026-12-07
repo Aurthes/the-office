@@ -162,4 +162,85 @@ describe("native chat setting selectors", () => {
     expect(accessSummary()).toEqual(["Auto"]);
     expect(screen.getByRole("status")).toHaveTextContent("next turn");
   });
+  it("exposes Queue/Steer selector when queueModeAvailable is true, persists updates, and notifies parent", async () => {
+    let queueMode: "queue" | "steer" = "steer";
+    const onQueueModeChange = vi.fn();
+    const queueModes = [
+      { id: "steer" as const, name: "Steer", description: "Guide the active turn", allowed: true },
+      { id: "queue" as const, name: "Queue", description: "Run after the active turn", allowed: true },
+    ];
+    const call = vi.fn(async (method: string, params: unknown) => {
+      if (method === "session.settings.update") {
+        queueMode = (params as { settings: { queueMode: "queue" | "steer" } }).settings.queueMode;
+        return { updated: true };
+      }
+      return {
+        ...choices,
+        queueModeAvailable: true,
+        queueModes,
+        current: { ...current, queueMode },
+        effective: { ...current, queueMode },
+        defaults: { ...choices.defaults, queueMode: "steer" as const },
+      };
+    });
+    render(React.createElement(SessionSettings, { client: { call }, threadId: "original", target, disabled: false, active: true, onQueueModeChange }));
+    await act(async () => {});
+    const select = screen.getByLabelText("Select send mode") as HTMLSelectElement;
+    expect(select).toBeEnabled();
+    expect(select.value).toBe("steer");
+    expect(summary(select.closest("label"))).toEqual(["Steer"]);
+    expect(onQueueModeChange).toHaveBeenLastCalledWith("steer");
+    fireEvent.change(select, { target: { value: "queue" } });
+    await act(async () => {});
+    expect(call).toHaveBeenCalledWith("session.settings.update", {
+      threadId: "original", provider: "codex", targetRevision: undefined, settings: { queueMode: "queue" },
+    });
+    expect(select.value).toBe("queue");
+    expect(summary(select.closest("label"))).toEqual(["Queue"]);
+    expect(onQueueModeChange).toHaveBeenLastCalledWith("queue");
+    expect(screen.getByRole("status")).toHaveTextContent("Settings saved.");
+  });
+  it("hides Queue/Steer selector when unavailable, respects disabled options, and resets across target switches", async () => {
+    const onQueueModeChange = vi.fn();
+    const agyTarget = { provider: "antigravity", ready: true, revision: 2 };
+    const agyChoices = {
+      ...choices,
+      ...agyTarget,
+      modelAvailable: false,
+      accessAvailable: false,
+      queueModeAvailable: true,
+      queueModes: [
+        { id: "queue" as const, name: "Queue", allowed: true },
+        { id: "steer" as const, name: "Steer", allowed: false },
+      ],
+      current: { model: null, effort: null, accessMode: null, queueMode: null },
+      effective: { model: null, effort: null, accessMode: null, queueMode: null },
+      defaults: { model: null, accessMode: null, queueMode: "queue" as const },
+    };
+    const call = vi.fn(async (_method: string, params: unknown) =>
+      (params as { provider: string }).provider === "codex" ? { ...choices, queueModeAvailable: false } : agyChoices
+    );
+    const props = { client: { call }, threadId: "original", disabled: false, active: false, onQueueModeChange };
+    const view = render(React.createElement(SessionSettings, { ...props, target }));
+    await act(async () => {});
+    expect(screen.queryByLabelText("Select send mode")).toBeNull();
+    expect(onQueueModeChange).toHaveBeenLastCalledWith(null);
+    view.rerender(React.createElement(SessionSettings, { ...props, target: { ...agyTarget, ready: false } }));
+    expect(onQueueModeChange).toHaveBeenLastCalledWith(null);
+    view.rerender(React.createElement(SessionSettings, { ...props, target: agyTarget }));
+    await act(async () => {});
+    const select = screen.getByLabelText("Select send mode") as HTMLSelectElement;
+    expect(select.value).toBe("queue");
+    expect(summary(select.closest("label"))).toEqual(["Queue"]);
+    expect((screen.getByRole("option", { name: "Steer" }) as HTMLOptionElement).disabled).toBe(true);
+    expect(onQueueModeChange).toHaveBeenLastCalledWith("queue");
+    fireEvent.change(select, { target: { value: "steer" } });
+    await act(async () => {});
+    expect(call.mock.calls.some(([method]) => method === "session.settings.update")).toBe(false);
+    fireEvent.change(select, { target: { value: "queue" } });
+    await act(async () => {});
+    expect(call).toHaveBeenCalledWith("session.settings.update", {
+      threadId: "original", provider: "antigravity", targetRevision: 2, settings: { queueMode: "queue" },
+    });
+  });
 });
