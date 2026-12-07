@@ -17,7 +17,7 @@ class AntigravityAcpClient {
     this.next = 0;
     this.failure = null;
     const env = antigravityEnvironment();
-    const child = this.child = spawn(command, ["acp", "--sandbox"], { cwd: os.homedir(), env, stdio: ["pipe", "pipe", "ignore"] });
+    const child = this.child = spawn(command, ["acp"], { cwd: os.homedir(), env, stdio: ["pipe", "pipe", "ignore"] });
     this.exited = new Promise(resolve => { child.once("close", resolve); });
     child.on("error", error => this.disconnect(error));
     child.on("close", () => this.disconnect(new Error("Antigravity runtime disconnected")));
