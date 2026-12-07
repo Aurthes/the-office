@@ -96,14 +96,19 @@ class OfficeSessionRuntime {
     selectedOfficeBackend(id);
     const record = this.records.get(id);
     if (id === this.backend && record && !record.error) return this.status();
-    if (record && (!record.error || id !== this.backend && record.adapter?.queueOutstanding?.()))
-      throw unavailable("The requested backend is still finishing its previous execution");
+    if (record?.error && record.adapter?.queueOutstanding?.())
+      throw unavailable("The requested backend has unconfirmed queued input");
     this.options.selecting?.(id);
+    const previous = this.records.get(this.backend);
     this.switched ||= id !== this.backend;
     this.backend = id;
     this.store.defaultRuntimeProvider = id;
+    if (previous) previous.drainReconciled = false;
     this.changed();
-    const opening = record ? this.retire(record).then(() => this.openTarget(id)) : this.openTarget(id);
+    // A draining process still owns its work. Selecting it again reuses that
+    // process; closing/reopening it would interrupt the very work being drained.
+    const opening = record && !record.error && !record.closing ? record.opening :
+      record ? this.retire(record).then(() => this.openTarget(id)) : this.openTarget(id);
     void opening.catch(() => {});
     this.checkDrains();
     return this.status();
@@ -129,6 +134,14 @@ class OfficeSessionRuntime {
       if (this.closed) return;
       for (const record of this.records.values()) {
         if (record.id === this.backend || record.closing || record.active || (!record.started && !record.error)) continue;
+        if (!record.drainReconciled && record.adapter?.reconcileDrain) {
+          record.drainReconciled = true;
+          record.active++;
+          void Promise.resolve().then(() => record.adapter.reconcileDrain()).catch(error => {
+            this.options.drainError?.(record.id, error);
+          }).finally(() => { record.active--; this.checkDrains(); });
+          continue;
+        }
         if (record.adapter?.queueOutstanding?.() || this.options.blockRetire?.(record.id)) continue;
         if (this.store.data.sessions.some(row => !row.archived && sessionProvider(row) === record.id && this.busy(record.adapter, row.id))) continue;
         void this.retire(record).catch(error => { record.error = error.message; this.changed(); });
@@ -202,8 +215,8 @@ class OfficeSessionRuntime {
     return { connected: Boolean(this.switched && this.ready()), items: [], approvals: [], version: 0, historyEpoch: row.historyEpoch || "0",
       stopped: Boolean(row.recovery?.stopped), activeTurnId: null, features: {} };
   }
-  async readCold(binding, id) {
-    return this.options.readCold(sessionProvider(binding), binding, id);
+  async readCold(binding, id, limit) {
+    return this.options.readCold(sessionProvider(binding), binding, id, limit);
   }
   async history(id, page = {}) {
     const row = this.store.get(id), owner = this.forId(id);
@@ -317,7 +330,7 @@ class OfficeSessionRuntime {
         // No provider process is opened to build the source packet.
         const messages = [];
         try { for (const version of [...(row.runtimeHistory || []), old].reverse()) {
-          messages.unshift(await this.readCold(version, id));
+          messages.unshift(await this.readCold(version, id, 24));
           if (messages.flat().length >= 24) break;
         } } catch { throw handoff.unavailableContext(); }
         if (!inbox) {

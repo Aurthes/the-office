@@ -20,7 +20,7 @@ it("uses the existing Office client to select and reports the target separately 
   fireEvent.click(await screen.findByRole("button", { name: /Switch backend.*Antigravity/ }));
   await waitFor(() => expect(client.call).toHaveBeenCalledWith("office.runtime.select", { provider: "antigravity" }));
   expect(screen.getByRole("status").textContent).toMatch(/Ready.*Codex Pending Close/);
-  expect((screen.getByRole("button", { name: /Switch backend.*Codex/ }) as HTMLButtonElement).disabled).toBe(true);
+  expect((screen.getByRole("button", { name: /Switch backend.*Codex/ }) as HTMLButtonElement).disabled).toBe(false);
 });
 
 describe("manual runtime recovery", () => {
@@ -49,9 +49,9 @@ describe("manual runtime recovery", () => {
     expect(call.mock.calls.some(([method]) => method === "office.runtime.select")).toBe(false);
   });
 
-  it("does not reopen the switch to a backend still finishing work", async () => {
+  it("allows switching back to a backend still finishing work", async () => {
     runtimeView(true, [{ id: "antigravity" }]);
     expect(await screen.findByRole("button", { name: "Retry" })).toBeEnabled();
-    expect(screen.getByRole("button", { name: "Switch backend · Antigravity" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Switch backend · Antigravity" })).toBeEnabled();
   });
 });

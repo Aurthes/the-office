@@ -11,17 +11,17 @@ afterEach(() => dirs.splice(0).forEach(directory => rmSync(directory, { recursiv
 const choices = { neon: ["high", "xhigh"], carbon: ["high"], orchestrator: [] };
 type Model = keyof typeof choices;
 const select = (id: string, currentValue: string, entries: string[]) => ({
-  id, type: "select", currentValue, options: entries.map(value => ({ value, name: value === "xhigh" ? "Extra" : value })),
+  id, type: "select", currentValue, options: entries.map(value => ({ value, name: value === "xhigh" ? "Extra" : value === "default" ? "Default" : value })),
 });
-function config(model: Model, effort = "high") {
+function config(model: Model, effort = "high", mode = "default") {
   return { configOptions: [select("model", model, Object.keys(choices)),
     ...(choices[model].length ? [select("thought_level", effort, choices[model])] : []),
-    select("mode", "Default", ["Default"])] };
+    select("mode", mode, ["default", "accept-edits", "auto", "plan"])] };
 }
-function fixture({ wrong, stale, missing, hold }: { wrong?: boolean; stale?: boolean; missing?: boolean; hold?: boolean } = {}) {
+function fixture({ wrong, stale, missing, hold, wrongMode }: { wrong?: boolean; stale?: boolean; missing?: boolean; hold?: boolean; wrongMode?: boolean } = {}) {
   const workspace = mkdtempSync(path.join(tmpdir(), "t382-contract-")); dirs.push(workspace);
   const row = { id: "office", workspace, settings: { model: "codex", effort: "medium", accessMode: ":workspace" },
-    antigravityModel: undefined as string | undefined, antigravityEffort: undefined as string | undefined };
+    antigravityModel: undefined as string | undefined, antigravityEffort: undefined as string | undefined, antigravityAccessMode: undefined as string | undefined };
   const save = vi.fn(), publish = vi.fn();
   let current = true;
   let started!: () => void, resume!: () => void;
@@ -39,6 +39,7 @@ function fixture({ wrong, stale, missing, hold }: { wrong?: boolean; stale?: boo
       return result;
     }
     if (method === "session/set_config_option" && params.configId === "thought_level") return config("neon", wrong ? "high" : params.value);
+    if (method === "session/set_config_option" && params.configId === "mode") return config("neon", "high", wrongMode ? "default" : params.value);
     if (method === "session/prompt") {
       started();
       if (hold) await rest;
@@ -76,7 +77,7 @@ it("discovers only in a disposable session, saves the model/level pair and keeps
   expect(f.save).not.toHaveBeenCalled();
   await update({ model: "neon", effort: "xhigh" });
   expect(await f.runtime.settingsChoices(f.row.id, true)).toMatchObject({
-    current: { model: "neon", effort: "xhigh" }, effective: { model: null, effort: null }, nativeMode: null, accessAvailable: false,
+    current: { model: "neon", effort: "xhigh" }, effective: { model: null, effort: null }, nativeMode: null, accessAvailable: true,
   });
   expect(f.runtime.sessions.size).toBe(0);
   expect(f.paramsByCall).toHaveLength(discovery);
@@ -105,9 +106,10 @@ it("does not touch a live turn on save and accepts readback only from its joined
   await f.promptStarted;
   const before = f.paramsByCall.length;
   await update({ model: "neon", effort: "high" });
+  await update({ accessMode: "auto" });
   expect(f.paramsByCall).toHaveLength(before);
   const settings = () => f.runtime.settingsChoices(f.row.id, true);
-  expect(await settings()).toMatchObject({ current: { effort: "high" }, effective: { effort: "xhigh" } });
+  expect(await settings()).toMatchObject({ current: { effort: "high", accessMode: "auto" }, effective: { effort: "xhigh", accessMode: "default" } });
   f.resume();
   await running;
   const notify = (wire: object) => f.runtime.frame({ method: "session/update", params: { sessionId: "user",
@@ -129,4 +131,28 @@ it.each([
   await expect(f.run()).rejects.toThrow(message);
   expect(f.paramsByCall.some(x => x.configId === "thought_level")).toBe(attemptedEffort);
   expect(f.paramsByCall.some(x => x.method === "session/prompt")).toBe(false);
+});
+
+it("saves native permission modes separately and confirms them before the next prompt", async () => {
+  const f = fixture();
+  const original = { ...f.row.settings };
+  const choices = await f.runtime.settingsChoices(f.row.id, false);
+  expect(choices.accessModes.map((mode: { id: string }) => mode.id)).toEqual(["default", "accept-edits", "auto", "plan"]);
+  expect(choices.defaults.accessMode).toBe("default");
+  await f.runtime.settingsUpdate(f.row.id, { accessMode: "auto" }, f.guard, false);
+  expect(f.runtime.sessions.size).toBe(0);
+  expect(f.row.settings).toEqual(original);
+  expect((await f.runtime.settingsChoices(f.row.id, true)).current.accessMode).toBe("auto");
+  await f.run();
+  const business = f.paramsByCall.filter(call => call.sessionId === "user");
+  expect(business.map(call => [call.method, call.configId, call.value])).toContainEqual(["session/set_config_option", "mode", "auto"]);
+  expect(business.at(-1)?.method).toBe("session/prompt");
+  expect((await f.runtime.settingsChoices(f.row.id, true)).effective.accessMode).toBe("auto");
+});
+
+it("prevents a prompt if Antigravity does not confirm the saved permission mode", async () => {
+  const f = fixture({ wrongMode: true });
+  await f.runtime.settingsUpdate(f.row.id, { accessMode: "auto" }, f.guard, false);
+  await expect(f.run()).rejects.toThrow("did not confirm the selected permission mode");
+  expect(f.paramsByCall.some(call => call.method === "session/prompt")).toBe(false);
 });

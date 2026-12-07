@@ -75,8 +75,8 @@ export function SessionSettings({ client, threadId, target, revision, disabled, 
   const accessUnavailable = choices && !choices.accessAvailable;
   const accessLabel = choices?.accessAvailable
     ? access ? t(access.name) : current.accessMode === "custom" ? t("Custom permissions") : current.accessMode || t("Permissions")
-    : agy ? t("Antigravity-managed") : t("Permissions");
-  const accessDescription = agy ? t("Permissions are managed by Antigravity") :
+    : t("Permissions");
+  const accessDescription = agy ? t("Select Antigravity permission mode") :
     accessUnavailable ? t("Agent Access unavailable") : t("Select session access mode");
   const accessPending = choices?.accessAvailable && saved.accessMode && saved.accessMode !== effective.accessMode;
   const settingsNotice = notice && notice !== "Settings saved." ? notice :
@@ -120,7 +120,6 @@ export function SessionSettings({ client, threadId, target, revision, disabled, 
     {error ? <p role="alert" className="mb-2 break-words text-xs text-amber-100">{t(error)}{!choices ? <> <button onClick={() => setAttempt(n => n + 1)} className="underline">{t("Retry options")}</button></> : null}</p> : null}
     {modelState || accessUnavailable || settingsNotice ? <p role="status" className="mb-2 text-[11px] text-white/45">
       {[modelState && t(modelState), accessUnavailable && accessDescription,
-        agy && choices?.nativeMode && t("Mode: {mode}", { mode: choices.nativeMode }),
         settingsNotice && t(settingsNotice)].filter(Boolean).join(" · ")}
     </p> : null}
   </div>;

@@ -92,3 +92,33 @@ it("holds an unconfirmed cold send instead of replaying it at either backend", a
   expect(writes).toHaveLength(1);
   await runtime.close();
 });
+
+it("switches back to the draining process without restarting or interrupting it", async () => {
+  const { runtime, starts, exits, controls } = setup();
+  await runtime.start();
+  runtime.select("antigravity");
+  await setImmediate();
+  expect(runtime.status().draining).toEqual([{ id: "codex" }]);
+  runtime.select("codex");
+  await setImmediate();
+  expect(runtime.status()).toEqual({ target: { id: "codex", ready: true }, draining: [] });
+  expect(starts).toEqual(["codex", "antigravity"]);
+  expect(exits).toEqual(["antigravity"]);
+  expect(controls).toEqual([]);
+  await runtime.close();
+});
+
+it("reconciles old queue ownership before deciding that a backend must remain open", async () => {
+  const { runtime, exits, queue } = setup();
+  await runtime.start();
+  runtime.stop("hot", "old-turn");
+  queue(true);
+  let reconciled = 0;
+  runtime.target().reconcileDrain = async () => { reconciled++; queue(false); };
+  runtime.select("antigravity");
+  await setImmediate();
+  await setImmediate();
+  expect(reconciled).toBe(1);
+  expect(exits).toEqual(["codex"]);
+  await runtime.close();
+});

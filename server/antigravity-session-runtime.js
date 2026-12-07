@@ -43,7 +43,7 @@ function readSelect(result, id) {
   const config = result?.configOptions?.find(option => option.id === id && option.type === "select");
   const options = config?.options?.flatMap(option => Array.isArray(option.options) ? option.options : [option]);
   const choices = [...new Map((options || []).filter(option => typeof option.value === "string" && typeof option.name === "string")
-    .map(option => [option.value, { id: option.value, name: option.name }])).values()];
+    .map(option => [option.value, { id: option.value, name: option.name, ...(option.description ? { description: option.description } : {}) }])).values()];
   return { choices, selected: choices.find(choice => choice.id === config?.currentValue) ?? null };
 }
 
@@ -52,6 +52,7 @@ function readSettings(result) {
     model: readSelect(result, "model").selected?.id ?? null,
     thought: readSelect(result, "thought_level"),
     mode: readSelect(result, "mode").selected?.name ?? null,
+    access: readSelect(result, "mode"),
   };
 }
 
@@ -143,7 +144,8 @@ class AntigravitySessionRuntime {
             effortNames: Object.fromEntries(native.thought.choices.map(choice => [choice.id, choice.name])),
             defaultEffort: null });
         }
-        return { models, current: model.selected?.id ?? null };
+        const access = readSelect(response, "mode");
+        return { models, current: model.selected?.id ?? null, access };
       } finally {
         try { if (sessionId) await wire.call("session/close", { sessionId }); }
         finally { fs.rmSync(cwd, { recursive: true, force: true }); }
@@ -159,10 +161,11 @@ class AntigravitySessionRuntime {
     const row = this.store.get(id), catalog = await this.modelCatalog();
     const native = isBound ? this.joinedSettings(id) : null;
     return {
-      models: catalog.models, accessModes: [], modelAvailable: catalog.models.length > 0, accessAvailable: false,
-      current: { model: row.antigravityModel ?? null, effort: row.antigravityEffort ?? null, accessMode: null },
-      effective: { model: native?.model ?? null, effort: native?.thought.selected?.id ?? null, accessMode: null },
-      defaults: { model: catalog.current, accessMode: null }, nativeMode: native?.mode ?? null,
+      models: catalog.models, accessModes: catalog.access.choices.map(choice => ({ ...choice, allowed: true })),
+      modelAvailable: catalog.models.length > 0, accessAvailable: catalog.access.choices.length > 0,
+      current: { model: row.antigravityModel ?? null, effort: row.antigravityEffort ?? null, accessMode: row.antigravityAccessMode ?? null },
+      effective: { model: native?.model ?? null, effort: native?.thought.selected?.id ?? null, accessMode: native?.access.selected?.id ?? null },
+      defaults: { model: catalog.current, accessMode: catalog.access.selected?.id ?? null }, nativeMode: native?.mode ?? null,
     };
   }
   joinedSettings(id) {
@@ -171,7 +174,7 @@ class AntigravitySessionRuntime {
   }
   async settingsUpdate(id, input, guard, isBound) {
     if (!input || !Object.keys(input).length || !Object.entries(input).every(([key, val]) =>
-      (key === "model" || key === "effort") && typeof val === "string" && val)) throw unavailable("These Antigravity settings (permissions are managed by Antigravity)");
+      ["model", "effort", "accessMode"].includes(key) && typeof val === "string" && val)) throw unavailable("These Antigravity settings");
     const row = this.store.get(id);
     const catalog = await this.modelCatalog();
     guard();
@@ -179,11 +182,13 @@ class AntigravitySessionRuntime {
     const option = catalog.models.find(choice => choice.id === model);
     if (!option) throw new Error("This model is not available on Antigravity");
     if (input.effort && !option.efforts.includes(input.effort)) throw new Error("This Thinking Level is not available for the selected Antigravity model");
-    const oldModel = row.antigravityModel, oldEffort = row.antigravityEffort;
+    if (input.accessMode && !catalog.access.choices.some(choice => choice.id === input.accessMode)) throw new Error("This permission mode is not available on Antigravity");
+    const oldModel = row.antigravityModel, oldEffort = row.antigravityEffort, oldAccess = row.antigravityAccessMode;
     row.antigravityModel = model;
     row.antigravityEffort = input.effort ?? (model === oldModel ? oldEffort : undefined);
+    row.antigravityAccessMode = input.accessMode ?? oldAccess;
     try { this.store.save({ durable: true }); }
-    catch (error) { row.antigravityModel = oldModel; row.antigravityEffort = oldEffort; throw error; }
+    catch (error) { row.antigravityModel = oldModel; row.antigravityEffort = oldEffort; row.antigravityAccessMode = oldAccess; throw error; }
     return { updated: true };
   }
   applyReadback(row, state, result) {
@@ -193,7 +198,7 @@ class AntigravitySessionRuntime {
       previous?.mode !== settings.mode) this.update(row, state);
     return settings;
   }
-  async prepareTurn(row, state, model, effort, guard = () => {}) {
+  async prepareTurn(row, state, model, effort, guard = () => {}, accessMode) {
     guard();
     const client = await this.open(row, state);
     const assertCurrent = () => {
@@ -218,6 +223,14 @@ class AntigravitySessionRuntime {
         assertCurrent();
         const confirmed = this.applyReadback(row, state, result);
         if (confirmed.model !== model || confirmed.thought.selected?.id !== effort) throw new Error("Antigravity did not confirm the selected Thinking Level. No prompt was sent.");
+      }
+    }
+    if (accessMode) {
+      if (!state.nativeSettings?.access.choices.some(choice => choice.id === accessMode)) throw new Error("This permission mode is no longer available. No prompt was sent.");
+      if (state.nativeSettings.access.selected?.id !== accessMode) {
+        const result = await client.call("session/set_config_option", { sessionId: state.nativeId, configId: "mode", value: accessMode });
+        assertCurrent();
+        if (this.applyReadback(row, state, result).access.selected?.id !== accessMode) throw new Error("Antigravity did not confirm the selected permission mode. No prompt was sent.");
       }
     }
     return client;
@@ -377,7 +390,7 @@ class AntigravitySessionRuntime {
     turn.opening ||= this.prepareTurn(row, state, row.antigravityModel, row.antigravityEffort, () => {
       if (turn.stopped) throw prevented("Stopped before submission");
       guard?.();
-    });
+    }, row.antigravityAccessMode);
     const result = this.run(row, state, turn, operation, guard);
     if (inbox) return result;
     void result.catch(() => {});

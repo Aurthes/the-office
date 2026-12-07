@@ -43,7 +43,7 @@ export function OfficeRuntimeSwitch({ client, disabled }: { client: SessionClien
   return <section className="mb-2 flex flex-wrap items-center gap-2 text-xs" aria-label={t("Agent runtime")}>
     <span>{t("Agent runtime")} · {labels[status.target.id]}</span>
     <button className="min-h-10 rounded border border-white/20 px-2 disabled:opacity-40"
-      disabled={disabled || pending || status.draining.some(backend => backend.id === next)} onClick={() => void change(next)}>
+      disabled={disabled || pending} onClick={() => void change(next)}>
       {t("Switch backend")} · {labels[next]}
     </button>
     {status.error ? <button disabled={disabled || pending} onClick={() => void change(status.target.id)}>{t("Retry")}</button> : null}

@@ -105,6 +105,19 @@ class CodexSessionRuntime {
       runtimeDispatch: { onDispatch, onAccepted, handoffContext, dispatchGuard } });
   }
   queueOutstanding(id) { return this.store.nativeQueueOutstanding(id); }
+  async reconcileDrain() {
+    for (const row of this.store.data.sessions) {
+      if (!this.store.nativeQueueOutstanding(row.id)) continue;
+      const binding = row.codexThreadId;
+      const page = await this.native.call("thread/turns/list", {
+        threadId: binding, limit: 100, itemsView: "notLoaded", sortDirection: "desc",
+      });
+      if (row.codexThreadId !== binding) continue;
+      let changed = false;
+      for (const turn of page.data) changed = this.store.settleQueuedTurn(row, turn.id, turn.status) || changed;
+      if (changed) this.store.save({ durable: true });
+    }
+  }
   hasUnsettledExecution(id) {
     const state = this.controls.states.get(id);
     return Boolean(state?.startDispatch || state?.pendingSends || this.controls.approvalCount(id));

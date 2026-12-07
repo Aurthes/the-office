@@ -17,6 +17,7 @@ const require = createRequire(import.meta.url);
 const { saveUpload } = require("../../server/codex-session-uploads");
 const hotSettings = process.argv.includes("--settings-hot-switch");
 const settingsOnly = hotSettings || process.argv.includes("--settings-only");
+const recoveryOnly = process.argv.includes("--recovery-only");
 const thinkingOnly = process.argv.includes("--thinking-only");
 const productPaths = process.argv.includes("--product-paths");
 const project = fileURLToPath(new URL("../../", import.meta.url));
@@ -135,13 +136,68 @@ request_max_retries = 0
 stream_max_retries = 0
 `);
   fs.writeFileSync(path.join(root, "trace-agy"), `#!/usr/bin/env node\nrequire("node:fs").appendFileSync(${JSON.stringify(agyLaunches)}, "spawned\\n");\nimport(${JSON.stringify(path.join(fixtures, "trace-acp.mjs"))}).then(({ trace }) => trace(${JSON.stringify(agy)},${JSON.stringify(trace)}));\n`, { mode: 0o700 });
-  let office = await launch(productPaths ? "codex" : "antigravity");
+  let office = await launch(productPaths || recoveryOnly ? "codex" : "antigravity");
   const call = (method, params) => office.call(method, params);
   const providers = async () => (await call("office.snapshot")).runtimeProviders.map(row => row.id);
   const newSession = (name, runtimeProvider) =>
     call("session.create", { name, workspace: root, requestId: "new-" + name, ...(runtimeProvider ? { runtimeProvider } : {}) });
   const launchCount = file => read(file).split("\n").filter(Boolean).length;
-  if (thinkingOnly) {
+  if (recoveryOnly) {
+    const { threadId } = await newSession("Backend recovery fixture");
+    const send = requestId => call("session.send", { threadId, requestId, message: "Use no tools. Reply exactly CODEX-614." });
+    const finished = async () => {
+      const state = await call("session.attach", { threadId });
+      if (state.turnStatus === "failed") throw Error(state.error);
+      return !state.activeTurnId && state.turnStatus === "completed";
+    };
+    const first = await send("recovery-first");
+    await until("first Codex turn", finished);
+    await send("recovery-second");
+    await until("second Codex turn", finished);
+    await office.close();
+    // Reproduce an old exact-turn ownership receipt after a newer turn ended.
+    // The fixture has an empty prior conversation, as a refreshed Office chat can.
+    const file = path.join(root, "office", "office.json");
+    const data = JSON.parse(fs.readFileSync(file));
+    const row = data.sessions.find(row => row.id === threadId);
+    row.queuedInputs = { "fixture-old-queue": { turnId: first.turnId,
+      binding: { nativeThreadId: row.codexThreadId }, queueId: "old-queue" } };
+    row.conversationVersion = 2;
+    row.previousConversations = [{ version: 1, nativeThreadId: "00000000-0000-4000-8000-000000000099", turnIds: [] }];
+    fs.writeFileSync(file, JSON.stringify(data));
+    office = await launch("codex");
+    const choose = async provider => {
+      await call("office.runtime.select", { provider });
+      await until(provider + " ready without pending close", async () => {
+        const status = await call("office.runtime.status");
+        return status.target.id === provider && status.target.ready && !status.draining.length;
+      }, 12_000);
+    };
+    await choose("antigravity");
+    assert(!JSON.parse(fs.readFileSync(file)).sessions.find(row => row.id === threadId).queuedInputs["fixture-old-queue"]);
+    log("Old terminal queue reconciled; idle Codex retired.");
+    await choose("codex");
+    await choose("antigravity");
+    const choice = () => call("session.settings.choices", { threadId, provider: "antigravity" });
+    const options = await choice();
+    assert.deepEqual(options.accessModes.map(mode => mode.id), ["default", "accept-edits", "auto", "plan"]);
+    for (const [index, mode] of ["accept-edits", "auto"].entries()) {
+      await call("session.settings.update", { threadId, provider: "antigravity", settings: { accessMode: mode } });
+      assert.equal((await choice()).current.accessMode, mode);
+      const submitted = await call("session.send", { threadId, requestId: "recovery-agy-" + index,
+        message: "Use no tools. Reply exactly with the CODEX- marker from the prior assistant replies." });
+      await until("Antigravity context and " + mode, async () => {
+        if (!await finished()) return false;
+        return (await call("session.history", { threadId })).messages.some(item => item.role === "assistant" && item.turnId === submitted.turnId && item.content.trim() === "CODEX-614");
+      });
+      assert.equal((await choice()).effective.accessMode, mode);
+    }
+    assert.equal(prompts().length, 2);
+    assert(wire().some(row => row.event === "otherConfigAck" && row.requested === "accept-edits" && row.current === "accept-edits"));
+    assert(wire().some(row => row.event === "otherConfigAck" && row.requested === "auto" && row.current === "auto"));
+    assert.equal((await call("office.runtime.status")).target.ready, true);
+    log("PASS bidirectional switching, prior context, native permission ACKs, two completed ACP prompts, live Gateway.");
+  } else if (thinkingOnly) {
     const { threadId } = await newSession("AGY Thinking Level fixture");
     const choice = () => call("session.settings.choices", { threadId, provider: "antigravity" });
     const set = settings => call("session.settings.update", { threadId, provider: "antigravity", settings });
@@ -153,7 +209,7 @@ stream_max_retries = 0
     assert(!models.get(carbon).efforts.includes("xhigh"));
     assert(orchestrator && !orchestrator.efforts.length);
     assert.equal(initial.nativeMode, null);
-    assert.equal(initial.accessAvailable, false);
+    assert.equal(initial.accessAvailable, true);
     await assert.rejects(set({ model: carbon, effort: "xhigh" }), /Thinking Level/);
     await assert.rejects(set({ mode: "plan" }), /unavailable/i);
     await assert.rejects(set({ accessMode: ":danger-full-access" }), /unavailable/i);
@@ -218,8 +274,8 @@ stream_max_retries = 0
     };
     const before = await choice("antigravity");
     assert.equal(before.modelAvailable, true);
-    assert.equal(before.accessAvailable, false);
-    assert.deepEqual(before.accessModes, []);
+    assert.equal(before.accessAvailable, true);
+    assert(before.accessModes.some(mode => mode.id === "default"));
     assert.equal(before.effective.model, null);
     assert.equal(before.current.model, null);
     const model = before.models.find(m => m.id !== before.defaults.model && m.id.includes("gemini")).id;
@@ -532,5 +588,5 @@ stream_max_retries = 0
 } finally {
   for (const close of cleanup.reverse()) await close();
   fs.rmSync(root, { recursive: true, force: true });
-  if (thinkingOnly) log("Isolated Gateway and loopback closed; scratch removed: " + !fs.existsSync(root));
+  if (thinkingOnly || recoveryOnly) log("Isolated Gateway and loopback closed; scratch removed: " + !fs.existsSync(root));
 }

@@ -249,6 +249,7 @@ const runtime = new OfficeSessionRuntime(store, selectedBackend, openSelectedRun
       throw Object.assign(new Error("The target cannot enforce this conversation's read-only access. Nothing was sent; keep your draft."), { nativeDispatchPrevented: true });
   },
   blockRetire: id => id === "codex" && Boolean(voice?.active || refresh?.fences.size),
+  drainError: (id, error) => console.warn(`Office ${id} drain reconciliation:`, error.message),
   unsettled: id => store.nativeQueueOutstanding(id) || userSends.blocked(id) || refresh?.held(id) || store.mutableOperations.has(id) ||
     Object.values(delivery?.data.batches || {}).some(entry => entry.recipient === id && ["uncertain", "queued"].includes(entry.state)),
   userReceipt: (id, requestId, message, attachments, options) => {
@@ -259,8 +260,8 @@ const runtime = new OfficeSessionRuntime(store, selectedBackend, openSelectedRun
     return userSends.receipt(receipt);
   },
   describe: row => ({ ...runtimeBinding(row), ...(row.runtimeProvider !== "antigravity" ? { runtimeVersion: row.codexRuntimeVersion || versions.get("codex") } : {}) }),
-  readCold: (provider, value, id) => provider === "codex" ?
-    coldCodexHistory(nativeHome, value) : coldAntigravityHistory(directory, id, value),
+  readCold: (provider, value, id, limit) => provider === "codex" ?
+    coldCodexHistory(nativeHome, value, limit) : coldAntigravityHistory(directory, id, value),
   prepare: (provider, id, epoch) => { if (provider === "codex") controls.refreshed(id, epoch); },
   rollback: (id, provider, epoch) => { if (provider === "codex") controls.refreshed(id, epoch); stream?.changed(id); },
   committed: (id, historyEpoch) => { broadcast("session.historyReset", { threadId: id, historyEpoch }); stream?.changed(id); changed(); },

@@ -80,9 +80,9 @@ describe("native chat setting selectors", () => {
     view.rerender(React.createElement(SessionSettings, { ...props, target: agyTarget }));
     await act(async () => {});
     expect(screen.getByRole("option", { name: "Gemini B" })).toBeTruthy();
-    expect(screen.getByRole("status")).toHaveTextContent("Permissions are managed by Antigravity · Saved for next turn");
+    expect(screen.getByRole("status")).toHaveTextContent("Select Antigravity permission mode · Saved for next turn");
     expect(modelSummary()).toEqual(["Gemini B"]);
-    expect(accessSummary()).toEqual(["Antigravity-managed"]);
+    expect(accessSummary()).toEqual(["Permissions"]);
     expect(screen.queryByLabelText("Reasoning effort")).toBeNull();
     expect((screen.getByLabelText("Select access mode") as HTMLSelectElement).disabled).toBe(true);
     expect(screen.queryByRole("option", { name: "Full access" })).toBeNull();
@@ -94,7 +94,7 @@ describe("native chat setting selectors", () => {
     expect(accessSummary()).toEqual(["Default permissions"]);
     expect(call.mock.calls).toHaveLength(3);
   });
-  it("shows only the target model's native Thinking Level labels and displays Mode readback as text", async () => {
+  it("shows only the target model's native Thinking Level labels", async () => {
     const provider = "antigravity", agyTarget = { provider, ready: true, revision: 7 };
     const requested = { model: "neon", effort: null as string | null, accessMode: null };
     const models = [
@@ -116,7 +116,7 @@ describe("native chat setting selectors", () => {
     await act(async () => {});
     const thinking = screen.getByLabelText("Thinking Level");
     expect(screen.getByRole("option", { name: "Extra" })).toBeEnabled();
-    expect(screen.getByRole("status")).toHaveTextContent("Mode: Default");
+    expect(screen.getByRole("status")).toHaveTextContent("Select Antigravity permission mode");
     expect(screen.getByLabelText("Select access mode")).toBeDisabled();
     fireEvent.change(thinking, { target: { value: "xhigh" } });
     await act(async () => {});
@@ -140,5 +140,26 @@ describe("native chat setting selectors", () => {
     await act(async () => {});fireEvent.click(screen.getByRole("button", { name: "Model settings" }));
     fireEvent.change(screen.getByLabelText("Reasoning effort"), { target: { value: "medium" } });await act(async () => {});
     expect(screen.getByRole("alert").textContent).toContain("native denied");expect((screen.getByLabelText("Reasoning effort") as HTMLSelectElement).value).toBe("high");
+  });
+  it("lets an Antigravity user select a native permission mode for the next turn", async () => {
+    let accessMode = "default";
+    const agyTarget = { provider: "antigravity", ready: true };
+    const call = vi.fn(async (method: string, params: unknown) => {
+      if (method === "session.settings.update") {
+        accessMode = (params as { settings: { accessMode: string } }).settings.accessMode;
+        return { updated: true };
+      }
+      return { ...choices, ...agyTarget, accessModes: [
+        { id: "default", name: "Default", allowed: true }, { id: "auto", name: "Auto", allowed: true },
+      ], current: { ...current, accessMode }, effective: { ...current, accessMode: "default" } };
+    });
+    render(React.createElement(SessionSettings, { client: { call }, threadId: "original", target: agyTarget, disabled: false, active: true }));
+    await act(async () => {});
+    expect(screen.getByLabelText("Select access mode")).toBeEnabled();
+    fireEvent.change(screen.getByLabelText("Select access mode"), { target: { value: "auto" } });
+    await act(async () => {});
+    expect(call).toHaveBeenCalledWith("session.settings.update", { threadId: "original", provider: "antigravity", targetRevision: undefined, settings: { accessMode: "auto" } });
+    expect(accessSummary()).toEqual(["Auto"]);
+    expect(screen.getByRole("status")).toHaveTextContent("next turn");
   });
 });
