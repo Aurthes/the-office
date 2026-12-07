@@ -6,11 +6,21 @@ const accessModes = {
   ":danger-full-access": { name: "Full access", approvalPolicy: "never" },
 };
 
+const QUEUE_MODES = Object.freeze([
+  Object.freeze({ id: "steer", name: "Steer", allowed: true }),
+  Object.freeze({ id: "queue", name: "Queue", allowed: true }),
+]);
+
+function normalizeQueueMode(value) {
+  return value === "steer" || value === "queue" ? value : null;
+}
+
 function sessionSettings(value) {
   if (typeof value?.model !== "string") return null;
   const profile = value.activePermissionProfile?.id;
   const accessMode = profile && (!accessModes[profile] || value.approvalPolicy === accessModes[profile].approvalPolicy) ? profile : "custom";
-  return { model: value.model, effort: value.effort ?? value.reasoningEffort ?? null, accessMode };
+  const queueMode = normalizeQueueMode(value.queueMode ?? value.followUpQueueMode);
+  return { model: value.model, effort: value.effort ?? value.reasoningEffort ?? null, accessMode, ...(queueMode ? { queueMode } : {}) };
 }
 
 async function sessionChoices(client, cwd) {
@@ -24,11 +34,13 @@ async function sessionChoices(client, cwd) {
       efforts: model.supportedReasoningEfforts.map(option => option.reasoningEffort), defaultEffort: model.defaultReasoningEffort,
     })),
     accessModes: permissions.data.map(profile => ({ id: profile.id, name: accessModes[profile.id]?.name || profile.id, description: profile.description, allowed: profile.allowed })),
+    queueModes: QUEUE_MODES.map(mode => ({ ...mode })),
+    queueModeAvailable: true,
   };
 }
 
 function settingsPatch(input, current, choices) {
-  if (!input || typeof input !== "object" || Array.isArray(input) || Object.keys(input).some(key => !["model", "effort", "accessMode", "confirmFullAccess"].includes(key))) throw new Error("不支持的会话设置");
+  if (!input || typeof input !== "object" || Array.isArray(input) || Object.keys(input).some(key => !["model", "effort", "accessMode", "confirmFullAccess", "queueMode"].includes(key))) throw new Error("不支持的会话设置");
   const patch = {};
   if (input.model !== undefined || input.effort !== undefined) {
     const model = choices.models.find(model => model.id === (input.model ?? current.model));
@@ -46,8 +58,14 @@ function settingsPatch(input, current, choices) {
     patch.permissions = profile.id;
     if (accessModes[profile.id]) patch.approvalPolicy = accessModes[profile.id].approvalPolicy;
   }
+  if (input.queueMode !== undefined) {
+    const modes = Array.isArray(choices.queueModes) ? choices.queueModes : QUEUE_MODES;
+    const mode = modes.find(option => option.id === input.queueMode);
+    if (!mode?.allowed) throw new Error("此排队模式不可选");
+    patch.queueMode = mode.id;
+  }
   if (!Object.keys(patch).length) throw new Error("未选择要更改的设置");
   return patch;
 }
 
-module.exports = { sessionSettings, sessionChoices, settingsPatch };
+module.exports = { QUEUE_MODES, normalizeQueueMode, sessionSettings, sessionChoices, settingsPatch };
