@@ -33,6 +33,7 @@ import { OrbitControls } from "@react-three/drei";
 import { OptionalEnvironment } from "./OptionalEnvironment";
 import * as THREE from "three";
 import { SettingsPanel } from "@/features/office/components/panels/SettingsPanel";
+import type { OfficeRuntimeProvider } from "@/features/office/components/OfficeRuntimeSwitch";
 import { AtmImmersiveScreen } from "@/features/office/screens/AtmImmersiveScreen";
 import { GithubImmersiveScreen } from "@/features/office/screens/GithubImmersiveScreen";
 import {
@@ -1809,6 +1810,7 @@ export function RetroOffice3D({
 
   voiceSettings,
   notificationSettings,
+  runtimeProvider,
   officeTitle = "Luke Headquarters",
   officeTitleLoaded = false,
 
@@ -1884,6 +1886,7 @@ export function RetroOffice3D({
   experience?: ExperienceController;
   voiceSettings?: React.ReactNode;
   notificationSettings?: React.ReactNode;
+  runtimeProvider?: OfficeRuntimeProvider;
   officeTitle?: string;
   officeTitleLoaded?: boolean;
 
@@ -6075,6 +6078,7 @@ export function RetroOffice3D({
               <SettingsPanel
                 voiceSettings={voiceSettings}
                 notificationSettings={notificationSettings}
+                runtimeProvider={runtimeProvider}
                 gatewayStatus={gatewayStatus}
                 gatewayUrl={gatewayUrl}
                 gatewayToken={gatewayToken}

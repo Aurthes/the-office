@@ -1,42 +1,81 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useUiText } from "@/lib/i18n/ui-language";
 import type { SessionClient } from "./SessionControls";
 
-type Provider = "codex" | "antigravity";
-type RuntimeStatus = { target: { id: Provider; ready: boolean }; draining: { id: Provider }[]; error?: string };
-function isStatus(value: unknown): value is RuntimeStatus {
+export type OfficeRuntimeProvider = "codex" | "antigravity";
+type Provider = OfficeRuntimeProvider;
+export type OfficeRuntimeStatus = { target: { id: Provider; ready: boolean }; draining: { id: Provider }[]; error?: string };
+function isStatus(value: unknown): value is OfficeRuntimeStatus {
   if (!value || typeof value !== "object" || !("target" in value)) return false;
-  const status = value as RuntimeStatus;
+  const status = value as OfficeRuntimeStatus;
   return (status.target?.id === "codex" || status.target?.id === "antigravity") &&
     typeof status.target.ready === "boolean" && Array.isArray(status.draining);
 }
 const labels: Record<Provider, string> = { codex: "Codex", antigravity: "Antigravity" };
 
-export function OfficeRuntimeSwitch({ client, disabled }: { client: SessionClient; disabled: boolean }) {
-  const t = useUiText();
-  const [status, setStatus] = useState<RuntimeStatus>(), [error, setError] = useState(""), [pending, setPending] = useState(false);
+export function useOfficeRuntimeStatus(client?: SessionClient, enabled = true): OfficeRuntimeStatus | undefined {
+  const [state, setState] = useState<{ client: SessionClient; status: OfficeRuntimeStatus } | null>(null);
   useEffect(() => {
+    if (!client || !enabled) return;
     let open = true, notified = false;
+    const apply = (next: OfficeRuntimeStatus) => setState({ client, status: next });
     const off = client.onEvent?.(event => {
-      if (event.event === "office.runtime.changed" && isStatus(event.payload)) { notified = true; setStatus(event.payload); }
+      if (event.event === "office.runtime.changed" && isStatus(event.payload)) { notified = true; apply(event.payload); }
     });
     const load = () => {
       notified = false;
       void client.call("office.runtime.status", {}).then(result => {
-        if (open && !notified && isStatus(result)) setStatus(result);
+        if (open && !notified && isStatus(result)) apply(result);
+      }).catch(() => {});
+    };
+    const offStatus = client.onStatus?.(status => { if (status === "connected") load(); });
+    const offGap = client.onGap?.(() => load());
+    load();
+    return () => { open = false; off?.(); offStatus?.(); offGap?.(); };
+  }, [client, enabled]);
+  return enabled && state && state.client === client ? state.status : undefined;
+}
+
+export function useOfficeRuntimeProvider(client?: SessionClient, enabled = true): OfficeRuntimeProvider {
+  return useOfficeRuntimeStatus(client, enabled)?.target.id ?? "codex";
+}
+
+export function OfficeRuntimeSwitch({ client, disabled, onProviderChange }: {
+  client: SessionClient;
+  disabled: boolean;
+  onProviderChange?: (provider: OfficeRuntimeProvider) => void;
+}) {
+  const t = useUiText();
+  const [status, setStatus] = useState<OfficeRuntimeStatus>(), [error, setError] = useState(""), [pending, setPending] = useState(false);
+  const onProviderChangeRef = useRef(onProviderChange);
+  useEffect(() => { onProviderChangeRef.current = onProviderChange; });
+  useEffect(() => {
+    let open = true, notified = false;
+    const apply = (next: OfficeRuntimeStatus) => { setStatus(next); onProviderChangeRef.current?.(next.target.id); };
+    const off = client.onEvent?.(event => {
+      if (event.event === "office.runtime.changed" && isStatus(event.payload)) { notified = true; apply(event.payload); }
+    });
+    const load = () => {
+      notified = false;
+      void client.call("office.runtime.status", {}).then(result => {
+        if (open && !notified && isStatus(result)) apply(result);
       }).catch(() => {});
     };
     const offStatus = client.onStatus?.(state => { if (state === "connected") load(); });
+    const offGap = client.onGap?.(() => load());
     load();
-    return () => { open = false; off?.(); offStatus?.(); };
+    return () => { open = false; off?.(); offStatus?.(); offGap?.(); };
   }, [client]);
   if (!status) return null;
   const next = status.target.id === "codex" ? "antigravity" : "codex";
   const change = async (provider: Provider) => {
     setError(""); setPending(true);
-    try { await client.call("office.runtime.select", { provider }); }
+    try {
+      const result = await client.call("office.runtime.select", { provider });
+      if (isStatus(result)) { setStatus(result); onProviderChangeRef.current?.(result.target.id); }
+    }
     catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
     finally { setPending(false); }
   };
