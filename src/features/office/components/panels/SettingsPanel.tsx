@@ -1,6 +1,7 @@
 "use client";
 
 import { BackendUpdatesEntry } from "../BackendUpdates";
+import type { OfficeRuntimeProvider } from "../OfficeRuntimeSwitch";
 import { useId, useState, type ReactNode } from "react";
 import type { StudioGatewayAdapterType } from "@/lib/studio/settings";
 import { useUiLanguage } from "@/lib/i18n/ui-language";
@@ -25,6 +26,7 @@ type SettingsPanelProps = {
   onOpenOnboarding?: () => void;
   voiceSettings?: ReactNode;
   notificationSettings?: ReactNode;
+  runtimeProvider?: OfficeRuntimeProvider;
   officeTitle: string;
   officeTitleLoaded: boolean;
   onOfficeTitleChange: (title: string) => void;
@@ -46,6 +48,7 @@ export function SettingsPanel({
   onOpenOnboarding,
   voiceSettings,
   notificationSettings,
+  runtimeProvider = "codex",
   officeTitle,
   officeTitleLoaded,
   onOfficeTitleChange,
@@ -54,7 +57,16 @@ export function SettingsPanel({
   const t = useUiText();
   const [tab, setTab] = useState<"general" | "voice" | "notifications">("general");
   const tabId = useId();
-  const activeTab = notificationSettings && tab === "notifications" ? "notifications" : voiceSettings && tab === "voice" ? "voice" : "general";
+  const isAntigravity = runtimeProvider === "antigravity";
+  const showVoice = Boolean(voiceSettings) && !isAntigravity;
+  const showNotifications = Boolean(notificationSettings);
+  const visibleTabs: readonly ("general" | "voice" | "notifications")[] = [
+    "general",
+    ...(showVoice ? ["voice" as const] : []),
+    ...(showNotifications ? ["notifications" as const] : []),
+  ];
+  const showTabs = visibleTabs.length > 1;
+  const activeTab = showNotifications && tab === "notifications" ? "notifications" : showVoice && tab === "voice" ? "voice" : "general";
   const { language, setLanguage } = useUiLanguage();
   const dictationShortcut = useDictationShortcutSetting();
   const normalizedGatewayUrl = gatewayUrl?.trim() ?? "";
@@ -70,15 +82,17 @@ export function SettingsPanel({
 
   return (
     <div className="px-4 py-4">
-      {voiceSettings ? <div role="tablist" aria-label={t("Settings sections")} className="mb-4 flex flex-wrap gap-2" onKeyDown={event => {
+      {showTabs ? <div role="tablist" aria-label={t("Settings sections")} className="mb-4 flex flex-wrap gap-2" onKeyDown={event => {
         const tabs = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
-        const current = tabs.indexOf(document.activeElement as HTMLButtonElement);
+        if (!tabs.length) return;
+        const focused = tabs.indexOf(document.activeElement as HTMLButtonElement);
+        const current = focused >= 0 ? focused : visibleTabs.indexOf(activeTab);
         const next = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : event.key === "ArrowRight" ? (current + 1) % tabs.length : event.key === "ArrowLeft" ? (current + tabs.length - 1) % tabs.length : -1;
         if (next < 0) return; event.preventDefault(); tabs[next].focus(); tabs[next].click();
-      }}>{(["general", ...(voiceSettings ? ["voice" as const] : []), ...(notificationSettings ? ["notifications" as const] : [])] as const).map(value => <button key={value} type="button" role="tab" id={`${tabId}-${value}`} aria-controls={`${tabId}-panel`} aria-selected={activeTab === value} tabIndex={activeTab === value ? 0 : -1} onClick={() => setTab(value)} className={`min-h-10 rounded-lg border px-4 text-sm ${activeTab === value ? "border-cyan-300/40 bg-cyan-400/10 text-cyan-100" : "border-white/10 text-white/65"}`}>{t(value === "general" ? "General" : value === "voice" ? "Voice" : "Notifications")}</button>)}</div> : null}
-      <div role={voiceSettings ? "tabpanel" : undefined} id={`${tabId}-panel`} aria-labelledby={voiceSettings ? `${tabId}-${activeTab}` : undefined}>
+      }}>{visibleTabs.map(value => <button key={value} type="button" role="tab" id={`${tabId}-${value}`} aria-controls={`${tabId}-panel`} aria-selected={activeTab === value} tabIndex={activeTab === value ? 0 : -1} onClick={() => setTab(value)} className={`min-h-10 rounded-lg border px-4 text-sm ${activeTab === value ? "border-cyan-300/40 bg-cyan-400/10 text-cyan-100" : "border-white/10 text-white/65"}`}>{t(value === "general" ? "General" : value === "voice" ? "Voice" : "Notifications")}</button>)}</div> : null}
+      <div role={showTabs ? "tabpanel" : undefined} id={`${tabId}-panel`} aria-labelledby={showTabs ? `${tabId}-${activeTab}` : undefined}>
       {activeTab === "notifications" ? notificationSettings : activeTab === "voice" ? voiceSettings : <>
-      {voiceSettings ? <BackendUpdatesEntry /> : null}
+      {!isAntigravity && voiceSettings ? <BackendUpdatesEntry /> : null}
 
       <div className="mb-3 rounded-lg border border-cyan-500/10 bg-black/20 px-4 py-3">
         <label htmlFor="ui-language" className="text-[11px] font-medium text-white">{t("Language")}</label>
@@ -101,7 +115,7 @@ export function SettingsPanel({
         </output>
         {experience.error ? <p role="alert" className="mt-2 text-[10px] text-amber-100">{t(experience.error)} <button type="button" className="underline" onClick={experience.retry}>{t("Retry")}</button></p> : null}
       </section> : null}
-      <section aria-label={t("Keyboard shortcuts")} className="mb-3 rounded-lg border border-cyan-500/10 bg-black/20 px-4 py-3">
+      {!isAntigravity ? <section aria-label={t("Keyboard shortcuts")} className="mb-3 rounded-lg border border-cyan-500/10 bg-black/20 px-4 py-3">
         <h3 className="text-[11px] font-medium text-white">{t("Keyboard shortcuts")}</h3>
         <p className="mt-1 text-[10px] text-white/75">{t("Saved in this browser. Active only while an Office chat is visible in the foreground.")}</p>
         <label htmlFor="dictation-shortcut" className="mt-3 block text-[11px] text-white">{t("Dictation shortcut")}</label>
@@ -113,7 +127,7 @@ export function SettingsPanel({
         </select>
         <p className="mt-2 text-[10px] text-white/65">{t("Tap to start or stop. Hold to dictate, release to insert text. Enter sends; Shift+Enter adds a line; Esc cancels recording.")}</p>
         <p className="mt-2 text-[10px] text-amber-100/80">{t("System-wide shortcuts take priority over webpages. Choose a different shortcut if Codex or another app uses the same keys.")}</p>
-      </section>
+      </section> : null}
       <div className="rounded-lg border border-cyan-500/10 bg-black/20 px-4 py-3">
         <div className="flex items-start justify-between gap-3">
           <div>

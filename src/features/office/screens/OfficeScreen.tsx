@@ -35,6 +35,7 @@ import { SessionMessageLocation } from "@/features/office/components/SessionMess
 import type { MessageSearchTarget } from "@/features/office/components/MessageSearchResults";
 import { useSessionVoice } from "@/features/office/components/useSessionVoice";
 import { BackendUpdates } from "@/features/office/components/BackendUpdates";
+import { useOfficeRuntimeStatus } from "@/features/office/components/OfficeRuntimeSwitch";
 import { ImportantNotificationBrief, NotificationSettings } from "@/features/office/components/ImportantNotifications";
 import { FloatingSessionVoice, SessionVoiceSettings } from "@/features/office/components/SessionVoice";
 import { SessionListDivider } from "@/features/office/components/SessionListDivider";
@@ -894,6 +895,8 @@ export function OfficeScreen({
   } };
   const [companyCreationAvailable, setCompanyCreationAvailable] = useState(false);
   const [runtimeProviders, setRuntimeProviders] = useState<RuntimeProviderOption[]>([]);
+  const runtimeStatus = useOfficeRuntimeStatus(client, sessionView);
+  const activeRuntimeProvider = runtimeStatus?.target.id;
   const OfficeScene = sessionView ? RingShipOffice : RetroOffice3D;
   const [selectedChatAgentId, setSelectedChatAgentId] = useState<string | null>(
     null,
@@ -3375,7 +3378,7 @@ export function OfficeScreen({
   };
   const companyActions = sessionView && companyRoster ? (areaId: string) => {
     const projectId = areaId === SHARED_PROJECT_ID ? null : companyRoster.projects.find(project => project.id === areaId)?.id;
-    return <CompanyActions key={projectId === null ? "open-space" : projectId || "whole-company"} client={client} projects={companyRoster.projects} selectedProjectId={projectId} providers={runtimeProviders} showAccount={!showOnboardingWizard}
+    return <CompanyActions key={projectId === null ? "open-space" : projectId || "whole-company"} client={client} projects={companyRoster.projects} selectedProjectId={projectId} providers={runtimeProviders} showAccount={!showOnboardingWizard && activeRuntimeProvider === "codex"}
     gatewayConnected={status === "connected"} creationAvailable={companyCreationAvailable} onCreated={acceptCreatedSession} />;
   } : null;
 
@@ -3475,6 +3478,7 @@ export function OfficeScreen({
           gatewayStatus={status}
           notificationSettings={sessionView ? <NotificationSettings client={client} connected={status === "connected"} /> : undefined}
           voiceSettings={sessionView ? <SessionVoiceSettings client={client} voice={voice} /> : undefined}
+          runtimeProvider={sessionView ? activeRuntimeProvider : undefined}
           runCountByAgentId={runCountByAgentId}
           lastSeenByAgentId={lastSeenByAgentId}
           streamingTextByAgentId={streamingTextByAgentId}
@@ -3791,7 +3795,7 @@ export function OfficeScreen({
       {sessionView ? <ImportantNotificationBrief client={client} connected={status === "connected"} voice={voice} onOpenHead={handleOpenAgentChat} onOpenTask={openTaskDetails} /> : null}
       {sessionView && teaserBoardOpen ? <TeaserDashboard onClose={() => setTeaserBoardOpen(false)} target={teaserTarget} unavailableReason={status === "connected" ? teaserResolution.reason : "Connection unavailable. Please reconnect before sending."} solutionSender={teaserSolutions} onOpenSession={handleOpenAgentChat} /> : null}
 
-      {sessionView ? <BackendUpdates /> : null}
+      {sessionView && activeRuntimeProvider === "codex" ? <BackendUpdates /> : null}
       {sessionView ? <TaskBoard open={!!taskBoardRequest} taskId={taskBoardRequest?.id} phaseId={taskBoardRequest?.phaseId} onClose={() => setTaskBoardRequest(null)} onOpenSession={handleOpenAgentChat} client={client} connected={status === "connected"} /> : null}
       {sessionView && chatOpen ? <button type="button" aria-label={t("Click the office to close chat")} className="fixed inset-0 z-40 cursor-default bg-transparent" onClick={() => setChatOpen(false)} /> : null}
       <div

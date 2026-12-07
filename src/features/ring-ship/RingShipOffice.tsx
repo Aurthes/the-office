@@ -64,7 +64,7 @@ import { companionBody, type CompanionKind, type CompanionState } from "./compan
 import { MusicPlayerDialog } from "./MusicPlayerDialog";
 import { AiComputationCore } from "./AiComputationCore";
 import { BackendAiCenter } from "./BackendAiCenter";
-import { OfficeRuntimeSwitch } from "@/features/office/components/OfficeRuntimeSwitch";
+import { OfficeRuntimeSwitch, type OfficeRuntimeProvider } from "@/features/office/components/OfficeRuntimeSwitch";
 import { useAiCenterTarget } from "./useAiCenterTarget";
 import { ShipObjectScene, ShipObjectCard } from "./ShipObjectInteraction";
 import { departmentResourceAt, shipObjectCameraPose, type ShipObject } from "./shipObjects";
@@ -466,6 +466,8 @@ export function RingShipOffice(props: Props) {
     navigate({ type: "arrive" });
   }, [navigate]);
   const [menuOpen, setMenuOpen] = useState(false), [settingsOpen, setSettingsOpen] = useState(false);
+  const [liveRuntime, setLiveRuntime] = useState<{ client: NonNullable<Props["atmAnalytics"]>["client"]; provider: OfficeRuntimeProvider } | null>(null);
+  const runtimeProvider = (liveRuntime?.client === props.atmAnalytics?.client ? liveRuntime?.provider : undefined) ?? props.runtimeProvider ?? "codex";
   const controlsRef = useRef<Controls>(null);
   const crewLookupRef = useRef(new Map<string, RenderAgent>());
   const cloneRequest=props.cloneRequest,onForkSession=props.onForkSession,onCloneFinished=props.onCloneFinished;
@@ -725,9 +727,9 @@ export function RingShipOffice(props: Props) {
         <div className="flex items-center justify-between border-b border-white/10 px-4 py-3 text-xs"><span>{t("Settings")}</span><button className={button} aria-label={t("Close studio settings")} onClick={() => setSettingsOpen(false)}><X size={14} /></button></div>
         {/* Keep the last runtime status across closes, including while disconnected. */}
         {props.atmAnalytics?.client ? <div className="px-4 pt-3">
-          <OfficeRuntimeSwitch client={props.atmAnalytics.client} disabled={gatewayStatus !== "connected"} />
+          <OfficeRuntimeSwitch client={props.atmAnalytics.client} disabled={gatewayStatus !== "connected"} onProviderChange={provider => setLiveRuntime({ client: props.atmAnalytics!.client, provider })} />
         </div> : null}
-        {settingsOpen ? <SettingsPanel {...props} officeTitle={officeTitle} officeTitleLoaded={!!props.officeTitleLoaded} onOfficeTitleChange={value => props.onOfficeTitleChange?.(value)} /> : null}
+        {settingsOpen ? <SettingsPanel {...props} runtimeProvider={runtimeProvider} officeTitle={officeTitle} officeTitleLoaded={!!props.officeTitleLoaded} onOfficeTitleChange={value => props.onOfficeTitleChange?.(value)} /> : null}
       </div>
     </div>
   </div>;
