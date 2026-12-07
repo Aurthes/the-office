@@ -7,7 +7,7 @@ const { sessionItem, realtimeSessionItem, clipText } = require("./codex-session-
 const { interruptedInput } = require("./codex-session-edit");
 const { answerQuestions } = require("./codex-session-questions");
 const { messageInput } = require("./codex-session-uploads");
-const { sessionSettings, sessionChoices, settingsPatch } = require("./codex-session-settings");
+const { normalizeQueueMode, sessionSettings, sessionChoices, settingsPatch } = require("./codex-session-settings");
 const supportedApprovals = new Set(["item/commandExecution/requestApproval", "item/fileChange/requestApproval", "item/permissions/requestApproval"]);
 const RETRY_DELAY_MS = 15000;
 const MAX_AUTO_RETRIES = 3;
@@ -218,10 +218,16 @@ class CodexSessionControls {
     const settings = this.options.settings ? this.options.settings.current(id, result) : sessionSettings(result);
     if (!settings) return;
     const state = this.state(id);
-    state.predictionContext = { model: result.model, modelProvider: result.modelProvider ?? state.predictionContext?.modelProvider,
+    state.predictionContext = { model: result.model ?? state.predictionContext?.model, modelProvider: result.modelProvider ?? state.predictionContext?.modelProvider,
       planMode: result.collaborationMode === undefined ? Boolean(state.predictionContext?.planMode) : result.collaborationMode?.mode === "plan" };
-    state.cwd = result.cwd;
+    if (result.cwd !== undefined) state.cwd = result.cwd;
     if (JSON.stringify(state.settings) !== JSON.stringify(settings)) { state.settings = settings; state.version++; }
+  }
+  queueMode(id) {
+    return normalizeQueueMode(this.options.settings?.queueMode?.(id))
+      || normalizeQueueMode(this.options.settings?.current?.(id)?.queueMode)
+      || normalizeQueueMode(this.state(id).settings?.queueMode)
+      || "steer";
   }
   async choices(id) {
     await this.attach(id);
@@ -234,7 +240,13 @@ class CodexSessionControls {
     const choices = await this.choices(id);
     if (!this.state(id).settings) throw new Error("原会话设置尚未就绪");
     const patch = settingsPatch(input, this.state(id).settings, choices);
-    await this.client.call("thread/settings/update", { threadId: id, ...patch });
+    const { queueMode, ...nativePatch } = patch;
+    if (Object.keys(nativePatch).length) await this.client.call("thread/settings/update", { threadId: id, ...nativePatch });
+    if (queueMode) {
+      const state = this.state(id);
+      state.settings = { ...state.settings, queueMode };
+      state.version++;
+    }
     // The native settings notification is the source of truth, pushed to every
     // connected view. Never apply a guessed optimistic state or restart a turn.
     return { updated: true };
@@ -522,9 +534,9 @@ class CodexSessionControls {
       return { ...result, ...(refresh ? { refresh } : {}) };
     }) : this.sendCore(id, text, requestId, attachments, { ...options, journalPayload: payload });
     const promise = dispatch.then(result => {
-      if (!['started','steered'].includes(result.status)) return result;
+      if (!['started','steered','queued'].includes(result.status)) return result;
       journal.accepted(id, requestId, result, this.options.nativeThread?.(id)); this.options.refreshSettled?.(id, requestId); const state = this.state(id);
-      if (state.turnStateKnown && state.lastTurnId === result.turnId && !state.activeTurnId && ['completed','failed','interrupted'].includes(state.turnStatus)) journal.terminal(id,result.turnId);
+      if (result.turnId && state.turnStateKnown && state.lastTurnId === result.turnId && !state.activeTurnId && ['completed','failed','interrupted'].includes(state.turnStatus)) journal.terminal(id,result.turnId);
       return result;
     }).catch(error => {
       if (error.nativeDispatchPrevented && options.userSend.queuedFor) throw error;
@@ -542,6 +554,7 @@ class CodexSessionControls {
     const local = [...this.state(id).items.values()].find(item => item.role === "user" && item.clientId === requestId);
     if (local?.turnId) {
       this.queuedInputAccepted(id, requestId, { turnId: local.turnId, nativeThreadId });
+      this.options.userJournal?.observe(id, [local], this.state(id).historyEpoch, nativeThreadId);
       return { status: "accepted", turnId: local.turnId, nativeThreadId };
     }
     if (!nativeThreadId) return null;
@@ -559,7 +572,11 @@ class CodexSessionControls {
       const item = turn.items?.find(item => item.type === "userMessage" && item.clientId === requestId);
       if (!item) continue;
       this.queuedInputAccepted(id, requestId, { turnId: turn.id, nativeThreadId });
-      this.client.observeQueuedInput(this.client.get(id), item, turn.id, turn.status);
+      const normalized = sessionItem(item, turn.id, nativeThreadId, this.options.workContext || this.options.taskCode);
+      this.options.userJournal?.observe(id, [normalized || { role: "user", clientId: requestId, turnId: turn.id }], this.state(id).historyEpoch, nativeThreadId);
+      if (typeof this.client.observeQueuedInput === "function" && typeof this.client.get === "function") {
+        this.client.observeQueuedInput(this.client.get(id), item, turn.id, turn.status);
+      }
       return { status: "accepted", turnId: turn.id, nativeThreadId };
     }
     return null;
@@ -677,8 +694,11 @@ class CodexSessionControls {
     if (editTransaction) this.saveRecovery(id, { attempts: 0, stopped: false });
     if (userSend?.recoveryOf && this.options.userJournal.get(id, userSend.recoveryOf)?.state === 'confirmed') return this.options.userJournal.skipRecovery(id, requestId, userSend.recoveryOf);
     if (userSend?.recoveryOf && (active || !dispatch.turnStateKnown || dispatch.pendingSends > 1 || dispatch.editCommit || dispatch.editUncertain)) throw new Error('Execution changed before recovery dispatch. Input remains saved; inspect it before resending.');
+    const assertUserBoundary = () => {
+      if (userBoundary && (this.closed || userBoundary.epoch !== dispatch.historyEpoch || userBoundary.generation !== this.generation() || userBoundary.stop !== (dispatch.inputStopVersion || 0) || this.options.userJournal.unavailable || this.options.userJournal.get(id, requestId)?.state === 'unknown' || (!userSend.recoveryOf && !userSend.acknowledgeUnconfirmed && this.options.userJournal.reviewPending(id, requestId).length))) throw new Error('Delivery state changed before dispatch. Input remains saved; review it before sending.');
+    };
     assertDispatch();
-    if (userBoundary && (this.closed || userBoundary.epoch !== dispatch.historyEpoch || userBoundary.generation !== this.generation() || userBoundary.stop !== (dispatch.inputStopVersion || 0) || this.options.userJournal.unavailable || this.options.userJournal.get(id, requestId)?.state === 'unknown' || (!userSend.recoveryOf && !userSend.acknowledgeUnconfirmed && this.options.userJournal.reviewPending(id, requestId).length))) throw new Error('Delivery state changed before dispatch. Input remains saved; review it before sending.');
+    assertUserBoundary();
     const continuationStop = maintenanceContinuation ? (dispatch.inputStopVersion || 0) : null;
     const submittedAt = Date.now();
     const originals = userSend ? [{ uid: requestId, sourceKind: "human", origin: "user", payload: journalPayload }]: originalInputs;
@@ -692,6 +712,47 @@ class CodexSessionControls {
     const dispatchInput = originals?.length ? [...input, { type: "text", text: "<office_message_identity>" + JSON.stringify({ dispatchUID: requestId,
       messages: originals.map(({ uid, sourceKind, senderId }) => ({ uid, sourceKind, ...(senderId ? { senderId } : {}) })) }) + "</office_message_identity>" }] : input;
     this.options.replyContext?.prepare(id, requestId, replyContext || ((continuation || automaticRetry || resumeInterrupted) ? this.options.replyContext.current(id) : null), (continuation || automaticRetry || resumeInterrupted) ? "continue" : replyContext ? "handoff" : "user");
+    const queueActive = Boolean(active && this.queueMode(id) === "queue" && !onlyIfIdle && !automaticRetry && !resumeInterrupted && !editTransaction && !maintenanceContinuation);
+    if (queueActive) {
+      let queuedResult;
+      if (typeof this.client.enqueue === "function") {
+        let queuedDispatched = false;
+        const onDispatch = () => {
+          if (!queuedDispatched) {
+            queuedDispatched = true;
+            if (userSend) this.options.userJournal?.dispatch(id, requestId, null, this.options.nativeThread?.(id));
+            entry.dispatched = true;
+          }
+          runtimeDispatch?.onDispatch?.();
+        };
+        try {
+          queuedResult = await this.client.enqueue(id, dispatchInput, requestId, replyContext, () => {
+            assertDispatch();
+            assertUserBoundary();
+          }, { ...runtimeDispatch, onDispatch, ...(usageEntry ? { usage: usageEntry } : {}) });
+        } catch (error) {
+          if (error.nativeDispatchPrevented && !queuedDispatched) {
+            entry.dispatched = false;
+            if (userSend?.queuedFor) this.options.userJournal.update(id, requestId, { state: "saved", dispatchedAt: null, turnId: null });
+          }
+          throw error;
+        }
+      } else {
+        if (userSend) this.options.userJournal?.dispatch(id, requestId, null, this.options.nativeThread?.(id));
+        entry.dispatched = true;
+        const raw = await this.client.call("thread/queue/add", { threadId: id, clientUserMessageId: requestId, input: dispatchInput });
+        const queueId = raw?.queuedSubmission?.id;
+        if (!queueId || raw.queuedSubmission.clientUserMessageId !== requestId) throw new Error("Native queue receipt did not match this original input");
+        queuedResult = { status: "queued", queueId, ...(this.options.nativeThread?.(id) ? { nativeThreadId: this.options.nativeThread(id) } : {}) };
+      }
+      this.state(id).version++;
+      return entry.result = {
+        status: "queued",
+        journalId: requestId,
+        ...(queuedResult.queueId ? { queueId: queuedResult.queueId } : {}),
+        ...(queuedResult.nativeThreadId ? { nativeThreadId: queuedResult.nativeThreadId } : {}),
+      };
+    }
     const current = this.state(id);
     const previousTurnId = current.lastTurnId;
     let result;

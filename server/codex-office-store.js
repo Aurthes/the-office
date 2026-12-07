@@ -2,7 +2,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
-const { sessionChoices, settingsPatch } = require("./codex-session-settings");
+const { QUEUE_MODES, normalizeQueueMode, sessionChoices, settingsPatch } = require("./codex-session-settings");
 const { loadSessionHistoryPage } = require("./codex-session-history");
 const { clipText } = require("./codex-session-items");
 const { pendingAfterItem } = require("./codex-session-questions");
@@ -206,9 +206,13 @@ class CodexOfficeStore {
   }
   reassignSession(input) { const row = this.get(input.threadId), project = this.project(input.projectId); return this.mutation(row.id, () => this.once(input, () => { if (!project.rootPaths.includes(row.workspace)) throw new Error("Attach this chat's working folder to the destination project before moving it"); if (row.status === "running" || this.starting.has(row.id) || this.isBusy(row.id)) throw new Error("Stop this task and terminal before moving the chat"); row.projectId = project.id; return { threadId: row.id, projectId: project.id, project: project.name }; })); }
   archiveSession(input) { return this.mutation(input.threadId, () => this.once(input, async () => { const row = this.get(input.threadId); if (row.status === "running") throw new Error("Stop this task before archiving"); if (row.codexThreadId && row.hasTurns) await this.client.call("thread/archive", { threadId: row.codexThreadId }); row.archived = true; return { threadId: row.id, archived: true }; })); }
+  queueMode(id) {
+    const row = this.get(id);
+    return normalizeQueueMode(row.settings?.queueMode) || normalizeQueueMode(this.defaultQueueMode) || "steer";
+  }
   current(id, result = {}) {
     const row = this.get(id);
-    return { model: row.settings.model || result.model || this.defaultModel || "", effort: row.settings.effort ?? result.reasoningEffort ?? null, accessMode: row.settings.accessMode };
+    return { model: row.settings.model || result.model || this.defaultModel || "", effort: row.settings.effort ?? result.reasoningEffort ?? null, accessMode: row.settings.accessMode, queueMode: this.queueMode(id) };
   }
   async choices(id) {
     const choices = await sessionChoices(this.client, this.get(id).workspace);
@@ -218,12 +222,15 @@ class CodexOfficeStore {
   update(id, input, options) { return this.mutation(id, () => this.updateSettings(id, input, options)); }
   async updateSettings(id, input, { guard = () => {}, sync = true, allowResume = true } = {}) {
     this.assertMutable(id);
-    const row = this.get(id), choices = await this.choices(id), patch = settingsPatch(input, this.current(id), choices);
+    const row = this.get(id);
+    const needsRemoteChoices = Boolean(input && typeof input === "object" && !Array.isArray(input) && (input.model !== undefined || input.effort !== undefined || input.accessMode !== undefined));
+    const choices = needsRemoteChoices ? await this.choices(id) : { models: [], accessModes: [], queueModes: QUEUE_MODES.map(mode => ({ ...mode })), queueModeAvailable: true };
+    const patch = settingsPatch(input, this.current(id), choices);
     this.assertMutable(id);
     guard();
-    row.settings = { ...row.settings, ...(patch.model ? { model: patch.model } : {}), ...(patch.effort ? { effort: patch.effort } : {}), ...(patch.permissions ? { accessMode: patch.permissions } : {}) };
+    row.settings = { ...row.settings, ...(patch.model ? { model: patch.model } : {}), ...(patch.effort ? { effort: patch.effort } : {}), ...(patch.permissions ? { accessMode: patch.permissions } : {}), ...(patch.queueMode ? { queueMode: patch.queueMode } : {}) };
     this.save();
-    if (sync && row.codexThreadId) await this.syncQueuedSettings(row, { allowResume });
+    if (sync && row.codexThreadId && (patch.model || patch.effort || patch.permissions)) await this.syncQueuedSettings(row, { allowResume });
     return { updated: true };
   }
   overrides(id) {
@@ -312,20 +319,28 @@ class CodexOfficeStore {
     try { await this.syncQueuedSettings(row); } catch (error) { error.nativeDispatchPrevented = true; throw error; }
     assertDispatch();
     // Snapshot in the queued user input, not developer injection into a busy turn.
-    const packet = this.contextPacket(row, { tasks: this.todoContext?.(id), questionContext: this.questionContext?.(id, requestId),
+    const tasks = this.todoContext?.(id);
+    const questions = this.questionContext?.(id, requestId);
+    const packet = this.contextPacket(row, { tasks, questionContext: questions,
       company: this.companyContext?.(id), agentState: this.agentStateContext?.(id) });
     const delivery = context?.deliveries?.length === 1 ? context.deliveries[0] : null;
-    const binding = { agentId: id, nativeThreadId: row.codexThreadId, taskId: delivery?.taskId, phaseId: delivery?.phaseId,
-      handoffId: delivery?.handoffId, questionIds: (context?.questions || []).map(q => q.id), dispatchedAt: Date.now(),
-      mode: "queue", usage: { trigger: "agentMessage", purpose: "collaboration_mixed", entryId: requestId, entryAt: Date.now(), deliveryId: requestId, senderId: delivery?.sender?.id } };
+    const customUsage = runtimeDispatch?.usage;
+    const binding = { agentId: id, nativeThreadId: row.codexThreadId, taskId: delivery?.taskId ?? (customUsage ? tasks?.todoId : undefined), phaseId: delivery?.phaseId ?? (customUsage ? tasks?.runningPhaseId : undefined),
+      handoffId: delivery?.handoffId ?? (customUsage ? tasks?.handoffId : undefined),
+      questionIds: delivery ? (context?.questions || []).map(q => q.id) : (customUsage && Array.isArray(questions?.answering) ? [...questions.answering] : (context?.questions || []).map(q => q.id)),
+      dispatchedAt: Date.now(), mode: "queue",
+      usage: customUsage || { trigger: "agentMessage", purpose: "collaboration_mixed", entryId: requestId, entryAt: Date.now(), deliveryId: requestId, senderId: delivery?.sender?.id } };
     runtimeDispatch?.onDispatch?.();
     (row.queuedInputs ||= {})[requestId] = { binding };
     row.attemptedTurn = true; this.save({ durable: true });
-    const identity = JSON.parse(input.at(-1).text.slice("<office_message_identity>".length, -"</office_message_identity>".length));
+    const last = input.at(-1);
+    const hasIdentity = last?.type === "text" && typeof last.text === "string" && last.text.startsWith("<office_message_identity>") && last.text.endsWith("</office_message_identity>");
+    const body = hasIdentity ? input.slice(0, -1) : input;
+    const identity = hasIdentity ? JSON.parse(last.text.slice("<office_message_identity>".length, -"</office_message_identity>".length)) : { dispatchUID: requestId, messages: [] };
     const envelope = { type: "text", text: "<office_message_identity>" + JSON.stringify({ ...identity,
       capturedContext: { note: "Immutable context captured for this original; use authoritative tools for current task state.", project: packet.contextText, questions: packet.questionText } }) + "</office_message_identity>" };
     const result = await this.client.call("thread/queue/add", { threadId: row.codexThreadId, clientUserMessageId: requestId,
-      input: [...input.slice(0, -1), ...(runtimeDispatch?.handoffContext ? [{ type: "text", text: runtimeDispatch.handoffContext }] : []), envelope] });
+      input: [...body, ...(runtimeDispatch?.handoffContext ? [{ type: "text", text: runtimeDispatch.handoffContext }] : []), envelope] });
     const queueId = result.queuedSubmission?.id;
     if (!queueId || result.queuedSubmission.clientUserMessageId !== requestId) throw new Error("Native queue receipt did not match this original input");
     if (row.queuedInputs[requestId]) { row.queuedInputs[requestId].queueId = queueId; this.save({ durable: true }); }
