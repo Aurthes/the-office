@@ -1,0 +1,181 @@
+// @vitest-environment node
+import fs from "node:fs";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { once } from "node:events";
+import { spawn } from "node:child_process";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+import { afterEach, expect, it, vi } from "vitest";
+
+const require = createRequire(import.meta.url);
+const { createGatewayClient } = require("../../server/office-todo-mcp");
+const gatewayScript = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../server/codex-office-gateway.js");
+
+const dirs: string[] = [];
+afterEach(() => {
+  dirs.splice(0).forEach(directory => fs.rmSync(directory, { recursive: true, force: true }));
+});
+
+const fakeAgyScript = `#!/usr/bin/env node
+const fs = require("node:fs");
+const path = require("node:path");
+const rl = require("node:readline").createInterface({ input: process.stdin });
+const logFile = path.join(process.env.HOME, "acp.jsonl");
+const pidFile = path.join(process.env.HOME, "acp.pid");
+const log = entry => fs.appendFileSync(logFile, JSON.stringify(entry) + "\\n");
+let serial = 0;
+const pending = [];
+const configOptions = [
+  { id: "model", type: "select", currentValue: "neon", options: [{ value: "neon", name: "Neon" }] },
+  { id: "thought_level", type: "select", currentValue: "high", options: [{ value: "high", name: "High" }] },
+  { id: "mode", type: "select", currentValue: "default", options: [{ value: "default", name: "Default" }, { value: "auto", name: "Auto" }] },
+];
+fs.writeFileSync(pidFile, String(process.pid));
+process.on("SIGUSR1", () => {
+  const next = pending.shift();
+  if (next) console.log(JSON.stringify({ jsonrpc: "2.0", id: next.id, result: { stopReason: "end_turn" } }));
+});
+rl.on("line", line => {
+  const frame = JSON.parse(line);
+  log({ method: frame.method, id: frame.id, params: frame.params });
+  if (frame.method === "session/cancel") {
+    while (pending.length) {
+      const item = pending.shift();
+      console.log(JSON.stringify({ jsonrpc: "2.0", id: item.id, result: { stopReason: "cancelled" } }));
+    }
+    return;
+  }
+  if (frame.id === undefined) return;
+  if (frame.method === "initialize") {
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: frame.id, result: {
+      protocolVersion: 1,
+      agentCapabilities: { sessionCapabilities: { close: true, resume: true }, promptCapabilities: { image: true, embeddedContext: true } },
+    } }));
+    return;
+  }
+  if (frame.method === "session/new") {
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: frame.id, result: { sessionId: "agy-" + (++serial), configOptions } }));
+    return;
+  }
+  if (frame.method === "session/close" || frame.method === "session/set_config_option") {
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: frame.id, result: { configOptions } }));
+    return;
+  }
+  if (frame.method === "session/prompt") {
+    pending.push({ id: frame.id });
+    return;
+  }
+  console.log(JSON.stringify({ jsonrpc: "2.0", id: frame.id, result: {} }));
+});
+`;
+
+it("wires Antigravity queueMode settings and busy Queue vs Steer through codex-office-gateway RPC", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "t384-agy-gw-"));
+  dirs.push(root);
+  const agyBin = path.join(root, "fake-agy");
+  const logFile = path.join(root, "acp.jsonl");
+  const pidFile = path.join(root, "acp.pid");
+  fs.writeFileSync(agyBin, fakeAgyScript, { mode: 0o700 });
+
+  const listener = net.createServer();
+  listener.listen(0, "127.0.0.1");
+  await once(listener, "listening");
+  const port = (listener.address() as net.AddressInfo).port;
+  await new Promise<void>(resolve => listener.close(() => resolve()));
+
+  const token = "t384-agy-token";
+  const gateway = spawn(process.execPath, [gatewayScript], {
+    env: {
+      ...process.env,
+      HOME: root,
+      NODE_ENV: "test",
+      CLAW3D_OFFICE_RUNTIME: "antigravity",
+      CLAW3D_OFFICE_AGY_BIN: agyBin,
+      CLAW3D_DATA_DIR: root,
+      OPENCLAW_STATE_DIR: path.join(root, "studio"),
+      CLAW3D_OFFICE_DATA_DIR: path.join(root, "office"),
+      CLAW3D_OFFICE_CODEX_HOME: path.join(root, "office/codex"),
+      CLAW3D_UPLOAD_DIR: path.join(root, "uploads"),
+      CLAW3D_GATEWAY_TOKEN: token,
+      CODEX_ADAPTER_PORT: String(port),
+      FIXTURE_LOG: logFile,
+      FIXTURE_PID: pidFile,
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let stderr = "";
+  gateway.stderr.on("data", chunk => { stderr += chunk; });
+  const exited = once(gateway, "exit");
+  const client = createGatewayClient({ address: `ws://127.0.0.1:${port}`, token });
+  const readPrompts = () =>
+    fs.existsSync(logFile)
+      ? fs.readFileSync(logFile, "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line)).filter(entry => entry.method === "session/prompt")
+      : [];
+
+  try {
+    await vi.waitFor(async () => expect((await fetch(`http://127.0.0.1:${port}/health`)).ok, stderr).toBe(true), { timeout: 8000 });
+    const created = await client.call("session.create", { name: "AGY Worker", workspace: root, requestId: "create-agy" });
+    const threadId = created.threadId;
+
+    const initialChoices = await client.call("session.settings.choices", { threadId, provider: "antigravity" });
+    expect(initialChoices).toMatchObject({
+      provider: "antigravity",
+      ready: true,
+      queueModeAvailable: true,
+      queueModes: [{ id: "queue", name: "Queue", allowed: true }, { id: "steer", name: "Steer", allowed: true }],
+      current: { queueMode: "queue" },
+      effective: { queueMode: "queue" },
+      defaults: { queueMode: "queue" },
+    });
+
+    // Busy send under default Queue mode queues via OfficeDelivery and drains after Turn 1 finishes.
+    const t1 = await client.call("session.send", { threadId, message: "Gateway turn 1", requestId: "gw-1" });
+    expect(t1).toMatchObject({ status: "submitted" });
+    await vi.waitFor(() => expect(readPrompts()).toHaveLength(1));
+
+    const queued = await client.call("session.send", { threadId, message: "Gateway queued 2", requestId: "gw-2" });
+    expect(queued).toEqual({ status: "queued", journalId: "gw-2" });
+    expect(readPrompts()).toHaveLength(1);
+
+    process.kill(Number(fs.readFileSync(pidFile, "utf8")), "SIGUSR1");
+    await vi.waitFor(() => expect(readPrompts()).toHaveLength(2));
+    expect(readPrompts()[1].params.prompt[0].text).toContain("Gateway queued 2");
+
+    // Finish Turn 2 cleanly.
+    process.kill(Number(fs.readFileSync(pidFile, "utf8")), "SIGUSR1");
+    await vi.waitFor(async () => expect((await client.call("session.attach", { threadId })).activeTurnId).toBeNull());
+
+    // Switch to Steer mode and verify busy send injects immediately into active turn.
+    await client.call("session.settings.update", { threadId, provider: "antigravity", settings: { queueMode: "steer" } });
+    const steerChoices = await client.call("session.settings.choices", { threadId, provider: "antigravity" });
+    expect(steerChoices).toMatchObject({
+      current: { queueMode: "steer" },
+      effective: { queueMode: "steer" },
+      defaults: { queueMode: "queue" },
+    });
+
+    const t3 = await client.call("session.send", { threadId, message: "Gateway turn 3", requestId: "gw-3" });
+    await vi.waitFor(() => expect(readPrompts()).toHaveLength(3));
+    const steered = await client.call("session.send", { threadId, message: "Gateway steer 4", requestId: "gw-4" });
+    expect(steered).toEqual({ status: "submitted", turnId: t3.turnId });
+    await vi.waitFor(() => expect(readPrompts()).toHaveLength(4));
+
+    // Switch back to Queue mode, enqueue while active, then Stop -> queued message stays held.
+    await client.call("session.settings.update", { threadId, provider: "antigravity", settings: { queueMode: "queue" } });
+    const held = await client.call("session.send", { threadId, message: "Hold on stop", requestId: "gw-5" });
+    expect(held).toEqual({ status: "queued", journalId: "gw-5" });
+    await client.call("session.stop", { threadId });
+    await vi.waitFor(async () => expect((await client.call("session.attach", { threadId })).activeTurnId).toBeNull());
+    await new Promise(resolve => setTimeout(resolve, 100));
+    expect(readPrompts()).toHaveLength(4);
+    expect((await client.call("session.inbox", { threadId })).messages).toEqual([
+      expect.objectContaining({ uid: "gw-5", state: "pending" }),
+    ]);
+  } finally {
+    client.close();
+    gateway.kill("SIGTERM");
+    await exited;
+  }
+}, 15000);

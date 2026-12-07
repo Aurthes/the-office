@@ -14,6 +14,12 @@ const { autoOfficePermission } = require("./office-tool-permissions");
 const { workAction, currentWorkActivity } = require("./codex-work-activity");
 
 const MAX_SUBAGENT_ACTIVITIES = 20;
+const QUEUE_MODES = Object.freeze([
+  Object.freeze({ id: "queue", name: "Queue", allowed: true }),
+  Object.freeze({ id: "steer", name: "Steer", allowed: true }),
+]);
+const DEFAULT_QUEUE_MODE = "queue";
+const isQueueMode = value => value === "queue" || value === "steer";
 const stopReasons = new Set(["end_turn", "cancelled", "max_tokens", "max_turn_requests", "refusal"]);
 const features = Object.freeze({ dictation: false, dictationHTTP: false, voice: false,
   prediction: false, composer: false, chatReferences: false });
@@ -72,12 +78,12 @@ class AntigravitySessionRuntime {
   id = "antigravity";
   label = "Antigravity";
   templates = false;
-  constructor({ command, directory, store, publish, disconnected, mcpForSession, replyContext, taskScope, instructions, workContext, mcpServers = [] }) {
+  constructor({ command, directory, store, publish, disconnected, mcpForSession, replyContext, taskScope, instructions, workContext, mcpServers = [], queueUser = null, hasQueued = null, queuedReceipt = null }) {
     this.command = command;
     this.directory = path.join(directory, "antigravity");
     this.store = store;
     this.publish = publish; this.disconnected = disconnected;
-    Object.assign(this, { mcpServers, mcpForSession, replyContext, taskScope, instructions, workContext });
+    Object.assign(this, { mcpServers, mcpForSession, replyContext, taskScope, instructions, workContext, queueUser, hasQueued, queuedReceipt });
     this.sessions = new Map();
     this.joined = new Map();
     this.byNative = new Map();
@@ -166,15 +172,21 @@ class AntigravitySessionRuntime {
     this.modelProbe = { wire, result };
     return result;
   }
+  queueModeOf(row) {
+    return isQueueMode(row?.antigravityQueueMode) ? row.antigravityQueueMode : DEFAULT_QUEUE_MODE;
+  }
   async settingsChoices(id, isBound) {
     const row = this.store.get(id), catalog = await this.modelCatalog();
     const native = isBound ? this.joinedSettings(id) : null;
+    const queueMode = this.queueModeOf(row);
     return {
       models: catalog.models, accessModes: catalog.access.choices.map(choice => ({ ...choice, allowed: true })),
+      queueModes: QUEUE_MODES.map(mode => ({ ...mode })),
       modelAvailable: catalog.models.length > 0, accessAvailable: catalog.access.choices.length > 0,
-      current: { model: row.antigravityModel ?? null, effort: row.antigravityEffort ?? null, accessMode: row.antigravityAccessMode ?? null },
-      effective: { model: native?.model ?? null, effort: native?.thought.selected?.id ?? null, accessMode: native?.access.selected?.id ?? null },
-      defaults: { model: catalog.current, accessMode: defaultAccessMode(row, catalog.access.choices) ?? catalog.access.selected?.id ?? null }, nativeMode: native?.mode ?? null,
+      queueModeAvailable: true,
+      current: { model: row.antigravityModel ?? null, effort: row.antigravityEffort ?? null, accessMode: row.antigravityAccessMode ?? null, queueMode },
+      effective: { model: native?.model ?? null, effort: native?.thought.selected?.id ?? null, accessMode: native?.access.selected?.id ?? null, queueMode },
+      defaults: { model: catalog.current, accessMode: defaultAccessMode(row, catalog.access.choices) ?? catalog.access.selected?.id ?? null, queueMode: DEFAULT_QUEUE_MODE }, nativeMode: native?.mode ?? null,
     };
   }
   joinedSettings(id) {
@@ -183,21 +195,42 @@ class AntigravitySessionRuntime {
   }
   async settingsUpdate(id, input, guard, isBound) {
     if (!input || !Object.keys(input).length || !Object.entries(input).every(([key, val]) =>
-      ["model", "effort", "accessMode"].includes(key) && typeof val === "string" && val)) throw unavailable("These Antigravity settings");
+      ["model", "effort", "accessMode", "queueMode"].includes(key) && typeof val === "string" && val)) throw unavailable("These Antigravity settings");
+    if (input.queueMode !== undefined && !isQueueMode(input.queueMode)) throw new Error("This queue mode is not available on Antigravity");
     const row = this.store.get(id);
-    const catalog = await this.modelCatalog();
-    guard();
-    const model = input.model ?? row.antigravityModel ?? (isBound ? this.joinedSettings(id)?.model : null) ?? catalog.current;
-    const option = catalog.models.find(choice => choice.id === model);
-    if (!option) throw new Error("This model is not available on Antigravity");
-    if (input.effort && !option.efforts.includes(input.effort)) throw new Error("This Thinking Level is not available for the selected Antigravity model");
-    if (input.accessMode && !catalog.access.choices.some(choice => choice.id === input.accessMode)) throw new Error("This permission mode is not available on Antigravity");
-    const oldModel = row.antigravityModel, oldEffort = row.antigravityEffort, oldAccess = row.antigravityAccessMode;
-    row.antigravityModel = model;
-    row.antigravityEffort = input.effort ?? (model === oldModel ? oldEffort : undefined);
-    row.antigravityAccessMode = input.accessMode ?? oldAccess;
+    const oldModel = row.antigravityModel, oldEffort = row.antigravityEffort, oldAccess = row.antigravityAccessMode, oldQueueMode = row.antigravityQueueMode;
+    const updatingNative = input.model !== undefined || input.effort !== undefined || input.accessMode !== undefined;
+    let nextModel = oldModel, nextEffort = oldEffort, nextAccess = oldAccess;
+    if (updatingNative) {
+      const catalog = await this.modelCatalog();
+      guard();
+      const model = input.model ?? row.antigravityModel ?? (isBound ? this.joinedSettings(id)?.model : null) ?? catalog.current;
+      const option = catalog.models.find(choice => choice.id === model);
+      if (!option) throw new Error("This model is not available on Antigravity");
+      if (input.effort && !option.efforts.includes(input.effort)) throw new Error("This Thinking Level is not available for the selected Antigravity model");
+      if (input.accessMode && !catalog.access.choices.some(choice => choice.id === input.accessMode)) throw new Error("This permission mode is not available on Antigravity");
+      nextModel = model;
+      nextEffort = input.effort ?? (model === oldModel ? oldEffort : undefined);
+      nextAccess = input.accessMode ?? oldAccess;
+    } else {
+      guard();
+    }
+    const nextQueueMode = input.queueMode ?? oldQueueMode;
+    row.antigravityModel = nextModel;
+    row.antigravityEffort = nextEffort;
+    row.antigravityAccessMode = nextAccess;
+    row.antigravityQueueMode = nextQueueMode;
     try { this.store.save({ durable: true }); }
-    catch (error) { row.antigravityModel = oldModel; row.antigravityEffort = oldEffort; row.antigravityAccessMode = oldAccess; throw error; }
+    catch (error) {
+      row.antigravityModel = oldModel; row.antigravityEffort = oldEffort;
+      row.antigravityAccessMode = oldAccess; row.antigravityQueueMode = oldQueueMode;
+      throw error;
+    }
+    if (oldQueueMode !== nextQueueMode) {
+      const state = this.sessions.get(row.id);
+      if (state) this.update(row, state);
+      else this.publish({ type: "sessionChanged", threadId: row.id });
+    }
     return { updated: true };
   }
   applyReadback(row, state, result) {
@@ -331,13 +364,13 @@ class AntigravitySessionRuntime {
     return currentWorkActivity({ activeTurnId: turn.id, recovery: { stopped: Boolean(turn.stopped) }, items }, requests);
   }
   snapshot(id, since) {
-    const state = this.data(this.store.get(id));
+    const row = this.store.get(id), state = this.data(row);
     const changes = since > 0 ? state.items.filter(item => item.version > since).sort((a, b) => a.version - b.version) : state.items.slice(-4);
     const items = changes.slice(0, 6);
     const hasMore = changes.length > items.length;
     const native = this.joinedSettings(id);
     return { connected: this.ready(), version: hasMore ? items.at(-1).version : state.version, hasMore, historyEpoch: state.epoch,
-      settingsRevision: native ? JSON.stringify([native.model, native.thought.selected?.id ?? null, native.mode]) : null,
+      settingsRevision: JSON.stringify([native?.model ?? null, native?.thought.selected?.id ?? null, native?.mode ?? null, this.queueModeOf(row)]),
       activeTurnId: state.turn?.id ?? null, activeTurnStartedAt: state.turn?.startedAt ?? null,
       workActivity: this.workActivity(state),
       turnStatus: state.turnStatus, error: state.error, stopped: state.stopped,
@@ -350,29 +383,86 @@ class AntigravitySessionRuntime {
     const capability = this.agentCapabilities?.promptCapabilities || {};
     return [...(capability.image ? Object.keys(imageMime) : []), ...(capability.embeddedContext ? Object.keys(textMime) : [])];
   }
+  validatePromptInput(message, requestId, hasAttachments) {
+    if (typeof message !== "string" || (!message.trim() && !hasAttachments) || Buffer.byteLength(message) > 32_000) {
+      throw Object.assign(new Error("Enter message text or attachments, up to 32000 bytes of text."), { code: "INVALID_PARAMS" });
+    }
+    if (typeof requestId !== "string" || !requestId || requestId.length > 128 || ["__proto__", "prototype", "constructor"].includes(requestId)) {
+      throw Object.assign(new Error("An operation ID is required"), { code: "INVALID_PARAMS" });
+    }
+  }
+  enqueueHuman(id, message, requestId, attachments, input) {
+    const receipt = this.queueUser({
+      recipient: id, requestId, message, attachments,
+      sender: { source: "user", name: "You" }, context: input.context || null,
+    });
+    if (receipt.status === "sent" && receipt.turnId) return { status: "submitted", turnId: receipt.turnId };
+    return { status: "queued", journalId: receipt.deliveryId };
+  }
+  maybeQueueUser(id, message, requestId, attachments, input) {
+    if (!this.ready()) throw unavailable("Antigravity on this host");
+    this.validatePromptInput(message, requestId, attachments.length > 0);
+    const row = this.store.get(id), state = this.data(row);
+    const prior = state.items.find(item => item.role === "user" && item.clientId === requestId);
+    if (prior) {
+      if (prior.content !== message || JSON.stringify(prior.attachments || []) !== JSON.stringify(attachments)) throw Object.assign(new Error("Operation ID conflict"), { code: "USER_SEND_CONFLICT" });
+      return { status: "submitted", turnId: prior.turnId };
+    }
+    if (this.queuedReceipt?.(id, requestId)) return this.enqueueHuman(id, message, requestId, attachments, input);
+    if (this.queueModeOf(row) !== "queue") return null;
+    if (!state.turn && (state.stopped || !this.hasQueued?.(id))) return null;
+    if (state.turn?.stopped) throw unavailable("sending while Antigravity is stopping");
+    input.guard?.();
+    return this.enqueueHuman(id, message, requestId, attachments, input);
+  }
   send(id, message, requestId, attachments, options = {}) {
     if (options.references?.length || options.beforeUserSend || options.userSend?.sourcePurpose) throw unavailable("References or special dispatch");
     const input = { onlyIfIdle: options.onlyIfIdle || options.resumeInterrupted,
       background: options.onlyIfIdle, context: options.replyContext, trigger: options.usage?.trigger,
       originalInputs: options.originalInputs, continuation: options.resumeInterrupted, guard: options.dispatchGuard, runtimeDispatch: options };
-    if (!attachments?.length) return this.prompt(id, message, requestId, input);
-    const state = this.data(this.store.get(id)), stopVersion = state.stopVersion;
+    const humanQueueable = Boolean(options.userSend && !input.onlyIfIdle && !options.bufferContinuation && this.queueUser);
+    if (!attachments?.length) {
+      if (humanQueueable) {
+        const queued = this.maybeQueueUser(id, message, requestId, [], input);
+        if (queued) return queued;
+      }
+      return this.prompt(id, message, requestId, input);
+    }
+    const row = this.store.get(id), state = this.data(row), stopVersion = state.stopVersion;
+    if (humanQueueable) {
+      if (!this.ready()) throw unavailable("Antigravity on this host");
+      this.validatePromptInput(message, requestId, true);
+      if (this.queueModeOf(row) === "queue" && state.turn?.stopped) throw unavailable("sending while Antigravity is stopping");
+    }
     return attachmentBlocks(id, attachments, this.agentCapabilities?.promptCapabilities || {}).then(({ blocks, assets }) => {
       if (state.stopVersion !== stopVersion) throw unavailable("Sending while Antigravity is stopping");
+      if (humanQueueable) {
+        const queued = this.maybeQueueUser(id, message, requestId, attachments, input);
+        if (queued) return queued;
+      }
       return this.prompt(id, message, requestId, { ...input, blocks, assets, attachments });
     });
   }
   enqueue(id, message, requestId, context, originalInputs, guard, runtimeDispatch) {
-    return this.prompt(id, message, requestId, { onlyIfIdle: true, guard, inbox: true, context, originalInputs, runtimeDispatch });
+    const first = originalInputs?.[0];
+    const human = first?.sourceKind === "human";
+    const attachments = human && Array.isArray(first.payload?.attachments) ? first.payload.attachments : [];
+    const clientId = human && typeof first?.uid === "string" && first.uid ? first.uid : requestId;
+    const input = { onlyIfIdle: true, guard, inbox: true, human, clientId, context, originalInputs, runtimeDispatch };
+    if (!attachments.length) return this.prompt(id, message, requestId, input);
+    const prevented = text => Object.assign(new Error(text), { nativeDispatchPrevented: true });
+    if (!this.ready()) throw prevented("Antigravity on this host is unavailable");
+    const state = this.data(this.store.get(id)), stopVersion = state.stopVersion;
+    if (state.turn || state.stopped) throw prevented("Wait for the conversation to become eligible");
+    return attachmentBlocks(id, attachments, this.agentCapabilities?.promptCapabilities || {}).then(({ blocks, assets }) => {
+      if (state.stopVersion !== stopVersion || state.stopped || state.turn) throw prevented("Wait for the conversation to become eligible");
+      guard?.();
+      return this.prompt(id, message, requestId, { ...input, blocks, assets, attachments });
+    });
   }
-  prompt(id, message, requestId, { onlyIfIdle, guard, inbox, context, originalInputs, background, trigger, continuation, runtimeDispatch, blocks = [], assets, attachments = [] } = {}) {
+  prompt(id, message, requestId, { onlyIfIdle, guard, inbox, human = false, clientId = requestId, context, originalInputs, background, trigger, continuation, runtimeDispatch, blocks = [], assets, attachments = [] } = {}) {
     if (!this.ready()) throw unavailable("Antigravity on this host");
-    if (typeof message !== "string" || (!message.trim() && !blocks.length) || Buffer.byteLength(message) > 32_000) {
-      throw Object.assign(new Error("Enter message text or attachments, up to 32000 bytes of text."), { code: "INVALID_PARAMS" });
-    }
-    if (typeof requestId !== "string" || !requestId || requestId.length > 128) {
-      throw Object.assign(new Error("An operation ID is required"), { code: "INVALID_PARAMS" });
-    }
+    this.validatePromptInput(message, requestId, blocks.length > 0);
     const row = this.store.get(id), state = this.data(row);
     const prevented = message => Object.assign(new Error(message), { nativeDispatchPrevented: true });
     if (inbox && (state.turn || state.stopped)) throw prevented("Wait for the conversation to become eligible");
@@ -397,7 +487,7 @@ class AntigravitySessionRuntime {
     }
     const input = { id: `${turn.id}:${crypto.randomUUID()}`, turnId: turn.id, ...(!inbox ? { clientId: requestId, delivery: "sending" } : {}),
       role: "user", content: message, ...(attachments.length ? { attachments, assets } : {}), timestamp: startedAt, status: "inProgress", version: state.version + 1 };
-    const operation = { input, order: ++turn.sequence, requestId, inbox, context, originalInputs, blocks, runtimeDispatch,
+    const operation = { input, order: ++turn.sequence, requestId, inbox, human, clientId, context, originalInputs, blocks, runtimeDispatch,
       confirm: null, reject: null, confirmed: false };
     operation.continuation = continuation || trigger === "schedule";
     const handoff = !inbox && runtimeDispatch?.runtimeHandoff;
@@ -451,7 +541,7 @@ class AntigravitySessionRuntime {
       result = response;
       // The projection uses Office's dispatch ID to replace the Inbox card
       // only after the corresponding live prompt result arrives.
-      if (operation.inbox) operation.input.clientId = operation.requestId;
+      if (operation.inbox) operation.input.clientId = operation.clientId || operation.requestId;
       this.confirm(row, turn, operation);
       if (!turn.latest || operation.order > turn.latest.order) turn.latest = { order: operation.order, reason: result.stopReason };
     } catch (error) {
@@ -489,7 +579,7 @@ class AntigravitySessionRuntime {
     this.replyContext.record(row.id, operation.input, operation.requestId);
     const scope = operation.binding;
     const delivery = operation.context?.deliveries?.[0];
-    const sameScope = !operation.inbox || (delivery?.taskId === scope.todoId && delivery?.phaseId === scope.runningPhaseId && delivery?.handoffId === scope.handoffId);
+    const sameScope = !operation.inbox || operation.human || (delivery?.taskId === scope.todoId && delivery?.phaseId === scope.runningPhaseId && delivery?.handoffId === scope.handoffId);
     if (operation.order === 1 && sameScope) {
       this.publish({ type: "turnDispatched", binding: { agentId: row.id, turnId: turn.id,
         taskId: scope.todoId, phaseId: scope.runningPhaseId, activityId: scope.activityId,
