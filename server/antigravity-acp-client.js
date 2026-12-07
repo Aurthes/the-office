@@ -22,7 +22,11 @@ class AntigravityAcpClient {
       let frame;
       try { frame = JSON.parse(line); } catch { return; }
       if (!frame || typeof frame !== "object") return;
-      if (frame.method) { onMessage(frame, this); return; }
+      if (frame.method) {
+        try { onMessage(frame, this); }
+        catch (error) { this.disconnect(error); }
+        return;
+      }
       const pending = this.pending.get(frame.id);
       if (!pending) return;
       if (frame.error) pending.reject(Object.assign(new Error(String(frame.error.message || "Antigravity request failed").slice(0, 1200)), { code: frame.error.code }));

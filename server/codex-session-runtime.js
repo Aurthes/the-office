@@ -47,7 +47,9 @@ class CodexSessionRuntime {
   close() { return this.native.close(); }
   ready() { return this.native.ready; }
   admissionState(id) { return { stop: this.controls.state(id).inputStopVersion || 0, generation: this.native.scopeGeneration }; }
-  capabilities() { return capabilities; }
+  capabilities() {
+    return this.ready() ? capabilities : { send: false, queue: false, stop: false, approvals: false, voice: false, dictation: false };
+  }
   canAuthenticateInput() { return this.account().then(status => status.loggedIn); }
   async requireInputAccount() {
     if (!await this.canAuthenticateInput()) throw new Error("Sign in to Codex for Office before sending");
@@ -69,7 +71,7 @@ class CodexSessionRuntime {
     return continuous ? loadContinuousHistoryPage(context, id, cursor)
       : loadConversationHistoryPage(context, id, cursor, historyEpoch, conversationVersion);
   }
-  async synchronize(id) { await this.attach(id); await this.controls.refreshTurn(id); }
+  async synchronize(id) { if (!this.ready()) throw new Error("Codex is unavailable"); await this.attach(id); await this.controls.refreshTurn(id); }
   send(...args) { return this.controls.send(...args); }
   async enqueue(...args) { return receipt(await this.controls.enqueue(...args)); }
   async receipt(...args) { return receipt(await this.controls.queueReceipt(...args)); }

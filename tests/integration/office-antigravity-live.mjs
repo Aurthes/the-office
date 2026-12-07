@@ -2,6 +2,7 @@
 // storage. Each model step has a 50s budget for the external Google service.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { createRequire } from "node:module";
 import { once } from "node:events";
 import fs from "node:fs";
 import http from "node:http";
@@ -12,6 +13,9 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { WebSocket } from "ws";
 
+const require = createRequire(import.meta.url);
+const { saveUpload } = require("../../server/codex-session-uploads");
+const productPaths = process.argv.includes("--product-paths");
 const project = fileURLToPath(new URL("../../", import.meta.url));
 const fixtures = path.join(project, "tests/fixtures/antigravity");
 const agy = process.env.CLAW3D_OFFICE_AGY_BIN;
@@ -21,6 +25,8 @@ const trace = path.resolve(process.env.OFFICE_AGY_TRACE || path.join(root, "wire
 const token = "disposable-office-agy-only";
 const codexHome = path.join(root, "codex-home");
 const codexBinary = process.env.OFFICE_TEST_CODEX_BIN || path.join(project, "node_modules/@openai/codex/bin/codex.js");
+const codexPid = path.join(root, "codex.pid"), codexLauncher = path.join(root, "launch-codex");
+const uploads = path.join(root, "uploads");
 const gate = path.join(root, "release"), calls = path.join(root, "calls");
 const cleanup = [];
 const log = label => console.log(new Date().toISOString(), label);
@@ -37,7 +43,7 @@ async function until(label, condition, timeout = 50_000) {
   throw Error(`Timed out: ${label}`);
 }
 
-async function launch() {
+async function launch({ codexMissing = false } = {}) {
   const socket = net.createServer();
   socket.listen(0, "127.0.0.1");
   await once(socket, "listening");
@@ -46,11 +52,13 @@ async function launch() {
   const server = path.join(project, "server/codex-office-gateway.js");
   const mcp = [{ name: "office_fixture", command: process.env.OFFICE_AGY_PYTHON || "/usr/bin/python3",
     args: [path.join(fixtures, "read-marker.py"), calls, gate], env: [] }];
-  const child = spawn(process.execPath, ["-e", `require(${JSON.stringify(server)}).startOfficeGateway({antigravityMcpServers:${JSON.stringify(mcp)}})`], {
+  const args = productPaths ? [server] : ["-e", `require(${JSON.stringify(server)}).startOfficeGateway({antigravityMcpServers:${JSON.stringify(mcp)}})`];
+  const child = spawn(process.execPath, args, {
     cwd: root, stdio: ["ignore", "ignore", "inherit"], env: {
       ...process.env, NODE_ENV: "test", CLAW3D_OFFICE_DATA_DIR: path.join(root, "office"),
       CLAW3D_OFFICE_CODEX_HOME: codexHome, CLAW3D_CODEX_CONFIG_HOME: path.join(root, "config"),
-      OPENAI_API_KEY: "", CLAW3D_CODEX_BIN: codexBinary, CLAW3D_OFFICE_AGY_BIN: path.join(root, "trace-agy"),
+      OPENAI_API_KEY: "", CLAW3D_CODEX_BIN: codexMissing ? path.join(root, "missing-codex") : productPaths ? codexLauncher : codexBinary,
+      CLAW3D_UPLOAD_DIR: uploads, OFFICE_TEST_CODEX_PID: codexPid, OFFICE_TEST_CODEX_BIN: codexBinary, CLAW3D_OFFICE_AGY_BIN: path.join(root, "trace-agy"),
       CLAW3D_GATEWAY_TOKEN: token, CODEX_ADAPTER_PORT: String(port),
     },
   });
@@ -88,6 +96,12 @@ async function launch() {
 
 try {
   fs.writeFileSync(trace, "");
+  fs.writeFileSync(codexLauncher, `#!/bin/sh
+for arg do
+  if [ "$arg" = app-server ]; then printf '%s' "$$" > "$OFFICE_TEST_CODEX_PID"; fi
+done
+exec "$OFFICE_TEST_CODEX_BIN" "$@"
+`, { mode: 0o700 });
   const provider = http.createServer(async (request, response) => {
     request.resume();
     await once(request, "end");
@@ -96,7 +110,7 @@ try {
     response.writeHead(200, { "content-type": "text/event-stream" });
     for (const value of [{ type: "response.created", response: { id } },
       { type: "response.output_item.done", output_index: 0, item },
-      { type: "response.completed", response: { id, output: [item], usage: { input_tokens: 8, output_tokens: 3 } } }]) {
+      { type: "response.completed", response: { id, output: [item], usage: { input_tokens: 8, output_tokens: 3, total_tokens: 11 } } }]) {
       response.write(`data: ${JSON.stringify(value)}\n\n`);
     }
     response.end();
@@ -120,7 +134,120 @@ stream_max_retries = 0
   const call = (method, params) => office.call(method, params);
   const newSession = (name, runtimeProvider) =>
     call("session.create", { name, workspace: root, requestId: `new-${name}`, ...(runtimeProvider ? { runtimeProvider } : {}) });
-  assert.deepEqual((await call("office.snapshot")).runtimeProviders.map(row => row.id), ["codex", "antigravity"]);
+  await until("both runtimes available", async () => (await call("office.snapshot")).runtimeProviders.length === 2, 12_000);
+  if (productPaths) {
+    const providers = async () => (await call("office.snapshot")).runtimeProviders.map(row => row.id);
+    const browser = await call("office.snapshot");
+    const codex = browser.defaultId;
+    const { threadId: continued } = await newSession("Native continuation", "antigravity");
+    const attach = threadId => call("session.attach", { threadId });
+    const history = threadId => call("session.history", { threadId });
+    const send = (threadId, id, message, attachments) =>
+      call("session.send", { threadId, requestId: id, message, ...(attachments ? { attachments } : {}) });
+    const answered = (threadId, marker) => until(marker, async () => {
+      const state = await attach(threadId);
+      if (state.turnStatus === "failed") throw Error(state.error);
+      if (state.activeTurnId) return false;
+      return (await history(threadId)).messages.some(item => item.role === "assistant" && item.content.toLowerCase().includes(marker.toLowerCase()));
+    });
+    await send(codex, "legacy-codex", "Use this Codex fixture.");
+    await answered(codex, "CODEX-614");
+    await send(continued, "remember", "Remember the synthetic marker STONE-391. Reply exactly STONE-391. Use no tools.");
+    await answered(continued, "STONE-391");
+    process.kill(Number(read(codexPid)), "SIGTERM");
+    await until("Gateway stays up after Codex exits", async () => (await providers()).join() === "antigravity", 12_000);
+    assert.equal((await call("session.inspect", { threadId: codex, includeHistory: false })).controlsAvailable, false);
+    await office.close();
+
+    office = await launch({ codexMissing: true });
+    assert.deepEqual(await providers(), ["antigravity"]);
+    assert((await call("project.folders.list", { path: root })).entries.includes("office"));
+    await assert.rejects(send(codex, "wrong", "Must stay bound to Codex."), /unavailable/);
+    assert.equal((await call("session.inspect", { threadId: codex, includeHistory: false })).controlsAvailable, false);
+    const { threadId: worker } = await newSession("Antigravity only worker");
+    assert.equal((await call("session.inspect", { threadId: worker, includeHistory: false })).runtimeLabel, "Antigravity");
+    const { threadId: manager } = await newSession("Antigravity only manager", "antigravity");
+    await call("session.stop", { threadId: manager });
+    await send(continued, "resume-existing", "What synthetic marker did I ask you to remember? Reply only with the marker. Use no tools.");
+    await until("new reply from original ACP context", async () => (await attach(continued)).turnStatus === "completed" &&
+      (await history(continued)).messages.filter(item => item.role === "assistant" && item.content.includes("STONE-391")).length === 2);
+    log("Codex exit preserved Gateway. Antigravity-only startup created new chats, resumed native context, and retained the old Codex binding.");
+
+    const fixturePng = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAIAAADYYG7QAAAAQUlEQVR4nO3OQQ0AMBAEofNvupWx8yBBAHf3YvYDISEhoZj9QEhISChmPxASEhKK2Q+EhISEYvYDISEhoZj9oB368AX3eWaj93YAAAAASUVORK5CYII=", "base64");
+    const upload = async (name, body) => (await saveUpload(new Request("http://localhost/upload", { method: "POST", body }),
+      worker, name, { root: uploads, key: token })).ref;
+    const png = await upload("swatch.png", fixturePng), context = await upload("marker.txt", "PAYLOAD-683");
+    assert((await attach(worker)).features.attachmentTypes.includes(".png"));
+    const bad = await upload("unsupported.pdf", "%PDF-test");
+    await assert.rejects(send(worker, "unsupported", "This must be rejected", [bad]), /unavailable/);
+    await send(worker, "media", "State the largest color in the provided image and reproduce the text resource marker verbatim. No tools. Give only color then marker.", [png, context]);
+    await answered(worker, "blue payload-683");
+    log("Antigravity-only Office delivered PNG and embedded text. Unsupported binary was rejected.");
+
+    const mediaHistory = await history(worker);
+    assert(mediaHistory.messages.some(item => item.role === "user" && item.assets?.some(asset => asset.kind === "image")));
+    const original = (await call("question.context", { actorId: worker })).recentSources.find(item => item.excerpt.includes("largest color"));
+    assert(original?.itemId);
+    const sourcePage = await call("session.messageContext", original);
+    assert.equal(sourcePage.messageId, `${original.turnId}:${original.itemId}`);
+
+    const marker = "OFFICE-WAKE-VERIFIED-285";
+    const { todo } = await call("todo.create", { actorId: manager, ownerId: manager, title: "Verify scheduled report", requestId: "test-todo",
+      executionMode: "phases", phases: [{ title: "Report synthetic verification", assigneeId: worker }] });
+    const phaseId = todo.phases[0].id;
+    const selected = await call("question.context", { actorId: worker, requestId: "choose-question", taskId: todo.id, phaseId,
+      questions: [{ key: "actual", summary: "Verify the wakeup report for the Office task", source: original }], answering: ["actual"] });
+    await call("todo.start", { actorId: worker, id: todo.id, phaseId, revision: todo.revision });
+    const { id: scheduleId } = await call("schedule.create", { actorId: worker, threadId: worker, name: "One wakeup",
+      enabled: true, invocations: [Date.now() + 500], requestId: "test-wakeup",
+      prompt: `This is the requested verification of the current Office task. Use the actual office_tasks MCP, no shell commands. Read todo_get for task ${todo.id}. Then use todo_submit on the same task and phase ${phaseId} using its returned revision, your Office actorId ${worker}, report "${marker}", requestId "wake-report". The independent reviewer is already set. After the tool succeeds, stop without any further task mutation.` });
+    const approved = new Set();
+    const report = await until("same task submitted by real Office MCP after scheduled wakeup", async () => {
+      const state = await attach(worker);
+      if (state.turnStatus === "failed") throw Error(state.error);
+      for (const approval of state.approvals) {
+        if (approved.has(approval.requestId)) continue;
+        assert.match(approval.params.message, /^Run mcp_office_tasks_(?:[0-9a-f]{8}_)?todo_(?:get|submit)$/);
+        assert(approval.decisions.includes("accept"));
+        approved.add(approval.requestId);
+        await call("session.approval.reply", { threadId: worker, requestId: approval.requestId, decision: "accept" });
+      }
+      const task = (await call("todo.get", { id: todo.id })).todo;
+      return task.delegations?.find(entry => entry.workerId === worker && entry.managerId === manager && entry.report?.includes(marker)) && task;
+    }, 75_000);
+    assert.equal(report.id, todo.id);
+    assert.equal(report.phases[0].status, "review");
+    const notice = report.delegations.find(entry => entry.workerId === worker);
+    assert.equal(notice.replyContext.questions[0].id, selected.opened.actual);
+    assert.equal(notice.replyContext.questions[0].sources[0].itemId, original.itemId);
+    assert.equal(notice.delivery.state, "pending");
+    const runs = async () => (await call("schedule.list")).tasks.find(row => row.id === scheduleId).runs;
+    await until("one scheduled run completed", async () => (await runs()).length === 1 && (await runs())[0].status === "completed");
+    assert.equal((await runs())[0].threadId, worker);
+    log(`Real scheduled Office wakeup wrote one report to the same task/phase. Native MCP approvals handled: ${approved.size}.`);
+
+    const { todo: direct } = await call("todo.create", { actorId: manager, ownerId: manager, title: "Verify direct task dispatch", requestId: "direct-todo",
+      executionMode: "phases", phases: [{ title: "Verify direct task startup", assigneeId: worker }] });
+    const directRun = await call("todo.run", { actorId: manager, id: direct.id, phaseId: direct.phases[0].id,
+      revision: direct.revision, requestId: "direct-run" });
+    assert.equal(directRun.threadId, worker);
+    await until("direct task is correlated with its turn", async () => {
+      const state = (await call("todo.get", { id: direct.id })).todo;
+      return state.phases[0].activity?.turnId;
+    });
+    const directState = await attach(worker);
+    if (directState.activeTurnId) {
+      await call("session.stop", { threadId: worker, turnId: directState.activeTurnId });
+      await until("direct task stopped", async () => !(await attach(worker)).activeTurnId);
+    }
+    await office.close();
+
+    office = await launch();
+    await until("both providers back after restart", async () => (await providers()).length === 2);
+    assert((await history(codex)).messages.some(item => item.role === "assistant" && item.content.includes("CODEX-614")));
+    assert(!(await history(continued)).messages.some(item => item.content.includes("CODEX-614")));
+    log("Direct Office task startup bound its own turn. Codex history recovered under its original identity. PASS.");
+  } else {
   const { threadId: codex } = await newSession("Codex");
   const { threadId } = await newSession("Antigravity", "antigravity");
   const attach = () => call("session.attach", { threadId });
@@ -219,6 +346,7 @@ stream_max_retries = 0
   assert.equal(prompts().length, 5);
   assert(wire().some(row => row.event === "result" && row.reason === "cancelled"));
   log("Stop confirmed by ACP. Pending Agent original remains held. PASS.");
+  }
 } finally {
   for (const close of cleanup.reverse()) await close();
   fs.rmSync(root, { recursive: true, force: true });

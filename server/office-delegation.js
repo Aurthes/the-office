@@ -119,7 +119,8 @@ class OfficeDelegation {
       const message = taskNotification(started, activeDelegation(started, phaseId), phaseId);
       try {
         const usage = { senderId: currentEntry.delivery?.sender?.source === "agent" ? currentEntry.delivery.sender.id : null, purpose: "collaboration_mixed", trigger: currentEntry.state === "review" ? "managerReview" : currentEntry.review?.accepted === false ? "returned" : currentEntry.trigger || "delegate", originId: currentEntry.id, deliveryId: requestId };
-        const result = await this.send(recipient, message, requestId, currentEntry.replyContext || taskReplyContext(current, null, phaseId), usage);
+        const submitted = await this.send(recipient, message, requestId, currentEntry.replyContext || taskReplyContext(current, null, phaseId), usage);
+        const result = submitted.confirmation ? await submitted.confirmation : submitted;
         if (result.status === "busy") { this.todos.delivery(id, requestId, "pending"); this.pauseAttempt(id, phaseId, recipient, requestId, "waiting for an available session"); }
         else { this.bindResult(id, phaseId, recipient, requestId, result); this.todos.delivery(id, requestId, "sent"); }
       } catch (error) {
@@ -142,6 +143,19 @@ class OfficeDelegation {
   bindResult(id, phaseId, recipient, requestId, result) {
     const row = this.todos.raw(id), a = row.phases.find(p => p.id === phaseId)?.activity;
     if (a) this.todos.recordTurn({ agentId: recipient, taskId: id, phaseId, activityId: requestId, activityRole: a.role, handoffId: a.handoffId, turnId: result.turnId }, this.store.get(recipient));
+  }
+  settleDirectDispatch({ id, phaseId, recipient, requestId, deliveryId }, result) {
+    const accepted = receipt => {
+      if (phaseId) this.bindResult(id, phaseId, recipient, requestId, receipt);
+      if (deliveryId) this.todos.delivery(id, deliveryId, "sent");
+    };
+    if (!result.confirmation) return accepted(result);
+    // Some adapters can acknowledge local admission before the runtime proves
+    // it started. Keep the request fast and settle the existing task on proof.
+    void result.confirmation.then(accepted, error => {
+      if (deliveryId) this.todos.delivery(id, deliveryId, "uncertain", error.message);
+      this.pauseAttempt(id, phaseId, recipient, requestId, "dispatch outcome uncertain");
+    }).catch(error => console.warn("Office task dispatch receipt:", error.message));
   }
   async run(input) {
     if (Object.hasOwn(this.store.data.requests, input.requestId || "")) return this.store.once(input, () => {});
@@ -175,8 +189,8 @@ class OfficeDelegation {
         try {
           const result = await this.send(recipient, taskNotification(started, currentEntry, phase.id, sender), input.requestId, taskReplyContext(started, currentEntry?.replyContext, phase.id), { senderId: sender?.source === "agent" ? sender.id : null, purpose: "collaboration_mixed", trigger: "todoRun", originId: entry?.id || row.id });
           if (result.status === "busy") throw new Error("Agent became busy; the phase was not sent");
-          this.bindResult(row.id, phase.id, recipient, input.requestId, result);
-          if (entry) this.todos.delivery(row.id, input.requestId, "sent");
+          this.settleDirectDispatch({ id: row.id, phaseId: phase.id, recipient, requestId: input.requestId,
+            deliveryId: entry ? input.requestId : null }, result);
           return { ...this.todos.get({ id: row.id }), threadId: recipient };
         } catch (error) {
           if (entry) this.todos.delivery(row.id, input.requestId, "uncertain", error.message);

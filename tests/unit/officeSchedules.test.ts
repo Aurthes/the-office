@@ -95,6 +95,18 @@ describe("Office scheduled conversation tasks", () => {
     expect(f.deps.send).toHaveBeenCalledTimes(1);
     expect(restarted.list().tasks[0].runs[0].error).toContain("lost acknowledgement");
   });
+  it("holds an unconfirmed submitted turn and never replays it after a restart", async () => {
+    const f = fixture(), { task } = f.scheduler.create(f.config);
+    f.deps.send.mockResolvedValueOnce({ status: "submitted", turnId: "local-turn" });
+    await f.scheduler.tick();
+    expect(task.runs[0]).toMatchObject({ status: "running", turnId: "local-turn" });
+    f.scheduler.turnEnded({ threadId: "chat", turnId: "local-turn", status: "failed", uncertain: true, error: "runtime disconnected" });
+    f.advance(3600000);
+    const restarted = new OfficeSchedules(f.directory, f.deps);
+    await restarted.tick();
+    expect(f.deps.send).toHaveBeenCalledTimes(1);
+    expect(restarted.list().tasks[0]).toMatchObject({ enabled: false, runs: [{ status: "unknown", error: "runtime disconnected" }] });
+  });
   it("preserves a schedule edited during a send and matches completion to the captured conversation", async () => {
     const f = fixture(), { task } = f.scheduler.create(f.config);
     f.deps.send.mockImplementationOnce(async () => {

@@ -150,16 +150,19 @@ class OfficeSchedules {
       else if (continuedTurnId) this.save();
     };
   }
-  turnEnded({ threadId, turnId, status, error }) {
+  turnEnded({ threadId, turnId, status, error, uncertain }) {
     if (!turnId) return;
-    const result = { status: status === "completed" ? "completed" : "failed", error: error || (status === "interrupted" ? "The run was interrupted" : status === "completed" ? null : "The run failed") };
+    const result = { status: uncertain ? "unknown" : status === "completed" ? "completed" : "failed", error: error || (status === "interrupted" ? "The run was interrupted" : status === "completed" ? null : "The run failed") };
     const key = `${threadId}:${turnId}`;
     this.completions.set(key, result);
     if (this.completions.size > 128) this.completions.delete(this.completions.keys().next().value);
     if (this.refreshingTurns.has(key)) return;
     for (const task of this.data.tasks) {
       const run = latest(task);
-      if (run?.status === "running" && run.threadId === threadId && run.turnId === turnId) this.finish(run, result.status, result.error);
+      if (run?.status === "running" && run.threadId === threadId && run.turnId === turnId) {
+        if (result.status === "unknown") task.enabled = false;
+        this.finish(run, result.status, result.error);
+      }
     }
   }
   async tick() {
@@ -194,12 +197,15 @@ class OfficeSchedules {
             if (latest(task) === run && (task.scheduleVersion !== run.scheduleVersion || (!run.manual && !task.enabled))) task.runs.pop();
             this.save(); continue;
           }
-          if (result.status !== "started" || !result.turnId) throw new Error("Scheduled message acceptance could not be confirmed");
+          if (!["started", "submitted"].includes(result.status) || !result.turnId) throw new Error("Scheduled message acceptance could not be confirmed");
           run.status = "running"; run.turnId = result.turnId;
           if (!run.manual && !specified(task) && task.scheduleVersion === run.scheduleVersion) task.nextRunAt = run.scheduledAt + task.intervalMinutes * 60000;
           this.save();
           const done = this.completions.get(`${run.threadId}:${run.turnId}`);
-          if (done) this.finish(run, done.status, done.error);
+          if (done) {
+            if (done.status === "unknown") task.enabled = false;
+            this.finish(run, done.status, done.error);
+          }
         } catch (error) {
           task.enabled = false; this.finish(run, "unknown", `${error.message}. Check the conversation before resuming; the message was not retried.`);
         }

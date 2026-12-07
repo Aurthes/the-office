@@ -2,6 +2,7 @@
 const os = require("node:os");
 const path = require("node:path");
 const http = require("node:http");
+const fs = require("node:fs/promises");
 const crypto = require("node:crypto");
 const { WebSocketServer, WebSocket } = require("ws");
 const { BackendReservation, backendBlockers, reserveBackend, verifyBackend } = require("./codex-backend-state");
@@ -44,11 +45,22 @@ const { CodexMessageSearch } = require("./codex-message-search");
 const { OfficeCompany, WORKFLOW, TASK_WORKFLOW } = require("./office-company");
 const { OfficeDelegation, taskNotification, directMessage } = require("./office-delegation");
 const { OfficeReplyContext, taskReplyContext, sourceOf } = require("./office-reply-context");
+const { gatewayMethods } = require("./office-todo-mcp");
 const { libraryAccess } = require("./office-library-access");
 
 function startOfficeGateway({ createRuntime, antigravityMcpServers } = {}) {
 const token = process.env.CLAW3D_GATEWAY_TOKEN;
 if (!token) throw new Error("CLAW3D_GATEWAY_TOKEN is required");
+const listenPort = Number(process.env.CODEX_ADAPTER_PORT || 18790);
+const mcpAddress = `ws://127.0.0.1:${listenPort}`;
+const mcpActors = new Map();
+function mcpForSession(id) {
+  const credential = crypto.randomBytes(32).toString("base64url");
+  mcpActors.set(credential, id);
+  return { server: { name: "office_tasks", command: process.execPath, args: [path.join(__dirname, "office-todo-mcp.js")],
+    env: [{ name: "OFFICE_TASK_GATEWAY_URL", value: mcpAddress }, { name: "OFFICE_TASK_GATEWAY_TOKEN", value: credential }] },
+    close: () => mcpActors.delete(credential) };
+}
 const { OfficeDelivery } = require("./office-delivery");
 const { OfficeUserSends } = require("./office-user-sends");
 const { resendUserInput } = require("./office-user-send-recovery");
@@ -75,7 +87,7 @@ const native = createRuntime ? null : new CodexOfficeClient({
   onScopeGap: reason => tokenUsage?.scopeGap(reason),
   additionalInstructions: nativeWorkflow + "\n" + TASK_WORKFLOW,
   skillRoots: [path.join(__dirname, "codex-skills")],
-  env: { ...process.env, OFFICE_TASK_GATEWAY_URL: `ws://127.0.0.1:${process.env.CODEX_ADAPTER_PORT || 18790}`, OFFICE_TASK_GATEWAY_TOKEN: token },
+  env: { ...process.env, OFFICE_TASK_GATEWAY_URL: mcpAddress, OFFICE_TASK_GATEWAY_TOKEN: token },
   configOverrides: [
     `mcp_servers.office_tasks.command=${JSON.stringify(process.execPath)}`,
     `mcp_servers.office_tasks.args=${JSON.stringify([path.join(__dirname, "office-todo-mcp.js")])}`,
@@ -83,7 +95,16 @@ const native = createRuntime ? null : new CodexOfficeClient({
     'mcp_servers.office_tasks.enabled=true',
     'mcp_servers.office_tasks.default_tools_approval_mode="auto"',
   ], home: nativeHome, onFrame(frame) {
-  if (frame.method === "connection/closed") { if (!stopping) { console.error("Office Codex exited"); void close(1); } return; }
+  if (frame.method === "connection/closed") {
+    if (!stopping) {
+      accountContext.invalidate();
+      console.warn("Office Codex exited");
+      stream?.refresh(); changed();
+      broadcast("office.account", { changed: true });
+      if (server.listening && !runtime.ready() && !runtime.hasAlternative()) void close(1);
+    }
+    return;
+  }
   if (["account/login/completed", "account/updated"].includes(frame.method)) accountContext.invalidate();
   if (frame.method === "account/login/completed") { login = null; features.accountVersion++; store.defaultModel = null; for (const state of controls.states.values()) state.version++; stream.refresh(); broadcast("office.account", { changed: true, success: frame.params.success, error: frame.params.error }); }
   if (["account/login/completed", "account/updated"].includes(frame.method)) dictate?.refresh({ reset: true });
@@ -167,13 +188,14 @@ const primaryRuntime = createRuntime ? createRuntime({ publish: publishRuntimeFa
 });
 const runtime = new OfficeSessionRuntimes(store, primaryRuntime, [new AntigravitySessionRuntime({
   command: process.env.CLAW3D_OFFICE_AGY_BIN, directory, store, publish: publishRuntimeFact,
-  mcpServers: antigravityMcpServers,
+  mcpServers: antigravityMcpServers, mcpForSession, replyContext, taskScope,
+  instructions: WORKFLOW + "\n" + TASK_WORKFLOW,
 })]);
 function requireCapability(id, capability) {
   if (!runtime.capabilities(id)[capability]) throw unavailable("This action");
 }
 function createSession(p) {
-  const adapter = runtime.byProvider(p.runtimeProvider);
+  const adapter = runtime.forCreation(p.runtimeProvider);
   if (!adapter.ready()) throw unavailable("The selected runtime");
   if (adapter.templates === false && p.templateId != null) throw unavailable("Recruitment templates");
   return store.createSession(p, { provider: adapter.id, useTemplates: adapter.templates !== false });
@@ -184,6 +206,7 @@ const predictions = new CodexSessionPredictions(store, controls, { sample: value
 workspace = new CodexSessionWorkspace(native, { commandExec: true, policy: id => store.overrides(id).sandboxPolicy, roots: row => store.sessionFolders(row) });
 composer = new CodexSessionComposer(store, workspace); controls.options.composer = composer;
 const messageSearch = new CodexMessageSearch(store, replyContext);
+const readMessageContext = p => runtime.forId(p.threadId).messageContext?.(p) ?? messageSearch.context(p);
 const subagents = new CodexSubagents(store, native, broadcast);
 voice = new CodexOfficeVoice(store, controls, (ws, payload) => {
   if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "event", event: "session.voice", payload }));
@@ -206,7 +229,7 @@ async function reconcileUserSends(id) {
   }
   return { complete: false };
 }
-async function account(options) { const status = await accountContext.read(options); return { loggedIn: Boolean(status.account) || status.requiresOpenaiAuth === false, email: status.account?.email || null, requiresAuth: status.requiresOpenaiAuth !== false, loginFlow: process.env.CLAW3D_OFFICE_DESKTOP === "1" ? "browser" : "device", login }; }
+async function account(options) { if (!native?.ready) return { loggedIn: false, requiresAuth: false, available: false }; const status = await accountContext.read(options); return { loggedIn: Boolean(status.account) || status.requiresOpenaiAuth === false, email: status.account?.email || null, requiresAuth: status.requiresOpenaiAuth !== false, loginFlow: process.env.CLAW3D_OFFICE_DESKTOP === "1" ? "browser" : "device", login }; }
 // Preserve existing UI/service callers without actors. Office MCP uses the
 // existing explicit actor convention, with no new target or department ACL.
 function scheduleInput(p) {
@@ -219,12 +242,12 @@ function scheduleInput(p) {
 schedules = new OfficeSchedules(directory, {
   getSession: id => store.get(id), dispatchAllowed: id => !refresh?.held(id) && !store.get(id).refreshNextRequest, changed: () => { broadcast("schedules.updated", {}); changed(); },
   canSend: async id => {
-    if (refresh?.held(id) || userSends.blocked(id) || reservation.held || !runtime.ready() || !runtime.capabilities(id).send || runtime.capabilities(id).nativeConversationTools === false) return false;
+    if (refresh?.held(id) || userSends.blocked(id) || reservation.held || !runtime.ready() || !runtime.capabilities(id).send) return false;
     const state = runtime.state(id);
-    if (state.busy || state.starting || store.pendingQuestions(id).length) return false;
+    if (state.busy || state.starting || state.stopped || store.pendingQuestions(id).length) return false;
     await runtime.synchronize(id);
     const current = runtime.state(id);
-    if (current.busy || current.waitingForInput) return false;
+    if (current.busy || current.stopped || current.waitingForInput) return false;
     return runtime.canAuthenticateInput(id);
   },
   send: (id, message, requestId, usage) => runtime.send(id, message, requestId, [], { onlyIfIdle: true, usage }),
@@ -234,7 +257,7 @@ composer.todos = todos;
 replyContext.options.task = id => todos.raw(id);
 replyContext.options.recent = async id => (await history(id)).messages;
 replyContext.options.source = async source => {
-  const page = await messageSearch.context(source);
+  const page = await readMessageContext(source);
   return sourceOf(source.threadId, page.messages.find(item => item.id === page.messageId));
 };
 store.questionContext = (id, requestId) => {
@@ -359,7 +382,7 @@ const userSessionSend = createUserSessionSend({ store, runtime, refresh, automat
 
 const nativeConversationMethods = new Set([
   "session.refresh.maintenance", "session.refresh.from", "session.refresh.status", "session.refresh.checkpoint", "session.refresh",
-  "session.fork", "session.subagent.list", "session.subagent.history", "session.messageContext",
+  "session.fork", "session.subagent.list", "session.subagent.history",
   "session.sends.list", "session.sends.read", "session.sends.reconcile", "session.sends.resend",
   "session.edit.prepare", "session.edit.commit", "session.composer.options", "session.compact", "session.mcp",
   "session.settings.choices", "session.settings.update", "session.question.reply",
@@ -418,11 +441,10 @@ const methods = {
     store.get(recipient);
     if (entry?.delivery?.state === "pending") { await delegation.deliver(row.id); return { id: row.id, threadId: recipient }; }
     requireCapability(recipient, "send");
-    if (runtime.capabilities(recipient).nativeConversationTools === false) throw unavailable("Running a task directly");
     await runtime.requireInputAccount(recipient);
     await runtime.synchronize(recipient);
     const state = runtime.state(recipient);
-    if (state.busy || state.starting || store.pendingQuestions(recipient).length || state.waitingForInput) throw new Error("This agent is busy or waiting for input. Open its conversation first");
+    if (state.busy || state.starting || state.stopped || store.pendingQuestions(recipient).length || state.waitingForInput) throw new Error("This agent is busy or waiting for input. Open its conversation first");
     if (todos.raw(p.id).revision !== p.revision) throw new Error("This to-do changed. Refresh it before starting");
     const delivery = activeDelegation(row)?.delivery;
     if (delivery?.recipientId === recipient) todos.delivery(row.id, delivery.requestId, "sending");
@@ -430,7 +452,8 @@ const methods = {
     try {
       const result = await runtime.send(recipient, taskNotification(todos.raw(row.id), undefined, undefined, todos.actor(p)), p.requestId, [], { onlyIfIdle: true, replyContext: entry?.replyContext || taskReplyContext(row), usage: { senderId: todos.actor(p)?.source === "agent" ? todos.actor(p).id : null, purpose: "collaboration_mixed", trigger: "todoRun", originId: entry?.id || row.id } });
       if (result.status === "busy") throw new Error("Agent became busy; the task was not sent");
-      if (delivery?.recipientId === recipient) todos.delivery(row.id, delivery.requestId, "sent");
+      delegation.settleDirectDispatch({ id: row.id, recipient, requestId: p.requestId,
+        deliveryId: delivery?.recipientId === recipient ? delivery.requestId : null }, result);
       return { id: row.id, threadId: recipient };
     } catch (error) { if (delivery?.recipientId === recipient) todos.delivery(row.id, delivery.requestId, "uncertain", error.message); delegation.pauseAttempt(row.id, undefined, recipient, p.requestId, "failed to start"); throw error; }
   }),
@@ -466,14 +489,16 @@ const methods = {
     void delegation.flush().catch(error => console.warn("Backend release delivery recovery:", error.message));
     return released;
   },
-  "office.snapshot": async () => { await restoredSessionStates; const listed = agents(); return { defaultId: listed[0]?.id, mainKey: "main", agents: listed, projects: store.projects(), creationAvailable: runtime.ready(), runtimeProviders: runtime.providers() }; },
+  "office.snapshot": async () => { await restoredSessionStates; const listed = agents(); return { defaultId: (listed.find(row => runtime.forId(row.id).ready()) || listed[0])?.id, mainKey: "main", agents: listed, projects: store.projects(), creationAvailable: runtime.ready(), runtimeProviders: runtime.providers() }; },
   "agents.list": async () => methods["office.snapshot"](),
   "project.create": p => store.createProject(p),
   "project.inspect": p => store.inspectProject(p.projectId),
   "project.update": async p => { const result = await store.updateProject(p); broadcast("project.updated", { projectId: result.project.id }); return result; },
   "project.folders.list": async p => {
     const directory = store.directory(p.path || os.homedir());
-    const result = await native.call("fs/readDirectory", { path: directory });
+    const result = native?.ready ? await native.call("fs/readDirectory", { path: directory }) : {
+      entries: (await fs.readdir(directory, { withFileTypes: true })).map(entry => ({ fileName: entry.name, isDirectory: entry.isDirectory() })),
+    };
     return { directory, parent: path.dirname(directory) === directory ? null : path.dirname(directory),
       entries: result.entries.filter(e => e.isDirectory && typeof e.fileName === "string" && e.fileName && !/[\/\\\0\r\n]/.test(e.fileName) && !e.fileName.startsWith(".")).map(e => e.fileName).sort().slice(0, 300) };
   },
@@ -484,7 +509,7 @@ const methods = {
   "recruitment.delete": p => store.deleteRecruitmentTemplate(p),
   "recruitment.default": p => store.setRecruitmentDefault(p),
   "session.fork": p => store.forkSession(p),
-  "session.new": p => { const row = store.get(p.threadId); return createSession({ name: p.name || "New chat", projectId: row.projectId, workspace: row.workspace, runtimeProvider: p.runtimeProvider ?? row.runtimeProvider, requestId: p.requestId }); },
+  "session.new": p => { const row = store.get(p.threadId); return createSession({ name: p.name || "New chat", projectId: row.projectId, workspace: row.workspace, runtimeProvider: p.runtimeProvider ?? runtime.forId(row.id).id, requestId: p.requestId }); },
   "session.firefighter": () => store.firefighter(),
   "session.rename": p => store.renameSession(p),
   "session.reassign": p => store.reassignSession(p),
@@ -506,8 +531,8 @@ const methods = {
   "session.subagent.history": p => subagents.history(p),
   "session.history": p => { store.get(p.threadId); return runtime.history(p.threadId, p); },
   "session.search": p => messageSearch.search(p),
-  "session.messageContext": p => messageSearch.context(p),
-  "session.inspect": async p => { store.get(p.threadId); return { ...store.list().find(row => row.id === p.threadId), historyEpoch: runtime.state(p.threadId).historyEpoch, ...runtime.sessionInfo(p.threadId), runtime: "office", readOnly: false, controlsAvailable: runtime.ready(), capabilities: runtime.capabilities(p.threadId), ...(p.includeHistory === false ? {} : await history(p.threadId)) }; },
+  "session.messageContext": readMessageContext,
+  "session.inspect": async p => { store.get(p.threadId); return { ...store.list().find(row => row.id === p.threadId), historyEpoch: runtime.state(p.threadId).historyEpoch, ...runtime.sessionInfo(p.threadId), runtime: "office", readOnly: false, controlsAvailable: runtime.forId(p.threadId).ready(), capabilities: runtime.capabilities(p.threadId), ...(p.includeHistory === false ? {} : await history(p.threadId)) }; },
   "session.attach": async p => { store.get(p.threadId); await runtime.attach(p.threadId); return runtimeSnapshot(p.threadId); },
   "session.subscribe": (p, ws) => { store.get(p.threadId); return stream.subscribe(ws, p.threadId, p.subscriptionId); },
   "session.unsubscribe": (p, ws) => stream.unsubscribe(ws, p.subscriptionId),
@@ -580,7 +605,7 @@ const methods = {
     return { pending: true };
   },
   "models.list": async () => ({ models: (await native.call("model/list", {})).data.map(m => ({ id: m.model, name: m.displayName, provider: "openai" })) }),
-  "status": async () => ({ runtime: "Office-owned Codex", readOnly: false, features, sessions: { recent: store.list().map(r => ({ key: key(r.id), updatedAt: r.updatedAt })) } }),
+  "status": async () => ({ runtime: "Office", runtimeProviders: runtime.providers(), readOnly: false, features, sessions: { recent: store.list().map(r => ({ key: key(r.id), updatedAt: r.updatedAt })) } }),
   "agents.files.get": async () => ({ file: { missing: true } }),
   "exec.approvals.get": async () => ({ file: { agents: {} } }),
 };
@@ -600,7 +625,7 @@ dictate = createOfficeDictation({ token, onUsage: value => tokenUsage.recordDict
 const server = http.createServer((req, res) => {
   if (req.method === "POST" && req.url?.split("?")[0] === "/dictation") return void dictate(req, res);
   const { rules, defaults, warnings, skillRoots } = native?.profile || { rules: [], defaults: [], warnings: [], skillRoots: [] };
-  res.writeHead(runtime.ready() ? 200 : 503, { "Content-Type": "application/json" }); res.end(JSON.stringify({ ok: runtime.ready(), backendVersion: native?.identity?.version || null, backendReservation: reservation.value?.jobId || null, runtime: "Office-owned Codex", agents: store.list().length, readOnly: false, features, configuration: { rules, defaults, extraSkillRoots: skillRoots.length, warnings } }));
+  res.writeHead(runtime.ready() ? 200 : 503, { "Content-Type": "application/json" }); res.end(JSON.stringify({ ok: runtime.ready(), backendVersion: native?.identity?.version || null, backendReservation: reservation.value?.jobId || null, runtime: "Office", runtimeProviders: runtime.providers(), agents: store.list().length, readOnly: false, features, configuration: { rules, defaults, extraSkillRoots: skillRoots.length, warnings } }));
 });
 const wss = new WebSocketServer({ server, maxPayload: 256 * 1024 });
 wss.on("connection", (ws, req) => {
@@ -616,21 +641,31 @@ wss.on("connection", (ws, req) => {
     try {
       let result;
       if (frame.method === "connect") {
-        const given = Buffer.from(frame.params?.auth?.token || ""), expected = Buffer.from(token);
-        if (given.length !== expected.length || !crypto.timingSafeEqual(given, expected)) throw new Error("Invalid gateway token");
+        if (connected) throw new Error("Already connected");
+        const supplied = frame.params?.auth?.token || "";
+        const given = Buffer.from(supplied), expected = Buffer.from(token);
+        const operator = given.length === expected.length && crypto.timingSafeEqual(given, expected);
+        if (!operator && ws.localAgent && mcpActors.has(supplied)) ws.officeTaskCredential = supplied;
+        if (!operator && !ws.officeTaskCredential) throw new Error("Invalid gateway token");
         if (!runtime.ready()) throw new Error("Office runtime is starting");
-        connected = true; clients.add(ws);
+        connected = true; if (!ws.officeTaskCredential) clients.add(ws);
         result = { type: "hello-ok", protocol: 3, adapterType: "openclaw", server: { version: "office-codex-1", connId: crypto.randomUUID() }, features: { methods: Object.keys(methods), events: ["office.delivery", "session.subagent.status", "tick", "session.stream", "session.historyReset", "session.refresh", "session.terminal", "session.voice", "roster.updated", "project.updated", "office.account", "session.prediction", "schedules.updated", "todos.updated"] }, snapshot: { health: { agents: agents().map(r => ({ agentId: r.id, name: r.name })), defaultAgentId: store.list()[0]?.id }, sessionDefaults: { mainKey: "main" } }, auth: { role: "operator", scopes: ["operator.read", "operator.write", "operator.approvals"] }, policy: { maxPayload: 262144, maxBufferedBytes: 1048576, tickIntervalMs: 30000, requestTimeoutMs: 20000 } };
       } else {
         if (!connected) throw new Error("Connect first");
         if (!Object.hasOwn(methods, frame.method)) throw new Error("This feature is not available in Office");
-        const params = frame.params || {};
+        let params = frame.params || {};
+        if (ws.officeTaskCredential) {
+          const actor = mcpActors.get(ws.officeTaskCredential);
+          if (!actor || !gatewayMethods.has(frame.method) || (params.actorId !== undefined && params.actorId !== actor) ||
+            !runtime.state(actor).activeTurnId || runtime.state(actor).stopped) throw new Error("This request is outside the active Office tool scope");
+          params = { ...params, actorId: actor };
+        }
         const sessionId = params.threadId || params.actorId;
         if (sessionId && nativeConversationMethods.has(frame.method) &&
           runtime.capabilities(sessionId).nativeConversationTools === false) throw unavailable("This action");
         if (frame.method === "session.voice.start" || frame.method === "session.voice.stop") requireCapability(params.threadId, "voice");
         if (params.threadId && !(frame.method === "session.send" && (params.actorId || bufferRefresh.held(params.threadId))) && ["session.send", "session.sends.resend", "session.edit.prepare", "session.edit.commit", "session.compact", "session.continue", "session.settings.update", "session.voice.start", "session.terminal.start", "session.rename", "session.reassign", "session.archive", "session.fork", "session.new"].includes(frame.method)) refresh.assertAvailable(params.threadId);
-        result = await methods[frame.method](frame.params || {}, ws);
+        result = await methods[frame.method](params, ws);
         if (frame.params?.threadId) stream.changed(frame.params.threadId);
       }
       send({ type: "res", id: frame.id, ok: true, payload: result });
@@ -642,21 +677,26 @@ const checkpoint = setInterval(() => { try { todos.checkpoint(); } catch (error)
 const tick = setInterval(() => broadcast("tick", { ts: Date.now() }), 30000); tick.unref();
 async function close(code = 0) {
   if (stopping) return; stopping = true; delivery?.close(); clearInterval(tick); clearInterval(checkpoint); todos?.close(); await notifications.close(); clearTimeout(rosterTimer); const dictationClosed = Promise.all([dictate.close(), voicePreviews.close()]); schedules.close(); controls.close();
-  for (const ws of clients) { stream.disconnected(ws); ws.close(1001, "Office stopping"); }
+  for (const ws of wss.clients) { stream.disconnected(ws); ws.close(1001, "Office stopping"); }
   wss.close(); server.close(); await dictationClosed; await tokenUsage.close(); await workspace.close(); await runtime.close(); process.exitCode = code;
 }
 for (const signal of ["SIGTERM", "SIGINT"]) process.on(signal, () => void close());
-async function restoreSessionStates() {
-  await runtime.restore(() => stopping);
+async function restoreSessionStates(adapter) {
+  await adapter.restore?.(() => stopping);
   changed();
-  if (!stopping && !reservation.held) await delegation.flush();
+  if (!stopping && !reservation.held && server.listening) await delegation.flush();
 }
-runtime.start().then(() => {
-  if (native?.identity) tokenUsage.setRuntimeVersion(native.identity.version);
-  void runtime.canAuthenticateInput().catch(() => {});
-  restoredSessionStates = restoreSessionStates();
-  server.listen(Number(process.env.CODEX_ADAPTER_PORT || 18790), "127.0.0.1", () => {
+runtime.start(adapter => {
+  if (adapter === primaryRuntime && native?.identity) tokenUsage.setRuntimeVersion(native.identity.version);
+  void adapter.canAuthenticateInput().catch(() => {});
+  const restoring = restoreSessionStates(adapter);
+  restoredSessionStates = Promise.all([restoredSessionStates, restoring]).catch(error => {
+    console.warn("Could not restore Office runtime:", error.message);
+  });
+}).then(() => {
+  server.listen(listenPort, "127.0.0.1", () => {
     schedules.start();
+    void restoredSessionStates.then(() => { if (!stopping && !reservation.held) return delegation.flush(); }).catch(error => console.warn("Office Inbox restore:", error.message));
     if (native) console.log(`[office-codex] Configuration discovered: ${native.profile.rules.filter(r => r.status === "shared").length} shared rule files, ${native.profile.defaults.length} inherited defaults`);
     for (const warning of native?.profile.warnings || []) console.warn(`[office-codex] ${warning}`);
     console.log("[office-codex] Independent stdio runtime ready");

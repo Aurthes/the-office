@@ -214,6 +214,10 @@ function modelResult(name, args, result) {
     ...(todo.delegations ? { delegations: todo.delegations.map(({ id, phaseId, managerId, workerId, state, delivery }) => ({ id, phaseId, managerId, workerId, state, delivery })) } : {}),
   } };
 }
+function gatewayMethod(name) {
+  return name === "library_access" ? "library.access" : name === "important_notify" ? "office.notify" : name.startsWith("schedule_") ? `schedule.${name.slice(9)}` : name === "delivery_status" ? "session.delivery" : name === "session_send" ? "session.send" : name === "question_context" ? "question.context" : name.startsWith("session_refresh") ? ({ session_refresh: "session.refresh", session_refresh_from: "session.refresh.from", session_refresh_status: "session.refresh.status", session_refresh_checkpoint: "session.refresh.checkpoint" })[name] : name === "agent_state_get" ? "agent.state.get" : name === "agent_state_save" ? "agent.state.save" : `todo.${name.slice(5)}`;
+}
+const gatewayMethods = new Set(tools.map(tool => gatewayMethod(tool.name)));
 async function handle(frame, { call = gateway, meter = measurements, projectionEnabled = meter.projectionEnabled === true } = {}) {
   if (frame.method === "initialize") return { protocolVersion: frame.params?.protocolVersion || "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "office_tasks", version: "1" } };
   if (frame.method === "ping") return {};
@@ -258,7 +262,7 @@ async function handle(frame, { call = gateway, meter = measurements, projectionE
         if (typeof params.threadId !== "string" || !params.threadId.trim()) throw new Error("Choose an Office target threadId");
       }
       const gatewayStarted = performance.now();
-      const result = await call(tool.name === "library_access" ? "library.access" : tool.name === "important_notify" ? "office.notify" : tool.name.startsWith("schedule_") ? `schedule.${tool.name.slice(9)}` : tool.name === "delivery_status" ? "session.delivery" : tool.name === "session_send" ? "session.send" : tool.name === "question_context" ? "question.context" : tool.name.startsWith("session_refresh") ? ({ session_refresh: "session.refresh", session_refresh_from: "session.refresh.from", session_refresh_status: "session.refresh.status", session_refresh_checkpoint: "session.refresh.checkpoint" })[tool.name] : tool.name === "agent_state_get" ? "agent.state.get" : tool.name === "agent_state_save" ? "agent.state.save" : `todo.${tool.name.slice(5)}`, params);
+      const result = await call(gatewayMethod(tool.name), params);
       gatewayDurationMs = performance.now() - gatewayStarted;
       let visible = tool.name === "schedule_list" ? { tasks: result.tasks.filter(task => task.threadId === params.threadId) } : modelResult(tool.name, args, result);
       if (meter.enabled) resultIdentity = { taskId: visible?.todo?.id, phaseCount: visible?.todo?.phases?.length, taskCount: visible?.todos?.length };
@@ -280,4 +284,4 @@ if (require.main === module) {
     void handle(frame).then(result => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: frame.id, result }) + "\n"), error => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: frame.id, error: { code: -32601, message: error.message } }) + "\n"));
   }).on("close", () => { void measurements.flush().finally(() => { bridge?.close(); measurementBridge?.close(); }); });
 }
-module.exports = { tools, handle, createGatewayClient };
+module.exports = { tools, handle, createGatewayClient, gatewayMethods };

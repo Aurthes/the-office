@@ -23,9 +23,18 @@ class OfficeSessionRuntimes {
       id: runtime.id, label: runtime.label, templates: runtime.templates === true,
     }));
   }
-  start() { return this.primary.start(); }
-  ready() { return this.primary.ready(); }
-  restore(stopping) { return this.primary.restore(stopping); }
+  forCreation(provider) {
+    return provider == null ? (this.primary.ready() ? this.primary : [...this.adapters.values()].find(adapter => adapter.ready()) || this.primary)
+      : this.byProvider(provider);
+  }
+  hasAlternative() { return [...this.adapters.values()].some(adapter => adapter !== this.primary && adapter.enabled?.()); }
+  async start(onReady) {
+    await Promise.any([...this.adapters.values()].filter(adapter => adapter.enabled?.() !== false).map(async adapter => {
+      await adapter.start();
+      onReady(adapter);
+    })).catch(error => { throw new Error(error.errors.map(reason => reason.message).join("; ") || "No Office runtime is available"); });
+  }
+  ready() { return [...this.adapters.values()].some(adapter => adapter.ready()); }
   handle(frame) { this.primary.handle(frame); }
   async close() { await Promise.all([...this.adapters.values()].map(adapter => adapter.close())); }
   admissionState(id) { return this.forId(id).admissionState(id); }

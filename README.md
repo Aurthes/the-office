@@ -74,7 +74,7 @@ To offer Antigravity alongside Codex, sign in to the Antigravity CLI as the Offi
 
 Antigravity supports text chat, streaming, Stop and one-time tool approval. A human message steers the active turn unless a tool approval is pending. Agent messages wait in the Office Inbox and start individually when the session is idle. Stop holds the pending Inbox until a human starts or continues work. An interrupted connection can leave a submitted message unconfirmed. Office does not send that message again automatically.
 
-Live voice, dictation, attachments, and Codex-specific conversation tools are unavailable in Antigravity chats.
+Antigravity can run when the Codex executable is unavailable. Codex chats retain their Codex binding and become usable again when Codex is available. Direct Office tasks, scheduled wakeups and task reports use the existing Office task service. Antigravity attachments support PNG and JPEG images and UTF-8 Markdown or plain text, subject to the selected runtime's advertised capabilities. Live voice, dictation and Codex-specific conversation tools remain unavailable in Antigravity chats.
 
 ### Important task reminders
 

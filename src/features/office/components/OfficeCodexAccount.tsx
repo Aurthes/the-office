@@ -14,8 +14,8 @@ export function OfficeCodexAccount({ client, onAccountChange, quiet = false }: {
     let forceRefresh = retry > 0;
     const refresh = () => { const options = forceRefresh ? { refresh: true } : {}; forceRefresh = false; void client.call("office.account", options).then(value => {
       if (!stopped) {
-        const account = value as { loggedIn: boolean; loginFlow?: string };
-        setRequired(!account.loggedIn); setBrowserFlow(account.loginFlow === "browser"); setChecked(true); setError("");
+        const account = value as { loggedIn: boolean; loginFlow?: string; available?: boolean };
+        setRequired(account.available !== false && !account.loggedIn); setBrowserFlow(account.loginFlow === "browser"); setChecked(true); setError("");
         onAccountChange?.(account.loggedIn);
       }
     }).catch(() => { if (!stopped) { setError(t("Could not check Codex sign-in. Please retry.")); setChecked(true); onAccountChange?.(false); } }); };

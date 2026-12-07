@@ -36,7 +36,7 @@ export type SessionClient = {
   onGap?: (handler: (gap: { expected: number; received: number }) => void) => () => void;
 };
 type Approval = { requestId: string; kind: "command" | "file" | "other"; summary: Record<string, unknown>; details?: string; decisions: string[]; supported: boolean; submitted?: boolean };
-type Snapshot = RecoveryState & { capabilities?: { send: boolean; stop: boolean; approvals: boolean; nativeConversationTools?: boolean }; workActivity?: WorkActivity | null; userSends?: UserSendSummary; historyEpoch?: string; connected: boolean; version: number; hasMore?: boolean; activeTurnId: string | null; activeTurnStartedAt?: number | null; turnStatus?: string; error?: string | null; retryAt?: number | null; retrying?: boolean; retryExhausted?: boolean; settings?: ChatSettings; features?: { dictation: boolean; dictationHTTP?: boolean; dictationReason?: string | null; dictationRetryAt?: number | null; voice: boolean; prediction: boolean; accountVersion?: number; composer?: boolean; chatReferences?: boolean; attachments?: boolean }; tokenUsage?: { last: { inputTokens: number; outputTokens: number }; modelContextWindow?: number | null }; items: LiveSessionItem[]; approvals: Approval[]; approvalCount?: number; questions?: SessionQuestionRequest[] };
+type Snapshot = RecoveryState & { capabilities?: { send: boolean; stop: boolean; approvals: boolean; nativeConversationTools?: boolean }; workActivity?: WorkActivity | null; userSends?: UserSendSummary; historyEpoch?: string; connected: boolean; version: number; hasMore?: boolean; activeTurnId: string | null; activeTurnStartedAt?: number | null; turnStatus?: string; error?: string | null; retryAt?: number | null; retrying?: boolean; retryExhausted?: boolean; settings?: ChatSettings; features?: { dictation: boolean; dictationHTTP?: boolean; dictationReason?: string | null; dictationRetryAt?: number | null; voice: boolean; prediction: boolean; accountVersion?: number; composer?: boolean; chatReferences?: boolean; attachments?: boolean; attachmentTypes?: string[] }; tokenUsage?: { last: { inputTokens: number; outputTokens: number }; modelContextWindow?: number | null }; items: LiveSessionItem[]; approvals: Approval[]; approvalCount?: number; questions?: SessionQuestionRequest[] };
 type StreamSnapshot = Omit<Snapshot, "items"> & { threadId: string; subscriptionId: string;
   items: (LiveSessionItem | (Omit<LiveSessionItem, "content"> & { append: string; baseVersion: number }))[] };
 type Upload = { id: string; name: string; size: number; ref?: string; error?: string };
@@ -207,6 +207,10 @@ export function SessionControls({ client, threadId, runtimeLabel, active = true,
   }, [threadId]);
   const addFiles = async (files: File[]) => {
     if (state?.features?.attachments === false) return;
+    const types = state?.features?.attachmentTypes;
+    if (types && files.some(file => !types.some(ext => file.name.toLowerCase().endsWith(ext)))) {
+      setError(`Supported attachments: ${types.join(", ")}`); return;
+    }
     if (edit) { setError("Only ordinary text can be edited. Attachments are unavailable in this mode."); return; }
     if (actionBusy.current || settingsBusy || !state?.connected) return;
     if (uploadsRef.current.length + files.length > 8) { setError("Up to 8 attachments per message"); return; }
@@ -452,7 +456,7 @@ export function SessionControls({ client, threadId, runtimeLabel, active = true,
       <span className="min-w-0 flex-1">{t("Editing the whole interrupted turn ({count} inputs). Resend rewinds its conversation history. File and code changes remain.", { count: edit.inputCount })}</span>
       <button type="button" disabled={busy} className="shrink-0 underline disabled:opacity-40" onClick={cancelEdit}>{t(edit.outcome ? "Discard edit" : "Cancel edit")}</button>
     </div> : state?.capabilities?.nativeConversationTools !== false && state?.connected && !state.activeTurnId && state.turnStatus === "interrupted" ? <button type="button" disabled={busy || settingsBusy || dictation.busy || voice.status !== "off"} onClick={() => void beginEdit()} className="mb-2 flex min-h-9 items-center gap-1 text-cyan-200 disabled:opacity-40"><PencilLine size={14} />{t("Edit interrupted turn")}</button> : null}
-    <input ref={picker} type="file" multiple className="hidden" aria-label={t("Choose attachments")} onChange={event => { void addFiles(Array.from(event.target.files || [])); event.target.value = ""; }} />
+    <input ref={picker} type="file" accept={state?.features?.attachmentTypes?.join(",")} multiple className="hidden" aria-label={t("Choose attachments")} onChange={event => { void addFiles(Array.from(event.target.files || [])); event.target.value = ""; }} />
     {uploads.length ? <div className="mb-2 flex max-h-24 flex-wrap gap-2 overflow-y-auto" aria-label={t("Pending attachments")}>{uploads.map(file => <div key={file.id} className="flex max-w-full items-center gap-2 rounded-lg border border-white/15 bg-white/5 py-1 pl-2">
       <span className="min-w-0 truncate" title={file.name}>{file.name}</span><span className={file.error ? "text-rose-200" : "shrink-0 text-white/40"}>{file.error ? t(file.error) : (!file.ref ? t("Uploading…") : Math.max(1, Math.ceil(file.size / 1024)) + " KB")}</span>
       <button aria-label={t("Remove attachment {name}", { name: file.name })} disabled={busy} onClick={() => removeFile(file.id)} className="min-h-9 shrink-0 px-2 text-white/60"><X size={14} /></button>
