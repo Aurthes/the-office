@@ -70,7 +70,7 @@ The private `delivery-inbox.json` in the Office runtime directory persists messa
 
 ### Office runtime selection
 
-Set `CLAW3D_OFFICE_RUNTIME` on the Office Gateway to `codex` (default) or `antigravity`. Restart the Gateway to change the selection. Only that backend is started. The Gateway does not probe or fall back to the other one, even when both executable paths are configured. New sessions use the selected backend. Existing sessions keep their original backend and become usable again when it is selected. Office does not migrate their native histories.
+Set `CLAW3D_OFFICE_RUNTIME` on the Office Gateway to `codex` (default) or `antigravity` as the initial selection. Selecting a backend in Office saves the choice; later Gateway restarts restore that saved choice ahead of the environment default. Only the selected backend is started, with no fallback to the other executable. Existing chats retain their backend ownership, native identity, history, and model preferences. After an explicit backend switch, a later deliberate input can hand off an idle chat to the selected backend using a bounded excerpt; unfinished or unconfirmed execution is never automatically resent. Office keeps the composer visible while reconnecting and disables sending until the runtime is ready.
 
 For Antigravity, sign in to the Antigravity CLI as the Gateway host user and set `CLAW3D_OFFICE_AGY_BIN` to its absolute executable path. Office keeps the Antigravity transcript and native continuation ID under `antigravity` in the Office runtime directory.
 

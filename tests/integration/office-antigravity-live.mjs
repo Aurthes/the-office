@@ -19,6 +19,7 @@ const hotSettings = process.argv.includes("--settings-hot-switch");
 const settingsOnly = hotSettings || process.argv.includes("--settings-only");
 const officeAutoTools = process.argv.includes("--office-auto-tools");
 const recoveryOnly = process.argv.includes("--recovery-only");
+const restartRecovery = process.argv.includes("--restart-recovery");
 const thinkingOnly = process.argv.includes("--thinking-only");
 const productPaths = process.argv.includes("--product-paths");
 const project = fileURLToPath(new URL("../../", import.meta.url));
@@ -137,7 +138,7 @@ request_max_retries = 0
 stream_max_retries = 0
 `);
   fs.writeFileSync(path.join(root, "trace-agy"), `#!/usr/bin/env node\nrequire("node:fs").appendFileSync(${JSON.stringify(agyLaunches)}, "spawned\\n");\nimport(${JSON.stringify(path.join(fixtures, "trace-acp.mjs"))}).then(({ trace }) => trace(${JSON.stringify(agy)},${JSON.stringify(trace)}));\n`, { mode: 0o700 });
-  let office = await launch(productPaths || recoveryOnly ? "codex" : "antigravity");
+  let office = await launch(productPaths || recoveryOnly || restartRecovery ? "codex" : "antigravity");
   const call = (method, params) => office.call(method, params);
   const providers = async () => (await call("office.snapshot")).runtimeProviders.map(row => row.id);
   const newSession = (name, runtimeProvider) =>
@@ -197,6 +198,63 @@ stream_max_retries = 0
     assert.equal(read(calls).split("\n").filter(line => line === "called").length, 0);
     assert.equal(prompts().length, 3);
     log("PASS external MCP fallback still prompted with summary and decline prevented execution. Three native prompts only.");
+  } else if (restartRecovery) {
+    const { threadId: legacy } = await newSession("Idle Codex before selection");
+    await call("office.runtime.select", { provider: "antigravity" });
+    await until("selected agy ready", async () => (await call("office.runtime.status")).target.ready, 12_000);
+    const { threadId } = await newSession("Restart recovery fixture");
+    const settings = { model: "gemini-4-hydrogen", effort: "high", accessMode: "auto" };
+    await call("session.settings.update", { threadId, provider: "antigravity", settings });
+    const finished = async () => {
+      const state = await call("session.attach", { threadId });
+      if (state.turnStatus === "failed") throw Error(state.error);
+      return !state.activeTurnId && state.turnStatus === "completed";
+    };
+    await call("session.send", { threadId, requestId: "before-restart", message: "Use no tools. Remember the synthetic marker REBOOT-729. Reply with just that marker." });
+    await until("native first reply", finished);
+    const history = await call("session.history", { threadId });
+    assert(history.messages.some(item => item.role === "assistant" && item.content.trim() === "REBOOT-729"));
+    const file = path.join(root, "office", "office.json");
+    const row = JSON.parse(read(file)).sessions.find(row => row.id === threadId);
+    const stateFile = path.join(root, "office", "antigravity", `${row.agyBinding || row.id}.json`);
+    const nativeId = JSON.parse(read(stateFile)).nativeId;
+    const codexCount = launchCount(codexLaunches);
+    await office.close();
+    office = await launch("codex"); // Unchanged deployment bootstrap must not override an explicit selection.
+    assert.deepEqual((await call("office.runtime.status")).target, { id: "antigravity", ready: true });
+    assert.equal(launchCount(codexLaunches), codexCount, "Restart launched the wrong native backend");
+    assert.deepEqual(JSON.parse(read(file)).sessions.find(entry => entry.id === threadId), row);
+    assert.equal(JSON.parse(read(stateFile)).nativeId, nativeId);
+    assert.deepEqual(await call("session.history", { threadId }), history);
+    const inspection = await call("session.inspect", { threadId, includeHistory: false });
+    assert.equal(inspection.controlsAvailable, true);
+    assert.equal(inspection.settingsTarget.provider, "antigravity");
+    assert.equal((await call("session.inspect", { threadId: legacy, includeHistory: false })).controlsAvailable, true);
+    const choices = await call("session.settings.choices", { threadId, provider: "antigravity" });
+    assert.deepEqual(choices.current, settings);
+    assert(choices.models.some(model => model.id === settings.model));
+    assert.equal(prompts().length, 1, "Restart or inspection resent a native prompt");
+    const continuation = await call("session.send", { threadId, requestId: "after-restart", message: "Use no tools. Reply with just the synthetic REBOOT marker from my previous message." });
+    await until("native continuation on the same conversation", finished);
+    assert((await call("session.history", { threadId })).messages.some(item => item.turnId === continuation.turnId && item.role === "assistant" && item.content.trim() === "REBOOT-729"));
+    assert.equal(JSON.parse(read(stateFile)).nativeId, nativeId);
+    assert.equal(prompts().length, 2);
+    log("PASS unchanged-bootstrap Gateway restart restored agy, model, input capability, chat IDs/history and real native continuation; no replay.");
+    await office.close();
+    const uncertain = JSON.parse(read(stateFile));
+    uncertain.items.push({ id: "uncertain:user", clientId: "uncertain", turnId: "uncertain", role: "user", content: "Unconfirmed fixture; never resend", status: "inProgress", delivery: "sending", version: 10000 });
+    uncertain.turnStatus = "inProgress";
+    fs.writeFileSync(stateFile, JSON.stringify(uncertain));
+    office = await launch("codex");
+    const recovered = await call("session.attach", { threadId });
+    assert.equal(recovered.activeTurnId, null);
+    assert.equal(recovered.turnStatus, "failed");
+    assert.match(recovered.error, /not resent/);
+    const pending = (await call("session.history", { threadId })).messages.find(item => item.clientId === "uncertain");
+    assert.equal(pending.delivery, "unknown");
+    assert.equal(prompts().length, 2);
+    assert.equal(launchCount(codexLaunches), codexCount);
+    log("PASS unconfirmed input remained visible and was not replayed across another full Gateway restart.");
   } else if (recoveryOnly) {
     const { threadId } = await newSession("Backend recovery fixture");
     const send = requestId => call("session.send", { threadId, requestId, message: "Use no tools. Reply exactly CODEX-614." });
@@ -643,5 +701,5 @@ stream_max_retries = 0
 } finally {
   for (const close of cleanup.reverse()) await close();
   fs.rmSync(root, { recursive: true, force: true });
-  if (thinkingOnly || recoveryOnly || officeAutoTools) log("Isolated Gateway and loopback closed; scratch removed: " + !fs.existsSync(root));
+  if (thinkingOnly || recoveryOnly || restartRecovery || officeAutoTools) log("Isolated Gateway and loopback closed; scratch removed: " + !fs.existsSync(root));
 }

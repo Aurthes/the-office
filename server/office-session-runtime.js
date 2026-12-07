@@ -36,7 +36,9 @@ function inactiveRuntime(id) {
 class OfficeSessionRuntime {
   constructor(store, backend, open, options = {}) {
     this.store = store;
-    this.backend = selectedOfficeBackend(backend);
+    this.backend = selectedOfficeBackend(store.data.runtimeSelection?.provider ?? backend);
+    this.switched = store.data.runtimeSelection?.handoffAllowed === true;
+    store.defaultRuntimeProvider = this.backend;
     this.open = open;
     this.options = options;
     this.records = new Map();
@@ -95,10 +97,11 @@ class OfficeSessionRuntime {
   select(id) {
     selectedOfficeBackend(id);
     const record = this.records.get(id);
-    if (id === this.backend && record && !record.error) return this.status();
     if (record?.error && record.adapter?.queueOutstanding?.())
       throw unavailable("The requested backend has unconfirmed queued input");
     this.options.selecting?.(id);
+    this.persistSelection(id);
+    if (id === this.backend && record && !record.error) return this.status();
     const previous = this.records.get(this.backend);
     this.switched ||= id !== this.backend;
     this.backend = id;
@@ -112,6 +115,18 @@ class OfficeSessionRuntime {
     void opening.catch(() => {});
     this.checkDrains();
     return this.status();
+  }
+  persistSelection(provider) {
+    const previous = this.store.data.runtimeSelection;
+    const selection = { provider, handoffAllowed: this.switched === true || provider !== this.backend };
+    if (previous?.provider === provider && previous.handoffAllowed === selection.handoffAllowed) return;
+    this.store.data.runtimeSelection = selection;
+    try { this.store.save({ durable: true }); }
+    catch (error) {
+      if (previous === undefined) delete this.store.data.runtimeSelection;
+      else this.store.data.runtimeSelection = previous;
+      throw error;
+    }
   }
   ready() { const record = this.records.get(this.backend); return Boolean(record?.started && !record.closing && record.adapter.ready()); }
   restore(stopping) { return this.target()?.restore?.(stopping); }

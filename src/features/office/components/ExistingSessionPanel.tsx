@@ -243,7 +243,7 @@ export function ExistingSessionPanel({ client, threadId, active = true, onReturn
   }, [syncScroll]);
 
   useEffect(() => {
-    let stopped = false, busy = false, metadataBusy = false, reloadLatest = false;
+    let stopped = false, busy = false, metadataBusy = false, reloadMetadata = false, reloadLatest = false;
     let cursor: string | null = null, readVersion = 0, connectionVersion = 0;
     const acceptEpoch = (epoch: string | undefined) => {
       if (!epoch || historyEpoch.current === epoch) return false;
@@ -269,15 +269,19 @@ export function ExistingSessionPanel({ client, threadId, active = true, onReturn
     liveItems.current.clear();
     setActiveTurnId(null); setRecoveryStatus(null);
     const readMetadata = async () => {
-      if (metadataBusy || stopped) return;
+      if (stopped) return;
+      if (metadataBusy) { reloadMetadata = true; return; }
       metadataBusy = true;
-      const epochAtRead = historyEpoch.current;
+      const epochAtRead = historyEpoch.current, connectionAtRead = connectionVersion;
       try {
         const result = await client.call("session.inspect", { threadId, includeHistory: false }) as SessionInspection;
-        if (!stopped) { if (epochAtRead === historyEpoch.current) acceptEpoch((result as SessionInspection & { historyEpoch?: string }).historyEpoch); setData(result); setMetadataError(""); }
+        if (!stopped && connectionAtRead === connectionVersion) { if (epochAtRead === historyEpoch.current) acceptEpoch((result as SessionInspection & { historyEpoch?: string }).historyEpoch); setData(result); setMetadataError(""); }
       } catch (cause) {
-        if (!stopped) setMetadataError(cause instanceof Error ? cause.message : "Could not read session information");
-      } finally { metadataBusy = false; }
+        if (!stopped && connectionAtRead === connectionVersion) setMetadataError(cause instanceof Error ? cause.message : "Could not read session information");
+      } finally {
+        metadataBusy = false;
+        if (reloadMetadata && !stopped) { reloadMetadata = false; void readMetadata(); }
+      }
     };
     const readPage = async (mode: LoadMode) => {
       if (stopped || (mode === "older" && !cursor)) return;
@@ -514,7 +518,7 @@ export function ExistingSessionPanel({ client, threadId, active = true, onReturn
     }} className="absolute bottom-3 left-1/2 z-10 min-h-10 -translate-x-1/2 rounded-full border border-white/20 bg-[#243346] px-4 text-xs text-white shadow-xl hover:bg-[#30445c]">{t("↓ Latest messages")}</button> : null}
     </div>
     {data?.runtime === "office" && nativeTools ? <OfficeCodexAccount client={client} quiet /> : null}
-    {data?.id === threadId && data.controlsAvailable ? <SessionControls key={threadId} active={active && !shownMessageTarget} client={client} threadId={threadId} runtimeLabel={data.runtimeLabel} settingsTarget={settingsTarget} onItems={onLiveItems} onHistorySync={onHistorySync} onHistoryReset={onHistoryReset} onActiveTurnChange={setActiveTurnId} onRecoveryChange={setRecoveryStatus} onWorkActivityChange={setWorkActivity} onSendState={onSendState} refreshIntent={nextIntent} onRefreshIntentConsumed={() => setNextTopic(null)} voice={voice} onOpenThread={onOpenThread} onFork={onFork} onRenamed={name => { setData(previous => previous ? { ...previous, name } : previous); onSessionRenamed?.(name); }} /> : data?.id === threadId && settingsTarget ? <div className="border-t border-white/10 p-3"><SessionSettings client={client} threadId={threadId} target={settingsTarget} disabled={!connected} active={false} /></div> : null}
+    {data?.id === threadId && (data.runtime === "office" || data.controlsAvailable) ? <SessionControls key={threadId} active={active && !shownMessageTarget} client={client} threadId={threadId} runtimeLabel={data.runtimeLabel} settingsTarget={settingsTarget} onItems={onLiveItems} onHistorySync={onHistorySync} onHistoryReset={onHistoryReset} onActiveTurnChange={setActiveTurnId} onRecoveryChange={setRecoveryStatus} onWorkActivityChange={setWorkActivity} onSendState={onSendState} refreshIntent={nextIntent} onRefreshIntentConsumed={() => setNextTopic(null)} voice={voice} onOpenThread={onOpenThread} onFork={onFork} onRenamed={name => { setData(previous => previous ? { ...previous, name } : previous); onSessionRenamed?.(name); }} /> : data?.id === threadId && settingsTarget ? <div className="border-t border-white/10 p-3"><SessionSettings client={client} threadId={threadId} target={settingsTarget} disabled={!connected} active={false} /></div> : null}
     </div>
     {workspaceOpen ? <SessionListDivider pane="workspace" /> : null}
     {workspaceOpen ? <SessionWorkspace commandRequest={commandRequest} viewRequest={workspaceView} stateRequest={stateRequest} onAgentStateSaved={() => { if (owner.current === threadId && refreshReturn.current === threadId) { refreshReturn.current = null; setRefreshOpen(true); } }} libraryRequest={libraryRequest} key={`${gateway}:${threadId}`} noteAgents={noteAgents} gateway={gateway} connected={connected} library={<SessionLibrary threadId={threadId} organization={organization} gateway={gateway} />} toolbox={<SessionToolbox gateway={gateway} threadId={threadId} organization={organization} />} taskProgress={taskProgress} progressRequest={progressRequest} active={active && !shownMessageTarget} client={client} threadId={threadId} asset={previewAsset} terminalAvailable={data?.terminalAvailable ?? false} nativeViews={nativeTools}

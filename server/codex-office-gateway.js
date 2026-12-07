@@ -48,7 +48,7 @@ const { gatewayMethods } = require("./office-todo-mcp");
 const { libraryAccess } = require("./office-library-access");
 
 function startOfficeGateway({ createRuntime, antigravityMcpServers } = {}) {
-const selectedBackend = selectedOfficeBackend(process.env.CLAW3D_OFFICE_RUNTIME);
+let selectedBackend = selectedOfficeBackend(process.env.CLAW3D_OFFICE_RUNTIME);
 const token = process.env.CLAW3D_GATEWAY_TOKEN;
 if (!token) throw new Error("CLAW3D_GATEWAY_TOKEN is required");
 const listenPort = Number(process.env.CODEX_ADAPTER_PORT || 18790);
@@ -130,6 +130,9 @@ const openCodex = () => new (require("./codex-office-client").CodexOfficeClient)
 } });
 let accountContext = new CodexOfficeAccount(null);
 store = new CodexOfficeStore(directory, native, changed, id => Boolean(voice?.active?.threadId === id || runtime.forId(id).activeTurn?.(id) || terminal?.snapshot(id)?.running || terminal?.starts.has(id)), { defaultRuntimeProvider: selectedBackend });
+selectedBackend = selectedOfficeBackend(store.data.runtimeSelection?.provider ?? selectedBackend);
+store.defaultRuntimeProvider = selectedBackend;
+features.voice = features.composer = selectedBackend === "codex";
 store.ensureCeo();
 tokenUsage = new OfficeTokenUsage({ directory, home: nativeHome, sessions: () => store.data.sessions,
   tasks: () => todos?.rows || new Map(), nativeVersion: null, runtimePending: true,

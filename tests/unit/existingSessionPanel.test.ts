@@ -628,3 +628,72 @@ it("keeps one pending server echo when a late browser send update has the same c
   expect(screen.getByText("Waiting for receipt…")).toBeVisible();
   expect(onExternalReceipt).not.toHaveBeenCalled();
 });
+
+function restartClient(inspect: () => unknown) {
+  const events = sessionEvents(), statuses = new Set<(status: "connected" | "disconnected") => void>();
+  let subscriptionId = "", version = 0;
+  const settings = { model: "gemini-4-hydrogen", effort: "high", accessMode: "auto" };
+  const call = vi.fn(async (method: string, params: unknown) => {
+    if (method === "session.inspect") return inspect();
+    if (method === "session.history") return { threadId: "original", messages: [], nextCursor: null };
+    if (method === "session.subscribe") subscriptionId = (params as { subscriptionId: string }).subscriptionId;
+    if (method === "session.settings.choices") return { provider: "antigravity", ready: true,
+      current: settings, effective: settings, defaults: settings, modelAvailable: true, accessAvailable: true,
+      models: [{ id: settings.model, name: "Gemini 4 Hydrogen", efforts: ["high"], effortNames: { high: "High" } }],
+      accessModes: [{ id: "auto", name: "Auto", allowed: true }] };
+    return {};
+  });
+  return { call, client: { call, onEvent: events.onEvent, onStatus: (handler: (status: "connected" | "disconnected") => void) => {
+    statuses.add(handler); return () => { statuses.delete(handler); };
+  } }, status: (status: "connected" | "disconnected") => statuses.forEach(handler => handler(status)),
+  runtime: (ready: boolean) => events.emit({ event: "office.runtime.changed", payload: { target: { id: "antigravity", ready } } }),
+  stream: (ready: boolean) => events.emit({ event: "session.stream", payload: { threadId: "original", subscriptionId, version: ++version,
+    connected: ready, activeTurnId: null, items: [], approvals: [], capabilities: { send: ready, nativeConversationTools: false },
+    features: { dictation: false, voice: false, prediction: false, composer: false } } }) };
+}
+const agyMetadata = (ready: boolean) => ({ ...metadata(), runtime: "office", runtimeLabel: "Antigravity", controlsAvailable: ready,
+  capabilities: { nativeConversationTools: false, subagents: false }, settingsTarget: { provider: "antigravity", ready } });
+
+it("keeps the Office composer and draft through backend unavailable and reconnect, then restores the agy model", async () => {
+  let ready = true;
+  const fixture = restartClient(() => agyMetadata(ready));
+  render(React.createElement(ExistingSessionPanel, { client: fixture.client, threadId: "original" }));
+  const input = await screen.findByRole("textbox", { name: "Send to session" });
+  await act(async () => fixture.stream(true));
+  expect(input).toBeEnabled();
+  fireEvent.change(input, { target: { value: "Preserve my restart draft" } });
+  ready = false;
+  await act(async () => { fixture.runtime(false); fixture.stream(false); });
+  expect(screen.getByRole("textbox", { name: "Send to session" })).toBe(input);
+  expect(input).toBeDisabled(); expect(input).toHaveValue("Preserve my restart draft");
+  await act(async () => fixture.status("disconnected"));
+  ready = true;
+  await act(async () => fixture.status("connected"));
+  await act(async () => fixture.stream(true));
+  expect(screen.getByRole("textbox", { name: "Send to session" })).toBe(input);
+  expect(input).toBeEnabled(); expect(input).toHaveValue("Preserve my restart draft");
+  expect(screen.getByRole("button", { name: "Model settings" })).toHaveTextContent("Gemini 4 Hydrogen");
+  expect(fixture.call.mock.calls.filter(([method]) => method === "session.settings.choices").every(([, params]) => (params as { provider: string }).provider === "antigravity")).toBe(true);
+  expect(fixture.call.mock.calls.some(([method]) => method === "session.send")).toBe(false);
+});
+
+it("queues fresh metadata after reconnect and rejects a late response from the previous connection", async () => {
+  const stale = deferred(); let reads = 0;
+  const fixture = restartClient(() => ++reads === 1 ? stale.promise : agyMetadata(true));
+  render(React.createElement(ExistingSessionPanel, { client: fixture.client, threadId: "original" }));
+  await act(async () => { fixture.status("disconnected"); fixture.status("connected"); });
+  expect(reads).toBe(1);
+  await act(async () => stale.resolve({ ...agyMetadata(false), settingsTarget: { provider: "codex", ready: true } }));
+  await screen.findByRole("textbox", { name: "Send to session" });
+  expect(reads).toBe(2);
+  expect(screen.getByRole("button", { name: "Model settings" })).toHaveTextContent("Gemini 4 Hydrogen");
+  expect(fixture.call.mock.calls.filter(([method]) => method === "session.settings.choices").every(([, params]) => (params as { provider: string }).provider === "antigravity")).toBe(true);
+  expect(fixture.call.mock.calls.some(([method]) => method === "session.send")).toBe(false);
+});
+
+it("keeps a non-Office preview read only when interactive controls are unavailable", async () => {
+  const call = vi.fn(async (method: string) => method === "session.inspect" ? { ...metadata(), controlsAvailable: false } : page("Read only preview", null));
+  render(React.createElement(ExistingSessionPanel, { client: { call }, threadId: "original" }));
+  await screen.findByText("Read only preview");
+  expect(screen.queryByRole("textbox", { name: "Send to session" })).toBeNull();
+});
