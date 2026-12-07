@@ -99,3 +99,29 @@ it("does not retain stale active certainty after a failed reconnect snapshot", a
   await act(async () => { f.gap(); });
   expect(screen.queryByRole("button", { name: "Active subagents" })).toBeNull();
 });
+
+it("keeps a single parent activity on update and refuses detail without counting it as an active child", async () => {
+  const f = fixture([]);
+  let respond!: (value: unknown) => void;
+  f.call.mockImplementationOnce(() => new Promise(resolve => { respond = resolve; }));
+  act(() => { render(f.view()); });
+  const event = (phase: string, threadId = "employee") => f.event({
+    threadId, activity: { id: "parent-call", title: "Research", phase },
+  }, "session.subagent.activity");
+  act(() => event("requested", "other"));
+  expect(screen.queryByRole("button", { name: "Subagent activity" })).toBeNull();
+  act(() => event("requested"));
+  const trigger = screen.getByRole("button", { name: "Subagent activity" });
+  expect(trigger).toHaveTextContent(/^Subagent activity$/);
+  fireEvent.click(trigger);
+  expect(screen.getByRole("menuitem")).toHaveTextContent("Delegation observed");
+  act(() => event("callFinished"));
+  await act(async () => respond({ threadId: "employee", agents: [] }));
+  const card = screen.getByRole("menuitem");
+  expect(card).toHaveTextContent("Delegation call finished");
+  expect(card).toHaveTextContent("Details unavailable");
+  expect(card).toBeDisabled();
+  fireEvent.click(card);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(f.call.mock.calls.map(([method]) => method)).toEqual(["session.subagent.list"]);
+});

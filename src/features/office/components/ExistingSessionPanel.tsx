@@ -32,7 +32,7 @@ import type { MessageSearchTarget } from "./MessageSearchResults";
 export type SessionInspection = {
   id: string; name: string; workspace: string; project: string; projectId?: string | null;
   status: "running" | "idle" | "unknown";
-  controlsAvailable?: boolean; runtimeLabel?: string; capabilities?: { nativeConversationTools?: boolean; queue?: boolean }; model?: string | null; runtime?: string; terminalAvailable?: boolean;
+  controlsAvailable?: boolean; runtimeLabel?: string; capabilities?: { nativeConversationTools?: boolean; queue?: boolean; subagents?: boolean }; model?: string | null; runtime?: string; terminalAvailable?: boolean;
 };
 function CharacterLoading() {
   const t = useUiText();
@@ -388,6 +388,7 @@ export function ExistingSessionPanel({ client, threadId, active = true, onReturn
 
   const runtimeLabel = data?.runtimeLabel ?? (data?.runtime === "office" ? "Codex" : undefined);
   const nativeTools = data?.capabilities?.nativeConversationTools !== false;
+  const subagentDiscovery = data?.id === threadId && (data.capabilities?.subagents ?? nativeTools);
   const sessionName = agentName || data?.name || "";
   const rename = async (name: string) => {
     const result = await client.call("session.rename", { threadId, name, requestId: crypto.randomUUID() }) as { threadId: string; name: string };
@@ -404,7 +405,7 @@ export function ExistingSessionPanel({ client, threadId, active = true, onReturn
     event.currentTarget.closest("details")?.removeAttribute("open");
     setCharacterMode(mode);
   };
-  return <SessionSubagents key={threadId} client={client} threadId={threadId} enabled={nativeTools}><LibraryContext.Provider value={{ departmentId: sessionDepartment(threadId, organization, gateway), scope: `${gateway}:${threadId}`, saved: librarySaved, inFlight: libraryInFlight, open: () => { setLibraryRequest(n=>n+1); setWorkspaceOpen(true); onOpenWorkspace?.(); } }}><SessionPreviewContext.Provider value={openPreview}><section className="session-panel relative flex min-h-0 min-w-0 flex-1 flex-col text-white" aria-label={data?.runtimeLabel ? `${data.runtimeLabel} session` : t("Codex session")}>
+  return <SessionSubagents key={threadId} client={client} threadId={threadId} enabled={subagentDiscovery}><LibraryContext.Provider value={{ departmentId: sessionDepartment(threadId, organization, gateway), scope: `${gateway}:${threadId}`, saved: librarySaved, inFlight: libraryInFlight, open: () => { setLibraryRequest(n=>n+1); setWorkspaceOpen(true); onOpenWorkspace?.(); } }}><SessionPreviewContext.Provider value={openPreview}><section className="session-panel relative flex min-h-0 min-w-0 flex-1 flex-col text-white" aria-label={data?.runtimeLabel ? `${data.runtimeLabel} session` : t("Codex session")}>
     {shownMessageTarget ? <SessionMessageLocation client={client} target={shownMessageTarget} onClose={messageTarget && onCloseMessage ? onCloseMessage : () => setQuestionTarget(null)} headerStart={headerStart} /> : null}
     <div inert={Boolean(shownMessageTarget) || refreshOpen} aria-hidden={Boolean(shownMessageTarget) || refreshOpen} className="flex min-h-0 flex-1 flex-col">
     <header className="session-panel-header flex shrink-0 items-center gap-2 border-b border-white/10 px-3 py-2">
@@ -420,7 +421,7 @@ export function ExistingSessionPanel({ client, threadId, active = true, onReturn
           setWorkspaceView(previous => ({ tab, sequence: (previous?.sequence || 0) + 1 }));
           setWorkspaceOpen(true); onOpenWorkspace?.();
         }} /> : null}
-        {!characterOpen && nativeTools ? <SubagentMenu /> : null}
+        {!characterOpen && subagentDiscovery ? <SubagentMenu /> : null}
         <details className="session-actions relative" aria-label={t("Session information")}>
           <summary aria-label={t("Session information")} className="session-actions-trigger"><MoreHorizontal size={18} aria-hidden="true" /></summary>
           <div className="session-actions-popover">

@@ -9,8 +9,15 @@ export type Collaboration = { parentThreadId: string; itemId: string; tool: stri
 type Target = { parentThreadId: string; turnId?: string; itemId?: string; proof?: "native-parent"; childThreadId: string; title: string; sourceLabel?: string };
 type Observation = { parentThreadId: string; childThreadId: string; status: string; observedAt: number };
 type Member = Observation & { title?: string };
+type Activity = { id: string; title?: string; phase: "requested" | "callFinished" | "callFailed" };
+const activityLabels: Record<Activity["phase"], string> = {
+  requested: "Delegation observed", callFinished: "Delegation call finished", callFailed: "Delegation call failed",
+};
+function recentActivities(activities: Map<string, Activity>) {
+  return new Map([...activities].slice(-20));
+}
 type Page = Observation & { threadId: string; readOnly: boolean; messages: LiveSessionItem[]; nextCursor: string | null };
-const Context = createContext<{ open: (target: Target) => void; observations: Map<string, Observation>; members: Map<string, Member> } | null>(null);
+const Context = createContext<{ open: (target: Target) => void; observations: Map<string, Observation>; members: Map<string, Member>; activities: Map<string, Activity> } | null>(null);
 const key = (parent: string, child: string) => `${parent}:${child}`;
 const displayLabel = (value: string) => {
   const text = value.replace(/[\u0000-\u001f\u007f]/g, " ").trim();
@@ -29,19 +36,25 @@ export function SessionSubagents({ client, threadId, children, enabled = true }:
   const observationRevisions = useRef(new Map<string, number>()), connectionRevision = useRef(0), closeButton = useRef<HTMLButtonElement>(null);
   const [target, setTarget] = useState<Target | null>(null), [observations, setObservations] = useState(new Map<string, Observation>());
   const [members, setMembers] = useState(new Map<string, Member>());
+  const [activities, setActivities] = useState(new Map<string, Activity>());
   const [listError, setListError] = useState("");
   const [page, setPage] = useState<Page | null>(null), [error, setError] = useState(""), [busy, setBusy] = useState(false), [revision, setRevision] = useState(0);
   useEffect(() => {
     if (!enabled) return;
     let cancelled = false, request = 0, statusSeen = false;
+    let activityUpdates = new Map<string, Activity>();
     const invalidate = () => { connectionRevision.current++; request++; setMembers(new Map()); };
     const load = () => {
       invalidate(); setListError("");
       const selected = request, before = new Map(observationRevisions.current);
+      const updates = activityUpdates = new Map();
       void client.call("session.subagent.list", { threadId }).then(value => {
-        const result = value as { threadId: string; agents: Member[] };
+        const result = value as { threadId: string; agents: Member[]; activities?: Activity[] };
         if (cancelled || selected !== request) return;
         if (result.threadId !== threadId || !Array.isArray(result.agents)) throw new Error("Subagent source changed");
+        const currentActivities = new Map((result.activities || []).map(activity => [activity.id, activity]));
+        for (const [id, activity] of updates) currentActivities.set(id, activity);
+        setActivities(recentActivities(currentActivities));
         setMembers(previous => {
           const next = new Map(result.agents.map(row => [key(row.parentThreadId, row.childThreadId), row]));
           for (const [id, row] of previous) if ((observationRevisions.current.get(id) || 0) !== (before.get(id) || 0)) next.set(id, row);
@@ -50,9 +63,16 @@ export function SessionSubagents({ client, threadId, children, enabled = true }:
       }).catch(cause => { if (!cancelled && selected === request) setListError(cause instanceof Error ? cause.message : "Could not load subagents"); });
     };
     const off = client.onEvent?.(event => {
-      const p = event.payload as Member & { threadId: string; historicalCall?: boolean };
+      const p = event.payload as Member & { threadId: string; historicalCall?: boolean; activity?: Activity };
       if (p?.threadId !== threadId) return;
-      if (event.event === "session.historyReset") { setTarget(null); setObservations(new Map()); load(); return; }
+      if (event.event === "session.historyReset") { setTarget(null); setObservations(new Map()); setActivities(new Map()); load(); return; }
+      if (event.event === "session.subagent.activity" && p.activity?.id && activityLabels[p.activity.phase]) {
+        const activity = p.activity;
+        activityUpdates.set(activity.id, activity);
+        if (activityUpdates.size > 20) activityUpdates.delete(activityUpdates.keys().next().value!);
+        setActivities(previous => recentActivities(new Map(previous).set(activity.id, activity)));
+        return;
+      }
       if (event.event !== "session.subagent.status" || p.historicalCall || !p.parentThreadId || !p.childThreadId || !labels[p.status]) return;
       const id = key(p.parentThreadId, p.childThreadId), revisions = observationRevisions.current;
       revisions.set(id, (revisions.get(id) || 0) + 1);
@@ -95,7 +115,7 @@ export function SessionSubagents({ client, threadId, children, enabled = true }:
     } catch (cause) { if (sequence.current === request) setError(cause instanceof Error ? cause.message : "Could not load subagent history"); }
     finally { if (sequence.current === request) setBusy(false); }
   };
-  const context = useMemo(() => ({ open: (selected: Target) => { sequence.current++; setBusy(true); setPage(null); setError(""); setTarget(selected); }, observations, members }), [observations, members]);
+  const context = useMemo(() => ({ open: (selected: Target) => { sequence.current++; setBusy(true); setPage(null); setError(""); setTarget(selected); }, observations, members, activities }), [observations, members, activities]);
   return <Context.Provider value={context}><div className="relative flex min-h-0 min-w-0 flex-1">{children}{target ? <aside role="dialog" aria-modal="false" aria-label={t("Subagent details")} className="absolute inset-y-0 right-0 z-50 flex w-full min-w-0 flex-col border-l border-white/15 bg-[#111b27] text-slate-100 shadow-2xl sm:static sm:w-[min(40vw,32rem)] sm:shrink-0">
     <header className="flex items-start gap-2 border-b border-white/10 p-3"><div className="min-w-0 flex-1"><strong className="block break-words text-sm">{target.title || t("Subagent")}</strong><p className="text-xs text-slate-400">{t("Read only")} · {t("Last known status")}: {t(labels[observations.get(key(target.parentThreadId, target.childThreadId))?.status || "unknown"] || "Unknown")}</p></div>
       <button type="button" aria-label={t("Refresh subagent details")} disabled={busy} onClick={() => { sequence.current++; setBusy(true); setPage(null); setError(""); setRevision(n => n + 1); }} className="min-h-11 min-w-11 rounded hover:bg-white/10 disabled:opacity-40"><RefreshCw size={16} className="mx-auto" /></button>
@@ -117,7 +137,9 @@ export function SubagentMenu() {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null), menu = useRef<HTMLDivElement>(null), trigger = useRef<HTMLButtonElement>(null);
   const rows = [...(context?.members.values() || [])].filter(row => ["running", "pendingInit"].includes(row.status));
-  const visible = rows.length > 0;
+  const activities = [...(context?.activities.values() || [])];
+  const label = t(activities.length ? "Subagent activity" : "Active subagents");
+  const visible = rows.length > 0 || activities.length > 0;
   const close = () => { setOpen(false); trigger.current?.focus({ preventScroll: true }); };
   useLayoutEffect(() => {
     if (!open || !visible) return;
@@ -128,7 +150,7 @@ export function SubagentMenu() {
       panel.style.translate = `${Math.max(8 - bounds.left, Math.min(0, window.innerWidth - 8 - bounds.right))}px`;
     };
     position(); window.addEventListener("resize", position);
-    root.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus();
+    root.current?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')?.focus();
     const outside = (event: PointerEvent) => { if (!root.current?.contains(event.target as Node)) setOpen(false); };
     document.addEventListener("pointerdown", outside);
     return () => { document.removeEventListener("pointerdown", outside); window.removeEventListener("resize", position); };
@@ -140,18 +162,25 @@ export function SubagentMenu() {
     if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
     event.preventDefault(); event.stopPropagation();
     if (!open) { setOpen(true); return; }
-    const items = Array.from(root.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') || []);
+    const items = Array.from(root.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') || []);
+    if (!items.length) return;
     const index = items.indexOf(document.activeElement as HTMLButtonElement);
     const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : (index + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
     items[next]?.focus();
   }}>
-    <button ref={trigger} type="button" className="session-action-back session-subagent-toggle" aria-label={t("Active subagents")} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(value => !value)}>
-      <Users size={15} aria-hidden="true" /><span>{t("Subagents · {count}", { count: rows.length })}</span>
+    <button ref={trigger} type="button" className="session-action-back session-subagent-toggle" aria-label={label} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(value => !value)}>
+      <Users size={15} aria-hidden="true" /><span>{activities.length ? label : t("Subagents · {count}", { count: rows.length })}</span>
     </button>
-    {open ? <div ref={menu} role="menu" aria-label={t("Active subagents")} className="session-actions-popover session-actions-list max-h-80 overflow-y-auto">
+    {open ? <div ref={menu} role="menu" aria-label={label} className="session-actions-popover session-actions-list max-h-80 overflow-y-auto">
       {rows.map((row, index) => <button key={key(row.parentThreadId, row.childThreadId)} type="button" role="menuitem" className="session-action" onClick={() => {
         close(); context?.open({ parentThreadId: row.parentThreadId, childThreadId: row.childThreadId, proof: "native-parent", title: displayLabel(row.title || "") || `${t("Subagent")} ${index + 1}` });
       }}><Bot size={15} aria-hidden="true" /><span className="session-action-label">{displayLabel(row.title || "") || `${t("Subagent")} ${index + 1}`}</span><span className="text-[10px] text-blue-200">{t(labels[row.status])}</span></button>)}
+      {activities.map(activity => <button key={activity.id} type="button" role="menuitem" disabled className="session-action session-action--delegation">
+        <Bot size={15} aria-hidden="true" /><span className="session-action-label">
+          {displayLabel(activity.title || "") || t("Subagent delegation")}
+          <span className="block text-[10px] text-slate-400">{t(activityLabels[activity.phase])}</span>
+        </span><span className="text-[10px] text-slate-400">{t("Details unavailable")}</span>
+      </button>)}
     </div> : null}
   </div>;
 }

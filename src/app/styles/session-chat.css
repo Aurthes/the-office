@@ -255,6 +255,7 @@
 .session-action--return:not(:disabled):hover { background: #3b3529; border-color: #c5a16d80; }
 .session-action:not(:disabled):active { background: #1c2831; box-shadow: inset 0 1px 4px #00000030; }
 .session-action:disabled { opacity: .44; cursor: not-allowed; box-shadow: none; }
+.session-action--delegation:disabled { opacity: 1; cursor: default; }
 .session-actions-desktop {
   display: flex; align-items: center; gap: 8px; min-height: 38px; margin: 8px 2px 0; padding: 7px 9px;
   border: 1px solid #ffffff14; border-radius: 4px; background: #ffffff04; color: #a9c0cc;

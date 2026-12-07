@@ -9,6 +9,7 @@ const { referenceForPath } = require("./codex-session-assets");
 const { AntigravityAcpClient } = require("./antigravity-acp-client");
 const { unavailable } = require("./office-session-runtime");
 
+const MAX_SUBAGENT_ACTIVITIES = 20;
 const stopReasons = new Set(["end_turn", "cancelled", "max_tokens", "max_turn_requests", "refusal"]);
 const features = Object.freeze({ dictation: false, dictationHTTP: false, voice: false,
   prediction: false, composer: false, chatReferences: false });
@@ -66,6 +67,7 @@ class AntigravitySessionRuntime {
     const state = { file, nativeId: stored.nativeId, items, epoch: stored.epoch || crypto.randomUUID(),
       version: items.reduce((version, item) => Math.max(version, item.version || 0), 0) + 1,
       stopped: Boolean(stored.stopped || uncertain), stopVersion: 0, turn: null, approvals: new Map(),
+      subagentActivities: new Map((stored.subagentActivities || []).map(activity => [activity.id, activity])),
       turnStatus: uncertain ? "failed" : stored.turnStatus,
       error: uncertain ? "Office restarted before the previous turn was confirmed. It was not resent." : stored.error };
     for (const item of items) {
@@ -79,7 +81,8 @@ class AntigravitySessionRuntime {
     fs.mkdirSync(this.directory, { recursive: true, mode: 0o700 });
     const next = state.file + ".tmp";
     fs.writeFileSync(next, JSON.stringify({ nativeId: state.nativeId, epoch: state.epoch, items: state.items,
-      turnStatus: state.turnStatus, error: state.error, stopped: state.stopped }), { mode: 0o600, flush: true });
+      turnStatus: state.turnStatus, error: state.error, stopped: state.stopped,
+      subagentActivities: [...state.subagentActivities.values()] }), { mode: 0o600, flush: true });
     fs.renameSync(next, state.file);
   }
   update(row, state, roster = false) {
@@ -93,7 +96,7 @@ class AntigravitySessionRuntime {
   capabilities() {
     const enabled = this.ready();
     return { send: enabled, stop: enabled, queue: enabled, approvals: enabled,
-      nativeConversationTools: false, queueWhenIdle: true, schedules: enabled, voice: false, dictation: false };
+      nativeConversationTools: false, subagents: true, queueWhenIdle: true, schedules: enabled, voice: false, dictation: false };
   }
   admissionState(id) { return { stop: this.data(this.store.get(id)).stopVersion, generation: this.wire }; }
   async requireInputAccount() { if (!this.ready()) throw unavailable("Antigravity on this host"); }
@@ -411,8 +414,26 @@ class AntigravitySessionRuntime {
       if (!item) return;
       if (typeof update.title === "string") item.content = update.title.slice(0, 1000);
       if (update.status === "completed" || update.status === "failed") item.status = update.status;
+      this.observeDelegation(row, state, item, update);
       item.version = version; this.update(row, state);
     }
+  }
+  listSubagents({ threadId }) {
+    const state = this.data(this.store.get(threadId));
+    return { threadId, agents: [], activities: [...state.subagentActivities.values()] };
+  }
+  observeDelegation(row, state, item, update) {
+    const activities = state.subagentActivities, previous = activities.get(item.id);
+    if (!previous && (update.sessionUpdate !== "tool_call" || update.name !== "invoke_subagent")) return;
+    // These phases describe the parent's delegation call, never a child process.
+    const phase = update.status === "completed" ? "callFinished" : update.status === "failed" ? "callFailed" : "requested";
+    if (previous && (previous.phase !== "requested" || phase === "requested")) return;
+    const role = update.rawInput?.Role;
+    const title = previous?.title || (typeof role === "string" ? role.slice(0, 120) : "");
+    const activity = { id: item.id, title, phase };
+    activities.set(item.id, activity);
+    if (activities.size > MAX_SUBAGENT_ACTIVITIES) activities.delete(activities.keys().next().value);
+    this.publish({ type: "subagentActivity", threadId: row.id, activity });
   }
   async closeSession(row) {
     const state = this.sessions.get(row.id), client = this.joined.get(row.id);
