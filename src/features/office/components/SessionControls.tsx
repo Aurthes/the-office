@@ -306,7 +306,7 @@ export function SessionControls({ client, threadId, runtimeLabel, active = true,
       } catch (cause) {
         if (!stopped && subscriptionId === id) {
           setState(null);
-          setStreamError({ kind: "subscription", message: cause instanceof Error ? cause.message : "Could not open the Codex session" });
+          setStreamError({ kind: "subscription", message: cause instanceof Error ? cause.message : "Could not open the session" });
         }
       } finally {
         pending = false;
@@ -476,7 +476,7 @@ export function SessionControls({ client, threadId, runtimeLabel, active = true,
     {state?.questions?.map(request => <SessionQuestions key={threadId + request.requestId} client={client} threadId={threadId} request={request} />)}
     {!inputDisabled ? composer.menu : null}
     <div className="relative">
-    <MentionsInput inputRef={setInputRef} inputComponent={ComposerTextarea} aria-label={t("Send to session")} aria-description={suggestedText ? t("Suggested next message. Use the Apply button or Tab to edit, or Send to submit.") : undefined} placeholder={suggestedText || t("Continue this Codex session…")} rows={1} value={text} onMentionsChange={event => { setText(event.value); composer.onSelect(); }} onChange={event => { if (!composer.references.length) { setText(event.target.value); composer.onSelect(); } }} onSelect={composer.onSelect} onKeyDown={event => {
+    <MentionsInput inputRef={setInputRef} inputComponent={ComposerTextarea} aria-label={t("Send to session")} aria-description={suggestedText ? t("Suggested next message. Use the Apply button or Tab to edit, or Send to submit.") : undefined} placeholder={suggestedText || t("Continue this session…")} rows={1} value={text} onMentionsChange={event => { setText(event.value); composer.onSelect(); }} onChange={event => { if (!composer.references.length) { setText(event.target.value); composer.onSelect(); } }} onSelect={composer.onSelect} onKeyDown={event => {
       if (composer.handleKeyDown(event)) return;
       if (suggestedText && !event.nativeEvent.isComposing && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey) {
         if (event.key === "Tab") { event.preventDefault(); acceptPrediction(); return; }

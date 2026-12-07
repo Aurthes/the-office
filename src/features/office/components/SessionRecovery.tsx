@@ -13,7 +13,7 @@ export type RecoveryState = {
 export type SessionStreamError = { kind: "transport" | "subscription"; message: string };
 
 export function recoveryLabel(state: RecoveryState | null, streamError: SessionStreamError | null = null) {
-  if (streamError) return streamError.kind === "transport" ? "Office connection problem" : "Could not open the Codex session";
+  if (streamError) return streamError.kind === "transport" ? "Office connection problem" : "Could not open the session";
   if (state?.retryAt) return state.retrying ? "Office · Retrying the session…" : "Office · Waiting to retry";
   if (state?.retryExhausted) return "Office · Automatic retry failed";
   if (state?.modelRecovery) {

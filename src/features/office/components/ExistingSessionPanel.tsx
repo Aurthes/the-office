@@ -44,6 +44,13 @@ type HistoryPage = { conversationVersion?: number; pageVersion?: number; nextPag
 type LoadMode = "latest" | "older" | "sync";
 const BOTTOM_TOLERANCE = 1;
 const bottom = (node: HTMLDivElement) => Math.max(0, node.scrollHeight - node.clientHeight);
+function mergeMessage(previous: Message, current: Message): Message {
+  // Stream items arrive fully reconstructed. An absent receipt state on the
+  // current item clears the prior pending state, while other history metadata
+  // can be retained when the live projection omits it.
+  return { ...previous, ...current, delivery: current.delivery, deliveryError: current.deliveryError };
+}
+
 function reconcileLocalSends(messages: Message[]) {
   const received = new Set(messages.filter(message => message.role === "user" && !message.delivery && message.clientId).map(message => message.clientId));
   return messages.filter(message => !message.delivery || !received.has(message.clientId));
@@ -197,7 +204,7 @@ export function ExistingSessionPanel({ client, threadId, active = true, onReturn
       const next = [...previous];
       for (const item of items) {
         const index = next.findIndex(message => message.id === item.id);
-        if (index < 0) next.push(item); else next[index] = { ...next[index], ...item };
+        if (index < 0) next.push(item); else next[index] = mergeMessage(next[index], item);
       }
       return items.some(item => item.role === "user" && item.clientId) ? reconcileLocalSends(next) : next;
     });
@@ -320,7 +327,7 @@ export function ExistingSessionPanel({ client, threadId, active = true, onReturn
             const ids = new Set(result.messages.map(message => message.id));
             const page = result.messages.map(message => {
               const live = liveItems.current.get(message.id);
-              return live && (live.status === "completed" || live.content.length > message.content.length) ? { ...message, ...live } : message;
+              return live && (live.status === "completed" || live.content.length > message.content.length) ? mergeMessage(message, live) : message;
             });
             // A bounded history read can lag behind received live messages.
             // Sync adds canonical entries; absence from that page is not deletion.
@@ -379,6 +386,7 @@ export function ExistingSessionPanel({ client, threadId, active = true, onReturn
     if (externalSends.some(item => item.delivery === "accepted" || item.delivery === "unknown")) onHistorySync();
   }, [client, externalSends, onHistorySync, onSendState, threadId]);
 
+  const runtimeLabel = data?.runtimeLabel ?? (data?.runtime === "office" ? "Codex" : undefined);
   const nativeTools = data?.capabilities?.nativeConversationTools !== false;
   const sessionName = agentName || data?.name || "";
   const rename = async (name: string) => {
@@ -476,13 +484,13 @@ export function ExistingSessionPanel({ client, threadId, active = true, onReturn
       {loaded && messages.length === 0 ? <p className="text-center text-xs text-white/50">{t("No chat text on this page (tool activity omitted).")}{olderCursor ? t("Scroll up or use the button above to load older messages.") : ""}</p> : null}
       {retired.map((segment, index) => <div key={segment.version} data-history-version={segment.version} className="space-y-3">
         <SessionVoiceHistory messages={segment.messages} currentBoundaryId={null} currentCallId={null} />
-        <SessionTranscript messages={segment.messages} onOpenQuestion={openQuestion} />
+        <SessionTranscript runtimeLabel={runtimeLabel} messages={segment.messages} onOpenQuestion={openQuestion} />
         <p className="border-y border-white/10 py-2 text-center text-[10px] text-white/45" aria-label={t("Context refreshed")}>
           {t("Context refreshed")} · v{segment.version} → v{retired[index + 1]?.version ?? visibleVersion} · {t("Earlier messages are read-only and are not in the current model context")}
         </p>
       </div>)}
       <SessionVoiceHistory messages={messages} currentBoundaryId={voice?.threadId === threadId && voice.visible ? voice.boundaryId : null} currentCallId={voice?.threadId === threadId && voice.visible ? voice.nativeCallId : null} />
-      <SessionTranscript onRunShell={active && connected && data?.id === threadId && data.controlsAvailable && data.terminalAvailable ? runShell : undefined} messages={messages} activeTurnId={activeTurnId} recoveryStatus={recoveryStatus} workActivity={workActivity} onForkFrom={onFork && nativeTools ? lastTurnId => onFork(undefined, lastTurnId) : undefined} forkDisabled={forkDisabled || !data?.controlsAvailable} onOpenQuestion={openQuestion} />
+      <SessionTranscript runtimeLabel={runtimeLabel} onRunShell={active && connected && data?.id === threadId && data.controlsAvailable && data.terminalAvailable ? runShell : undefined} messages={messages} activeTurnId={activeTurnId} recoveryStatus={recoveryStatus} workActivity={workActivity} onForkFrom={onFork && nativeTools ? lastTurnId => onFork(undefined, lastTurnId) : undefined} forkDisabled={forkDisabled || !data?.controlsAvailable} onOpenQuestion={openQuestion} />
       {data?.capabilities?.queue !== false ? <SessionInbox key={threadId} client={client} threadId={threadId} nativeClientIds={messages.filter(message => !message.delivery && message.clientId).map(message => message.clientId!)} /> : null}
       </div>
     </div>

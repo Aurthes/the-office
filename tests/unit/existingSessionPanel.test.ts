@@ -572,3 +572,43 @@ it("places the active subagent menu beside Workspace, removes only Focus entry a
   expect(workspace.compareDocumentPosition(subagents) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Focus mode" })).toBeNull(); expect(screen.getByText("Extra header")).toBeTruthy();
 });
+
+it("replaces live receipt state for the same message and reconciles only its exact local send", async () => {
+  const events = sessionEvents();
+  let subscriptionId = "", clientId = "";
+  const call = vi.fn(async (method: string, params: unknown) => {
+    if (method === "session.inspect") return { ...metadata(), controlsAvailable: true };
+    if (method === "session.history") return { threadId: "original", messages: [], nextCursor: null };
+    if (method === "session.subscribe") subscriptionId = (params as { subscriptionId: string }).subscriptionId;
+    if (method === "session.send") {
+      clientId = (params as { requestId: string }).requestId;
+      return { status: "submitted", turnId: "turn-1" };
+    }
+    return {};
+  });
+  const onExternalReceipt = vi.fn();
+  render(React.createElement(ExistingSessionPanel, { client: { call, onEvent: events.onEvent }, threadId: "original", onExternalReceipt }));
+  await waitFor(() => expect(subscriptionId).not.toBe(""));
+  const push = (version: number, items: unknown[]) => act(async () => events.emit({ event: "session.stream",
+    payload: { connected: true, version, threadId: "original", subscriptionId, activeTurnId: null, approvals: [], items } }));
+  await push(1, []);
+  fireEvent.change(screen.getByRole("textbox", { name: "Send to session" }), { target: { value: "Recall the marker" } });
+  fireEvent.click(screen.getByRole("button", { name: /^Send$/ }));
+  await waitFor(() => expect(clientId).not.toBe(""));
+  const input = { id: "turn-1:user-1", clientId, turnId: "turn-1", content: "Recall the marker", role: "user" };
+  const failed = { ...input, id: "turn-1:other", clientId: "other-send", delivery: "failed", deliveryError: "Explicit rejection" };
+  const unknown = { ...input, id: "turn-1:unknown", clientId: "unknown-send", content: "Uncertain request", delivery: "unknown" };
+  await push(2, [{ ...input, delivery: "sending", status: "inProgress" }, failed, unknown]);
+  expect(screen.getAllByText("Waiting for receipt…").length).toBeGreaterThan(0);
+  expect(onExternalReceipt).not.toHaveBeenCalled();
+
+  await push(3, [{ ...input, status: "completed" }, { id: "turn-1:answer", turnId: "turn-1", role: "assistant", content: "MARKER" }]);
+  expect(screen.getByText("MARKER")).toBeVisible();
+  expect(screen.getByText("Native accepted", { exact: true }).closest("article")).toHaveAttribute("data-message-id", input.id);
+  expect(screen.queryByText("Waiting for receipt…")).toBeNull();
+  expect(screen.getAllByText("Recall the marker", { exact: true })).toHaveLength(2); // Accepted input and independent rejection.
+  expect(screen.getByText(/Explicit rejection/)).toBeVisible();
+  expect(screen.getByText(/Delivery not confirmed/)).toBeVisible();
+  expect(onExternalReceipt).toHaveBeenCalledExactlyOnceWith("original", clientId);
+  expect(call.mock.calls.filter(([method]) => method === "session.send")).toHaveLength(1);
+});

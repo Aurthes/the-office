@@ -235,7 +235,7 @@ describe("shared-session composer", () => {
   it("shows a session open failure and enables the same composer after retrying", async () => {
     const call = vi.fn().mockRejectedValueOnce(new Error("Required MCP unavailable")).mockResolvedValue(snapshot);
     render(React.createElement(SessionControls, { client: { call }, threadId: "cold-original", onItems: vi.fn() }));
-    await screen.findAllByText("Could not open the Codex session");
+    await screen.findAllByText("Could not open the session");
     expect(screen.queryByText("Office connection problem")).toBeNull();
     expect(screen.getByText("Required MCP unavailable")).toBeInTheDocument();
     expect(screen.queryByText("Connecting to Codex…")).toBeNull();
