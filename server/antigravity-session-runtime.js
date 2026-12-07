@@ -61,6 +61,12 @@ function resource(name, text, mimeType = "text/plain") {
   return { type: "resource", resource: { uri: `file:///office/${encodeURIComponent(name)}`, mimeType, text } };
 }
 
+function defaultAccessMode(row, choices = []) {
+  if (row.antigravityAccessMode) return row.antigravityAccessMode;
+  if (row.settings?.accessMode !== ":read-only" && choices.some(choice => choice.id === "auto")) return "auto";
+  return null;
+}
+
 class AntigravitySessionRuntime {
   id = "antigravity";
   label = "Antigravity";
@@ -166,7 +172,7 @@ class AntigravitySessionRuntime {
       modelAvailable: catalog.models.length > 0, accessAvailable: catalog.access.choices.length > 0,
       current: { model: row.antigravityModel ?? null, effort: row.antigravityEffort ?? null, accessMode: row.antigravityAccessMode ?? null },
       effective: { model: native?.model ?? null, effort: native?.thought.selected?.id ?? null, accessMode: native?.access.selected?.id ?? null },
-      defaults: { model: catalog.current, accessMode: catalog.access.selected?.id ?? null }, nativeMode: native?.mode ?? null,
+      defaults: { model: catalog.current, accessMode: defaultAccessMode(row, catalog.access.choices) ?? catalog.access.selected?.id ?? null }, nativeMode: native?.mode ?? null,
     };
   }
   joinedSettings(id) {
@@ -226,6 +232,7 @@ class AntigravitySessionRuntime {
         if (confirmed.model !== model || confirmed.thought.selected?.id !== effort) throw new Error("Antigravity did not confirm the selected Thinking Level. No prompt was sent.");
       }
     }
+    if (accessMode === undefined) accessMode = defaultAccessMode(row, state.nativeSettings?.access.choices || []);
     if (accessMode) {
       if (!state.nativeSettings?.access.choices.some(choice => choice.id === accessMode)) throw new Error("This permission mode is no longer available. No prompt was sent.");
       if (state.nativeSettings.access.selected?.id !== accessMode) {
@@ -538,6 +545,8 @@ class AntigravitySessionRuntime {
       const decisions = [options.some(o => o.kind === "reject_once") ? "decline" : "cancel"];
       if (subject && title.length <= 2000 && detail.length <= 4000 && options.some(o => o.kind === "allow_once")) decisions.unshift("accept");
       state.approvals.set(requestId, { id: frame.id, options, ui: { requestId, method: "runtime/toolPermission",
+        summary: { ...(typeof params.toolCall?.name === "string" ? { tool: params.toolCall.name } : {}),
+          message: subject || "Antigravity did not identify this tool request." },
         params: { message: subject || "Antigravity did not identify this tool request." }, details: detail === "null" ? undefined : detail.slice(0, 4000), supported: true, decisions } });
       this.update(row, state, true); return;
     }

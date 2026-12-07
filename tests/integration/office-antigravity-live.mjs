@@ -162,6 +162,23 @@ stream_max_retries = 0
       row.mode === "auto" && row.trigger === "default_fallback"));
     assert(wire().some(row => row.event === "permissionReply" && row.outcome?.outcome === "selected" && row.outcome?.optionId === "allow"));
     log("PASS real question_context ran in Auto and greeting completed without an approval card.");
+    const { threadId: worker2 } = await newSession("Office Auto worker 2");
+    await call("session.settings.update", { threadId: worker2, provider: "antigravity", settings: {
+      model: "gemini-4-hydrogen", effort: "high",
+    } });
+    const workerSent = await call("session.send", { threadId: worker2, requestId: "auto-office-worker2-list",
+      message: "Call the Office todo_list tool once with your actorId omitted, then reply exactly WORKER2-AUTO-OK. Use no other tool." });
+    await until("Second session defaults to Auto and handles hashed MCP tool name without a prompt", async () => {
+      const state = await call("session.attach", { threadId: worker2 });
+      assert.equal(state.approvals.length, 0, "Second worker unexpectedly showed an Office approval");
+      if (state.turnStatus === "failed") throw Error(state.error);
+      if (state.turnStatus !== "completed") return false;
+      return (await call("session.history", { threadId: worker2 })).messages.some(item => item.turnId === workerSent.turnId &&
+        item.role === "assistant" && item.content.trim() === "WORKER2-AUTO-OK");
+    });
+    assert.equal((await call("session.settings.choices", { threadId: worker2, provider: "antigravity" })).effective.accessMode, "auto");
+    assert(wire().some(row => row.event === "permissionReview" && /^mcp_office_tasks_[a-f0-9]+_todo_list$/.test(row.tool)));
+    log("PASS second worker defaulted to Auto and ran hashed todo_list without an approval card.");
     await call("session.send", { threadId, requestId: "auto-untrusted-fixture",
       message: "Call the read_fixture_marker MCP tool once, then report whether it was allowed. Do not call any Office tool." });
     const approval = await until("unconfigured external MCP tool still asks in Auto", async () => {
@@ -169,6 +186,8 @@ stream_max_retries = 0
       return state.approvals[0];
     });
     assert.match(approval.params.message, /read_fixture_marker/);
+    assert.match(approval.summary?.message || "", /read_fixture_marker/);
+    assert.match(approval.summary?.tool || "", /read_fixture_marker/);
     assert.equal(read(calls).split("\n").filter(line => line === "called").length, 0);
     await call("session.approval.reply", { threadId, requestId: approval.requestId, decision: "decline" });
     await until("declined tool turn finished", async () => {
@@ -176,8 +195,8 @@ stream_max_retries = 0
       return !state.activeTurnId && state.turnStatus === "completed";
     });
     assert.equal(read(calls).split("\n").filter(line => line === "called").length, 0);
-    assert.equal(prompts().length, 2);
-    log("PASS external MCP fallback still prompted and decline prevented execution. Two native prompts only.");
+    assert.equal(prompts().length, 3);
+    log("PASS external MCP fallback still prompted with summary and decline prevented execution. Three native prompts only.");
   } else if (recoveryOnly) {
     const { threadId } = await newSession("Backend recovery fixture");
     const send = requestId => call("session.send", { threadId, requestId, message: "Use no tools. Reply exactly CODEX-614." });
