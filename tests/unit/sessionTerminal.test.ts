@@ -234,7 +234,7 @@ it.each([false, true])("consumes a clicked command once after running readiness,
     return snapshot;
   });
   let pending = true;
-  const request = { threadId: 'A', command: "  printf '你好'\nprintf '%s' '$x'  ", claim: vi.fn(() => { const value = pending; pending = false; return value; }), cancel: () => { pending = false; } };
+  const request = { threadId: 'A', command: "  printf '你好'\nprintf '%s' '$x'  ", isPending: () => pending, claim: vi.fn(() => { const value = pending; pending = false; return value; }), cancel: () => { pending = false; } };
   render(createElement(SessionTerminal, { client: { call, onStatus: handler => { status = handler; return () => {}; } }, threadId: 'A', commandRequest: request }));
   await act(async () => {});
   if (!existing) {
@@ -258,7 +258,7 @@ it.each(['switch', 'disconnect'])("cancels pending command on %s without reconne
   const snapshot = { handle: 'running', running: true, exitCode: null, offset: 0, dataBase64: '' };
   const call = vi.fn(async () => snapshot).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
   const client = { call, onStatus: (handler: typeof status) => { status = handler; return () => {}; } };
-  const request = { threadId: 'A', command: 'echo never', claim: () => { const result = pending; pending = false; return result; }, cancel: () => { pending = false; } };
+  const request = { threadId: 'A', command: 'echo never', isPending: () => pending, claim: () => { const result = pending; pending = false; return result; }, cancel: () => { pending = false; } };
   const view = render(createElement(SessionTerminal, { client, threadId: 'A', commandRequest: request }));
   await act(async () => {});
   if (mode === 'switch') view.rerender(createElement(SessionTerminal, { client, threadId: 'B', commandRequest: request }));
@@ -283,7 +283,7 @@ it("reopens an already visible exited terminal for a new click and never replays
   await act(async () => status('connected'));
   const before = call.mock.calls.filter(([m]) => m === 'session.terminal.start').length;
   let pending = true;
-  const request = { threadId: 'A', command: 'printf ok', claim: () => { const value = pending; pending = false; return value; }, cancel: () => { pending = false; } };
+  const request = { threadId: 'A', command: 'printf ok', isPending: () => pending, claim: () => { const value = pending; pending = false; return value; }, cancel: () => { pending = false; } };
   view.rerender(createElement(SessionTerminal, { client, threadId: 'A', commandRequest: request }));
   await act(async () => {});
   expect(call.mock.calls.filter(([m]) => m === 'session.terminal.start')).toHaveLength(before + 1);
@@ -292,7 +292,9 @@ it("reopens an already visible exited terminal for a new click and never replays
   expect(call.mock.calls.filter(([m]) => m === 'session.terminal.write')).toHaveLength(1);
 });
 
-it("opens the current Workspace Terminal from the assistant fence without granting user or tool output authority", async () => {
+it.each(["running", "empty", "cancelled"] as const)("Run from an assistant fence uses the workspace terminal exactly once (%s)", async mode => {
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(mode !== "cancelled");
+  let shell = mode === "running" ? { handle: "owned", running: true, exitCode: null, offset: 0, dataBase64: "" } : null;
   const { ExistingSessionPanel } = await import('@/features/office/components/ExistingSessionPanel');
   const content = "```sh\nprintf '你好'\n```";
   const call = vi.fn(async (method: string) => {
@@ -300,7 +302,8 @@ it("opens the current Workspace Terminal from the assistant fence without granti
     if (method === 'session.history') return { threadId: 'A', nextCursor: null, messages: [
       { id: 'u', role: 'user', content }, { id: 'a', role: 'assistant', phase: 'final_answer', content }, { id: 't', role: 'tool', content },
     ] };
-    if (method === 'session.terminal.subscribe') return { handle: 'owned', running: true, exitCode: null, offset: 0, dataBase64: '' };
+    if (method === 'session.terminal.subscribe') return shell;
+    if (method === 'session.terminal.start') shell = { handle: 'new-shell', running: true, exitCode: null, offset: 0, dataBase64: '' };
     return {};
   });
   const onOpenWorkspace = vi.fn();
@@ -311,9 +314,18 @@ it("opens the current Workspace Terminal from the assistant fence without granti
   fireEvent.click(button);
   expect(onOpenWorkspace).toHaveBeenCalledOnce();
   await waitFor(() => expect(screen.getByRole('tab', { name: 'Terminal' })).toHaveAttribute('aria-selected', 'true'));
+  if (mode !== "running") await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+  else expect(confirm).not.toHaveBeenCalled();
+  if (mode === "cancelled") {
+    expect(call.mock.calls.filter(([m]) => ["session.terminal.start", "session.terminal.write"].includes(m))).toHaveLength(0);
+    confirm.mockRestore(); return;
+  }
   await waitFor(() => expect(call.mock.calls.filter(([m]) => m === 'session.terminal.write')).toHaveLength(1));
   const params = (call.mock.calls.find(([m]) => m === 'session.terminal.write') as unknown as [string, { threadId: string; handle: string; dataBase64: string }])[1];
-  expect(params.threadId).toBe('A'); expect(params.handle).toBe('owned');
+  expect(params.threadId).toBe('A'); expect(params.handle).toBe(mode === "running" ? "owned" : "new-shell");
   expect(new TextDecoder().decode(Uint8Array.from(atob(params.dataBase64), c => c.charCodeAt(0)))).toBe("printf '你好'\r");
-  expect(call.mock.calls.filter(([m]) => m === 'session.terminal.start')).toHaveLength(0);
+  const starts = call.mock.calls.filter(([m]) => m === 'session.terminal.start');
+  if (mode === "running") expect(starts).toHaveLength(0);
+  else expect(starts).toEqual([["session.terminal.start", { threadId: "A", handle: undefined, confirmLocalShell: true }]]);
+  confirm.mockRestore();
 });
