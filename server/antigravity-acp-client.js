@@ -3,6 +3,7 @@
 const os = require("node:os");
 const { spawn } = require("node:child_process");
 const { createInterface } = require("node:readline");
+const OFFICE_CLOSED_REQUEST = "Office disconnected before the previous request was confirmed. It was not resent.";
 
 // Use agy's normal login store, not Office credentials or ambient API keys.
 function antigravityEnvironment() {
@@ -64,7 +65,7 @@ class AntigravityAcpClient {
   notify(method, params) { this.write({ method, params }); }
   answer(id, result) { this.write({ id, result }); }
   reject(id) { this.write({ id, error: { code: -32601, message: "Not supported by Office" } }); }
-  async close() { this.disconnect(new Error("Office is stopping")); await this.exited; }
+  async close() { this.disconnect(new Error(OFFICE_CLOSED_REQUEST)); await this.exited; }
 }
 
-module.exports = { AntigravityAcpClient, antigravityEnvironment };
+module.exports = { AntigravityAcpClient, antigravityEnvironment, OFFICE_CLOSED_REQUEST };

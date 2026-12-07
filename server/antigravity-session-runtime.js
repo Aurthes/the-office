@@ -7,7 +7,7 @@ const crypto = require("node:crypto");
 const { TextDecoder } = require("node:util");
 const { resolveUpload, MAX_ATTACHMENTS } = require("./codex-session-uploads");
 const { referenceForPath } = require("./codex-session-assets");
-const { AntigravityAcpClient } = require("./antigravity-acp-client");
+const { AntigravityAcpClient, OFFICE_CLOSED_REQUEST } = require("./antigravity-acp-client");
 const { readAntigravityQuota } = require("./antigravity-quota");
 const { unavailable } = require("./office-session-runtime");
 const { autoOfficePermission } = require("./office-tool-permissions");
@@ -96,7 +96,8 @@ class AntigravitySessionRuntime {
       stopped: Boolean(stored.stopped || uncertain), stopVersion: 0, turn: null, approvals: new Map(),
       subagentActivities: new Map((stored.subagentActivities || []).map(activity => [activity.id, activity])),
       turnStatus: uncertain ? "failed" : stored.turnStatus,
-      error: uncertain ? "Office restarted before the previous turn was confirmed. It was not resent." : stored.error };
+      error: uncertain ? "Office restarted before the previous turn was confirmed. It was not resent." :
+        stored.error === "Office is stopping" ? OFFICE_CLOSED_REQUEST : stored.error };
     for (const item of items) {
       if (item.status === "inProgress") item.status = "failed";
       if (item.delivery === "sending") item.delivery = "unknown";
