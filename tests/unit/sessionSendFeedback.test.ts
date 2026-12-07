@@ -129,8 +129,9 @@ it("marks explicit refusal and retains the exact body and attachment for a delib
   fireEvent.change(f.input, { target: { value: "Retain this body" } });
   await waitFor(() => expect(screen.getByRole("button", { name: "Steer" })).toBeEnabled());
   fireEvent.click(screen.getByRole("button", { name: "Steer" }));
-  await act(async () => f.sends[0].gate.reject(Object.assign(new Error("Invalid request"), { code: "INVALID_REQUEST" })));
-  expect(screen.getByText(/Message rejected · Draft and attachments kept/)).toBeInTheDocument();
+  await act(async () => f.sends[0].gate.reject(Object.assign(new Error("Nothing was sent; keep your draft."), { code: "SESSION_SEND_NOT_DISPATCHED" })));
+  expect(screen.getByText(/Message rejected · Draft and attachments kept.*Nothing was sent/)).toBeInTheDocument();
+  expect(screen.queryByText(/Delivery not confirmed/)).not.toBeInTheDocument();
   expect(f.input).toHaveValue("Retain this body");
   expect(within(screen.getByLabelText("Session history")).getByText("evidence.txt")).toBeInTheDocument();
   expect(f.sends).toHaveLength(1);

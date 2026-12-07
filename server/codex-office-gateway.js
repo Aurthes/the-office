@@ -804,7 +804,15 @@ wss.on("connection", (ws, req) => {
         if (frame.params?.threadId) stream.changed(frame.params.threadId);
       }
       send({ type: "res", id: frame.id, ok: true, payload: result });
-    } catch (error) { send({ type: "res", id: frame.id, ok: false, error: { code: ["SESSION_REFRESHING", "SESSION_REFRESH_CANCELLED", "SESSION_REFRESH_INVALID", "SESSION_VERSION_CHANGED", "RUNTIME_FEATURE_UNAVAILABLE", "INVALID_PARAMS", "USER_SEND_CONFLICT"].includes(error.code) ? error.code : "UNAVAILABLE", message: error.message } }); }
+    } catch (error) {
+      // Only an explicit pre-dispatch refusal of a human send proves it was
+      // not sent. Unknown replies and the durable saved-send path stay as-is.
+      const unsent = frame.method === "session.send" && !Object.hasOwn(frame.params || {}, "actorId") &&
+        error.nativeDispatchPrevented === true;
+      const code = unsent ? "SESSION_SEND_NOT_DISPATCHED" :
+        ["SESSION_REFRESHING", "SESSION_REFRESH_CANCELLED", "SESSION_REFRESH_INVALID", "SESSION_VERSION_CHANGED", "RUNTIME_FEATURE_UNAVAILABLE", "INVALID_PARAMS", "USER_SEND_CONFLICT"].includes(error.code) ? error.code : "UNAVAILABLE";
+      send({ type: "res", id: frame.id, ok: false, error: { code, message: error.message } });
+    }
   });
   ws.on("close", () => { clients.delete(ws); voice.disconnected(ws); stream.disconnected(ws); terminal.disconnected(ws); }); ws.on("error", () => { clients.delete(ws); voice.disconnected(ws); stream.disconnected(ws); terminal.disconnected(ws); });
 });
