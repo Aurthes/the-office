@@ -7,6 +7,9 @@ const { createInterface } = require("node:readline");
 const { clipText } = require("./codex-session-items");
 const { unavailableContext } = require("./office-runtime-handoff");
 
+// Both versions were verified from real, closed Office app-server rollouts.
+const supportedRolloutVersions = new Set(["0.166.0", "0.173.0"]);
+
 // Read only the exact Office-owned rollout. The file's own CLI version, not
 // today's installed binary, must match a known public-item record schema.
 async function coldCodexHistory(home, binding) {
@@ -28,7 +31,7 @@ async function coldCodexHistory(home, binding) {
     const { type, payload, timestamp } = JSON.parse(line);
     if (type === "session_meta" && !identity) {
       identity = payload.id;
-      if (identity !== id || payload.cli_version !== "0.166.0") throw unavailableContext();
+      if (identity !== id || !supportedRolloutVersions.has(payload.cli_version)) throw unavailableContext();
     }
     if (type === "compacted" || type === "event_msg" && ["thread_rolled_back", "context_compacted"].includes(payload.type)) throw unavailableContext();
     if (type !== "event_msg") continue;
