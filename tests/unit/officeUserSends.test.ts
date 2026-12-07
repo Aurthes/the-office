@@ -73,3 +73,44 @@ it('keeps set-aside input durable and reconcilable without admitting it for repl
  reopened.echo('a', 'earlier');
  expect(reopened.journal.summary('a')).toMatchObject({ reviewCount: 0, dismissedCount: 0 });
 });
+
+it('drops only a discarded recovery copy, keeps its identity across restart and recognizes exact late history', () => {
+ const f = fixture();
+ const body = { ...payload('discard-only-secret'), attachments: ['attachment-ref'], references: [] };
+ f.journal.admit('a', 'discard-me', body, { epoch: '0', nativeThreadId: 'native-thread' });
+ f.journal.dispatch('a', 'discard-me', 'turn-1', 'native-thread');
+ f.journal.remember('a', 'discard-me', [{ uid: 'discard-me', sourceKind: 'human', payload: body }], { epoch: '0', nativeThreadId: 'native-thread' });
+ f.journal.unknown('a', 'discard-me');
+ f.journal.dismiss('a', 'discard-me');
+ f.journal.admit('a', 'keep', payload('other'), { epoch: '0' });
+ f.journal.unknown('a', 'keep');
+ const changed = vi.spyOn(f.journal, 'changed');
+ expect(f.journal.discard('a', 'discard-me')).toMatchObject({ count: 1, reviewCount: 1, dismissedCount: 0 });
+ expect(changed).toHaveBeenLastCalledWith('a', 'discard');
+ const reopened = fixture(f.directory, 'new-process');
+ expect(reopened.journal.list('a').items.map((item: {id:string}) => item.id)).toEqual(['keep']);
+ expect(reopened.journal.read('a', 'keep').payload.message).toBe('other');
+ expect(reopened.journal.get('a', 'discard-me')).toMatchObject({ state: 'discarded', turnId: 'turn-1', nativeThreadId: 'native-thread' });
+ expect(fs.readFileSync(f.journal.file, 'utf8')).not.toMatch(/discard-only-secret|attachment-ref/);
+ expect(() => reopened.journal.read('a', 'discard-me')).toThrow(/no longer available/);
+ expect(() => reopened.journal.receipt(reopened.journal.check('a', 'discard-me', body))).toThrow(/discarded/);
+ expect(() => reopened.journal.check('a', 'discard-me', payload('different'))).toThrow(/different content/);
+ expect(() => reopened.journal.discard('another', 'discard-me')).toThrow(/another session/);
+ reopened.journal.discard('a', 'discard-me');
+ reopened.journal.observe('a', [{ role: 'user', clientId: 'discard-me', turnId: 'wrong-turn' }], '0', 'native-thread');
+ expect(reopened.journal.get('a', 'discard-me').state).toBe('discarded');
+ reopened.journal.observe('a', [{ role: 'user', clientId: 'discard-me', turnId: 'turn-1' }], '0', 'native-thread');
+ expect(reopened.journal.get('a', 'discard-me')).toMatchObject({ state: 'confirmed', discardedAt: expect.any(Number) });
+ expect(() => reopened.journal.receipt(reopened.journal.check('a', 'discard-me', body))).toThrow(/discarded/);
+ expect(reopened.journal.summary('a').count).toBe(1);
+});
+
+it('excludes queued and healthy in-flight input from discard', () => {
+ const f = fixture();
+ f.journal.queue('a', 'queued', payload(), 'operation', { epoch: '0' });
+ f.journal.admit('a', 'live', payload(), { epoch: '0' });
+ f.journal.dispatch('a', 'live', 'active-turn', 'native-thread');
+ expect(f.journal.list('a').items.every((row: {canDiscard:boolean}) => !row.canDiscard)).toBe(true);
+ expect(() => f.journal.discard('a', 'queued')).toThrow(/not eligible/);
+ expect(() => f.journal.discard('a', 'live')).toThrow(/not eligible/);
+});
