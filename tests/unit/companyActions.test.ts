@@ -221,38 +221,17 @@ it("does not duplicate a session when refreshing the created employee fails", as
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 });
 
-describe("manual runtime recovery", () => {
-  const unavailable = { target: { id: "codex", ready: false }, draining: [], error: "Backend failed to start" };
-  const runtimeView = (gatewayConnected: boolean, draining: { id: string }[] = []) => {
-    const call = vi.fn(async (method: string, _params: unknown) => method === "office.runtime.status" ? { ...unavailable, draining } : {});
-    render(React.createElement(CompanyActions, { client: { call }, projects, showAccount: false, gatewayConnected,
-      creationAvailable: false, onCreated: async () => {} }));
-    return call;
-  };
-
-  it.each([["Retry", "codex"], ["Switch backend · Antigravity", "antigravity"]])(
-    "allows %s while connected but leaves creation disabled", async (button, provider) => {
-      const call = runtimeView(true);
-      const recovery = await screen.findByRole("button", { name: button });
-      expect(screen.getByRole("button", { name: "+ Recruit agent" })).toBeDisabled();
-      expect(screen.getByRole("button", { name: "+ Project" })).toBeDisabled();
-      expect(recovery).toBeEnabled();
-      fireEvent.click(recovery);
-      expect(call.mock.calls.filter(([method]) => method === "office.runtime.select")).toEqual([["office.runtime.select", { provider }]]);
-      await act(async () => {});
-    },
-  );
-
-  it("keeps both recovery actions disabled when disconnected", async () => {
-    const call = runtimeView(false);
-    expect(await screen.findByRole("button", { name: "Retry" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Switch backend · Antigravity" })).toBeDisabled();
-    expect(call.mock.calls.some(([method]) => method === "office.runtime.select")).toBe(false);
-  });
-
-  it("does not reopen the switch to a backend still finishing work", async () => {
-    runtimeView(true, [{ id: "antigravity" }]);
-    expect(await screen.findByRole("button", { name: "Retry" })).toBeEnabled();
-    expect(screen.getByRole("button", { name: "Switch backend · Antigravity" })).toBeDisabled();
-  });
+it("keeps project and recruit actions but does not mount the global runtime control in Work areas", async () => {
+  const call = vi.fn(async () => undefined);
+  const view = render(React.createElement(CompanyActions, { client: { call }, projects, showAccount: false, gatewayConnected: true,
+    creationAvailable: true, onCreated: async () => {} }));
+  expect(screen.getByRole("button", { name: "+ Project" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "+ Recruit agent" })).toBeEnabled();
+  expect(screen.queryByRole("region", { name: "Agent runtime" })).not.toBeInTheDocument();
+  view.rerender(React.createElement(CompanyActions, { client: { call }, projects, showAccount: false, gatewayConnected: true,
+    creationAvailable: false, onCreated: async () => {} }));
+  expect(screen.getByRole("button", { name: "+ Project" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "+ Recruit agent" })).toBeDisabled();
+  await act(async () => {});
+  expect(call).not.toHaveBeenCalled();
 });

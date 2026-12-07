@@ -2,7 +2,6 @@
 import { useRef, useState } from "react";
 import type { SessionClient } from "./SessionControls";
 import { useUiText } from "@/lib/i18n/ui-language";
-import { OfficeRuntimeSwitch } from "./OfficeRuntimeSwitch";
 import { OfficeCodexAccount } from "./OfficeCodexAccount";
 import { ProjectFolderPicker } from "./ProjectFolderPicker";
 import type { AgentAvatarProfile } from "@/lib/avatars/profile";
@@ -73,7 +72,6 @@ export function CompanyActions({ client, projects, selectedProjectId, showAccoun
   const label = mode === "edit" ? "Edit project" : mode === "project" ? "Create project" : "Recruit agent";
   const locked = busy || templateBusy || picker !== null;
   return <div className={`office-company-actions mt-2 max-w-full text-white ${mode ? "w-80" : ""}`}>
-    <OfficeRuntimeSwitch client={client} disabled={!gatewayConnected} />
     {showAccount ? <OfficeCodexAccount client={client} /> : null}
     <div className="flex flex-wrap gap-2">
       <button disabled={disabled || busy || templateBusy} onClick={() => open("project")} className="min-h-10 rounded border border-white/20 px-2 text-xs disabled:opacity-40">{t("+ Project")}</button>

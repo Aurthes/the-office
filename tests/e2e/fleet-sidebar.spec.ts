@@ -51,5 +51,5 @@ test("shows_chat_entrypoint_in_office_shell", async ({ page }) => {
   await page.goto("/");
 
   await expect(page.getByRole("button", { name: "CHAT" })).toBeVisible();
-  await expect(page.getByTitle("Voice reply settings")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Settings", exact: true })).toBeVisible();
 });
