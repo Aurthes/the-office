@@ -402,3 +402,53 @@ it("keeps original usage attributed to the stable employee when its native conve
   const restarted = f.create(); await f.collect("native-one", restarted);
   expect((await f.detail({ agentId: "agent-one" }, restarted)).rows.find(row => row.responseId === "retained-response")?.officeAgentId).toBe("agent-one");
 });
+
+it("keeps original Codex usage owned through handoff source and runtime history, without cross-provider ownership", async () => {
+  const f = await fixture();
+  await writeFile(f.file, meta() + context() + record("preserved"));
+  await f.collect();
+  const current = await f.detail();
+  const s = f.sessions[0] as typeof f.sessions[0] & { runtimeProvider: string; runtimeHandoff?: { source: unknown }; runtimeHistory?: unknown[] };
+  expect(current.rows.find(row => row.responseId === "preserved")).toMatchObject({ officeAgentId: s.id, nativeThreadId: "native-one", sourceKind: "nativeRollout" });
+  const source = { runtimeProvider: "codex", codexThreadId: "native-one", previousConversations: [{ nativeThreadId: "native-before" }] };
+  Object.assign(s, { runtimeProvider: "antigravity", codexThreadId: undefined, runtimeHandoff: { source } });
+  expect(f.collector.known().get("native-before").id).toBe(s.id);
+  expect((await f.detail()).rows).toEqual(current.rows);
+  s.runtimeHistory = [source, { runtimeProvider: "antigravity", codexThreadId: "foreign", previousConversations: [{ nativeThreadId: "also-foreign" }] }];
+  delete s.runtimeHandoff;
+  expect(f.collector.known().has("foreign") || f.collector.known().has("also-foreign")).toBe(false);
+  expect((await f.detail()).rows).toEqual(current.rows);
+  expect(f.reads()).toBe(1);
+  const day = { date: DATE, timeZone: "UTC" };
+  const first = await f.collector.detail(day, { scope: "before" });
+  await expect(f.collector.detail({ ...day, snapshot: first.snapshot }, { scope: "after" })).rejects.toThrow(/expired/);
+});
+
+it("does not continue old child discovery into a new generation or lose a fresh refresh", async () => {
+  const old = {}, newNative = {};
+  let native: object | null = old, release: () => void = () => {};
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const listSources = vi.fn(async (_params, scope) => {
+    if (scope === old) {
+      await held;
+      if (native !== old) throw Object.assign(new Error("Changed"), { code: "AI_USAGE_TARGET_CHANGED" });
+    }
+    return { data: [] };
+  });
+  const resolveSource = vi.fn(async (_id, scope) => {
+    if (!scope || scope !== native) throw Object.assign(new Error("Changed"), { code: "AI_USAGE_TARGET_CHANGED" });
+    return null;
+  });
+  const f = await fixture({ nativeContext: () => native, listSources, resolveSource });
+  await f.collector.init();
+  f.collector.refresh(old);
+  native = null;
+  release();
+  await f.collector.running;
+  expect(listSources.mock.calls.map(call => call[1])).toEqual([old]);
+  expect((await f.detail()).coverage.knownGaps.sourceDiscoveryUnavailable).toBeUndefined();
+  native = newNative;
+  f.collector.refresh(newNative);
+  await f.collector.running;
+  expect(listSources.mock.calls.slice(1).map(call => call[1])).toEqual([newNative, newNative]);
+});

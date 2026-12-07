@@ -63,7 +63,8 @@ import { ShipCompanions } from "./ShipCompanions";
 import { companionBody, type CompanionKind, type CompanionState } from "./companionMotion";
 import { MusicPlayerDialog } from "./MusicPlayerDialog";
 import { AiComputationCore } from "./AiComputationCore";
-import { AiCenterDashboard } from "./AiCenterDashboard";
+import { BackendAiCenter } from "./BackendAiCenter";
+import { useAiCenterTarget } from "./useAiCenterTarget";
 import { ShipObjectScene, ShipObjectCard } from "./ShipObjectInteraction";
 import { departmentResourceAt, shipObjectCameraPose, type ShipObject } from "./shipObjects";
 import { useDuckFocusAudio } from "./useDuckFocusAudio";
@@ -429,6 +430,7 @@ export function RingShipOffice(props: Props) {
   const todoOpen = props.taskBoardOpen ?? localTodoOpen;
   const [musicOpen, setMusicOpen] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
+  const usage = useAiCenterTarget(props.atmAnalytics?.client, gatewayStatus === "connected");
   const [cloneFlight,setCloneFlight]=useState<CloneFlight|null>(null),[cloneState,setCloneState]=useState<CloneStage>("synchronizing"),[cloneError,setCloneError]=useState(""),[clonedAgentId,setClonedAgentId]=useState<string|null>(null);
   const cloneResultRef=useRef<CloneResult>({status:"pending"}),cloneSeen=useRef("");
   const cloneArrivals=useRef(new Map<string,CloneArrival>()),cloneOrigin=useRef<CloneArrival|null>(null);
@@ -658,7 +660,7 @@ export function RingShipOffice(props: Props) {
       <LiftJourney trip={trip} layout={layout} controlsRef={controlsRef} overlayRef={overlayRef} onArrive={arrive} onComplete={complete} />
     </Canvas>
     <div className="ship-alerts">
-      {objectEnabled && gatewayStatus === "connected" ? <ResetCouponNotice client={props.atmAnalytics?.client} onOpen={openAiCenter} /> : null}
+      {objectEnabled && usage.target?.provider === "codex" && usage.scoped ? <ResetCouponNotice key={usage.target.revision} client={usage.scoped} onOpen={openAiCenter} /> : null}
       {activityEnabled ? <SpaceTrafficNotice key={system.id} motion={spaceMotion} seed={system.seed} paused={!objectEnabled} /> : null}
     </div>
     <fieldset className="contents" disabled={busy||!!cloneFlight}>
@@ -708,7 +710,7 @@ export function RingShipOffice(props: Props) {
     {terminalHost ? <ServerTerminal alias={terminalHost} onClose={() => setTerminalHost(null)} /> : null}
     {!props.onOpenTaskBoard ? <TaskBoard open={localTodoOpen} onClose={() => setLocalTodoOpen(false)} onOpenSession={open} client={props.atmAnalytics?.client} connected={gatewayStatus === "connected"} /> : null}
     <ScheduledTasks open={tasksOpen} onClose={() => setTasksOpen(false)} onOpenSession={open} client={props.atmAnalytics?.client} connected={gatewayStatus === "connected"} />
-    <AiCenterDashboard onOpenSession={open} open={aiOpen} onClose={() => setAiOpen(false)} client={props.atmAnalytics?.client} connected={gatewayStatus === "connected"} />
+    <BackendAiCenter onOpenSession={open} open={aiOpen} onClose={() => setAiOpen(false)} owner={props.atmAnalytics?.client} usage={usage} connected={gatewayStatus === "connected"} />
     <LiftOverlay trip={trip} overlayRef={overlayRef} />
     {cloneFlight ? <div role="status" aria-live="polite" data-clone-stage={cloneState} className="absolute bottom-20 sm:bottom-5 left-1/2 z-30 w-[min(420px,calc(100vw-2rem))] -translate-x-1/2 rounded-xl border border-teal-200/30 bg-[#101e29]/95 px-4 py-3 text-center shadow-xl"><div className="text-xs text-teal-100">{cloneFlight.name}</div><p className="mt-1 text-xs text-teal-100">{t(CLONE_LABELS[cloneState])}</p><p className="mt-1 text-[10px] text-white/55">{t("Context and settings are inherited. Appearance is randomized. Scheduled tasks are not copied.")}</p></div>:null}
     {cloneError ? <div role="alert" className="absolute bottom-20 left-1/2 z-30 w-[min(420px,calc(100vw-2rem))] -translate-x-1/2 rounded-xl border border-rose-200/30 bg-[#101e29]/95 p-4 text-xs text-rose-100">{t(cloneError)}<button type="button" className="ml-3 underline" onClick={()=>setCloneError("")}>{t("Dismiss")}</button></div>:null}

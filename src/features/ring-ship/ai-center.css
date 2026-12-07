@@ -49,3 +49,5 @@
 @media(max-width:600px){.ai-composition-grid{grid-template-columns:minmax(0,1fr)}.ai-contributor{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:4px 10px}.ai-contributor-name{grid-column:1/-1}.ai-breakdown-cost{padding:12px}.ai-breakdown-cost>strong{font-size:21px}.ai-breakdown-actions select{font-size:16px}.ai-page-tabs{padding:8px 12px}}
 .ai-token-breakdown .ai-coupon-apply,.ai-usage-detail-view .ai-coupon-apply{min-height:40px}
 .ai-token-breakdown .ai-response-body li{overflow-wrap:anywhere;margin-block:10px}.ai-token-breakdown .ai-response-body li small{display:block;color:#9ab1be}
+
+.ai-agy-group { margin-block: 12px; }
