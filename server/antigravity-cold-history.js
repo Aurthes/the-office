@@ -16,7 +16,7 @@ async function coldAntigravityHistory(directory, id, binding) {
   if (resolved !== file) throw unavailableContext();
   const state = JSON.parse(await fs.readFile(file, "utf8"));
   if (!Array.isArray(state.items) || state.items.some(item => item.status === "inProgress" || ["sending", "unknown"].includes(item.delivery))) throw unavailableContext();
-  return state.items.filter(item => ["user", "assistant"].includes(item.role) && item.status === "completed");
+  return state.items.filter(item => ["user", "assistant"].includes(item.role) && item.phase !== "commentary" && item.status === "completed");
 }
 function coldAntigravityState(directory, id, binding) {
   const key = binding.agyBinding || id;
