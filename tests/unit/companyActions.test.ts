@@ -9,7 +9,7 @@ describe("company creation controls", () => {
   it.each(["recruit", "edit"])("uses the selected work area's project for %s without a second selector", async action => {
     const available = [...projects, { id: "second", name: "Selected project" }];
     const call = vi.fn(async (method: string) => method === "office.account" ? { loggedIn: true } : method === "project.inspect" ? { project: { ...available[1], rootPaths: ["/host/selected"] }, sessions: [] } : { threadId: "created" });
-    render(React.createElement(CompanyActions, { client: { call }, projects: available, selectedProjectId: "second", disabled: false, onCreated: async () => {} }));
+    render(React.createElement(CompanyActions, { client: { call }, projects: available, selectedProjectId: "second", gatewayConnected: true, creationAvailable: true, onCreated: async () => {} }));
     fireEvent.click(screen.getByRole("button", { name: action === "recruit" ? "+ Recruit agent" : "Edit project" })); await act(async () => {});
     expect(screen.queryByRole("combobox", { name: "Project" })).not.toBeInTheDocument();
     expect(screen.getByLabelText("Project")).toHaveTextContent("Selected project");
@@ -26,7 +26,7 @@ describe("company creation controls", () => {
     const providers = [{ id: "codex", label: "Codex", templates: true },
       { id: "antigravity", label: "Antigravity", templates: false }];
     render(React.createElement(CompanyActions, { client: { call }, projects, providers, selectedProjectId: "p",
-      disabled: false, onCreated: async () => {} }));
+      gatewayConnected: true, creationAvailable: true, onCreated: async () => {} }));
     fireEvent.click(screen.getByRole("button", { name: "+ Recruit agent" }));
     expect(screen.getByLabelText("Agent runtime")).toHaveValue("codex");
     fireEvent.change(screen.getByLabelText("Agent runtime"), { target: { value: "antigravity" } });
@@ -39,13 +39,13 @@ describe("company creation controls", () => {
   });
   it("keeps a project chooser when the selected area does not correspond to a project", () => {
     const call = vi.fn(async () => ({ loggedIn: true }));
-    render(React.createElement(CompanyActions, { client: { call }, projects, selectedProjectId: "common-room", disabled: false, onCreated: async () => {} }));
+    render(React.createElement(CompanyActions, { client: { call }, projects, selectedProjectId: "common-room", gatewayConnected: true, creationAvailable: true, onCreated: async () => {} }));
     fireEvent.click(screen.getByRole("button", { name: "+ Recruit agent" }));
     expect(screen.getByRole("combobox", { name: "Project" })).toHaveValue("p");
   });
   it("uses Open Space when that work area is selected instead of assigning the first project", async () => {
     const call = vi.fn(async () => ({ loggedIn: true }));
-    render(React.createElement(CompanyActions, { client: { call }, projects, selectedProjectId: null, disabled: false, onCreated: async () => {} }));
+    render(React.createElement(CompanyActions, { client: { call }, projects, selectedProjectId: null, gatewayConnected: true, creationAvailable: true, onCreated: async () => {} }));
     expect(screen.getByRole("button", { name: "Edit project" })).toBeDisabled();
     fireEvent.click(screen.getByRole("button", { name: "+ Recruit agent" }));
     await act(async () => {});
@@ -56,7 +56,7 @@ describe("company creation controls", () => {
   });
   it.each([{ available: [] }, { available: projects }])("recruits into Open Space without creating or assigning a project", async ({ available }) => {
     const call = vi.fn(async (method: string) => method === "office.account" ? { loggedIn: true } : method === "project.folders.list" ? { directory: "/existing/work", parent: "/existing", entries: [] } : { threadId: "unassigned" }), onCreated = vi.fn(async () => {});
-    render(React.createElement(CompanyActions, { client: { call }, projects: available, disabled: false, onCreated }));
+    render(React.createElement(CompanyActions, { client: { call }, projects: available, gatewayConnected: true, creationAvailable: true, onCreated }));
     expect(screen.getByRole("button", { name: "+ Recruit agent" })).toBeEnabled();
     fireEvent.click(screen.getByRole("button", { name: "+ Recruit agent" }));
     fireEvent.change(screen.getByLabelText("Project"), { target: { value: "" } });
@@ -76,7 +76,7 @@ describe("company creation controls", () => {
   });
   it("keeps an Open Space recruit after cancelling the folder picker and never creates before a folder is chosen", async () => {
     const call = vi.fn(async (method: string) => method === "office.account" ? { loggedIn: true } : { directory: "/existing/work", parent: "/existing", entries: [] });
-    render(React.createElement(CompanyActions, { client: { call }, projects, disabled: false, onCreated: async () => {} }));
+    render(React.createElement(CompanyActions, { client: { call }, projects, gatewayConnected: true, creationAvailable: true, onCreated: async () => {} }));
     fireEvent.click(screen.getByRole("button", { name: "+ Recruit agent" }));
     fireEvent.change(screen.getByLabelText("Project"), { target: { value: "" } });
     fireEvent.click(screen.getByRole("button", { name: "Choose a working folder" }));
@@ -94,7 +94,7 @@ describe("company creation controls", () => {
   });
   it("opens the folder picker directly and creates a project with its folder name", async () => {
     const call = vi.fn(async (method: string) => method === "project.folders.list" ? { directory: "/existing/repo", parent: "/existing", entries: [] } : { project: { id: "new" } }), onCreated = vi.fn(async () => {});
-    render(React.createElement(CompanyActions, { client: { call }, projects, disabled: false, onCreated }));
+    render(React.createElement(CompanyActions, { client: { call }, projects, gatewayConnected: true, creationAvailable: true, onCreated }));
     fireEvent.click(screen.getByRole("button", { name: "+ Project" }));
     expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
     fireEvent.submit(screen.getByRole("dialog"));
@@ -113,7 +113,7 @@ describe("company creation controls", () => {
   it("recruits once, then opens the original newly created session", async () => {
     let finish!: (result: unknown) => void;
     const call = vi.fn<(...args: unknown[]) => Promise<unknown>>(() => new Promise(resolve => { finish = resolve; })), onCreated = vi.fn(async () => {});
-    render(React.createElement(CompanyActions, { client: { call }, projects, disabled: false, onCreated }));
+    render(React.createElement(CompanyActions, { client: { call }, projects, gatewayConnected: true, creationAvailable: true, onCreated }));
     fireEvent.click(screen.getByRole("button", { name: "+ Recruit agent" }));
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Research" } });
     fireEvent.click(screen.getByRole("button", { name: "Recruit and create session" }));
@@ -125,7 +125,7 @@ describe("company creation controls", () => {
   });
   it("keeps input and shows uncertain creation errors without automatic retry", async () => {
     const call = vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => { throw new Error("请求超时"); });
-    render(React.createElement(CompanyActions, { client: { call }, projects, disabled: false, onCreated: async () => {} }));
+    render(React.createElement(CompanyActions, { client: { call }, projects, gatewayConnected: true, creationAvailable: true, onCreated: async () => {} }));
     fireEvent.click(screen.getByRole("button", { name: "+ Recruit agent" }));
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Keep me" } });
     fireEvent.click(screen.getByRole("button", { name: "Recruit and create session" })); await act(async () => {});
@@ -135,7 +135,7 @@ describe("company creation controls", () => {
   });
   it("edits multiple folders and asks for a replacement when a chat's cwd is removed", async () => {
     const call = vi.fn(async (method: string) => method === "project.inspect" ? { project: { id: "p", name: "Work", rootPaths: ["/repo-a", "/repo-b"] }, sessions: [{ id: "chat", name: "Existing chat", workspace: "/repo-a" }] } : {});
-    render(React.createElement(CompanyActions, { client: { call }, projects, disabled: false, onCreated: async () => {} }));
+    render(React.createElement(CompanyActions, { client: { call }, projects, gatewayConnected: true, creationAvailable: true, onCreated: async () => {} }));
     fireEvent.click(screen.getByRole("button", { name: "Edit project" })); await act(async () => {});
     fireEvent.click(screen.getAllByRole("button", { name: "Remove folder" })[0]);
     expect(screen.getByLabelText("Working folder: Existing chat")).toBeRequired();
@@ -148,7 +148,7 @@ describe("company creation controls", () => {
       const { path } = params as { path?: string };
       return method === "project.folders.list" ? { directory: path || "/host", parent: "/", entries: path ? [] : ["repo-a", "repo-b"] } : {};
     });
-    render(React.createElement(CompanyActions, { client: { call }, projects: [], disabled: false, onCreated: async () => {} }));
+    render(React.createElement(CompanyActions, { client: { call }, projects: [], gatewayConnected: true, creationAvailable: true, onCreated: async () => {} }));
     fireEvent.click(screen.getByRole("button", { name: "+ Project" }));
     await act(async () => {});
     fireEvent.click(screen.getByRole("button", { name: "▸ repo-a" })); await act(async () => {});
@@ -166,7 +166,7 @@ describe("company creation controls", () => {
 
   it("cancels folder selection without creating a project or adding an empty folder", async () => {
     const call = vi.fn(async () => ({ directory: "/host/repo", parent: "/host", entries: [] }));
-    render(React.createElement(CompanyActions, { client: { call }, projects: [], disabled: false, onCreated: async () => {} }));
+    render(React.createElement(CompanyActions, { client: { call }, projects: [], gatewayConnected: true, creationAvailable: true, onCreated: async () => {} }));
     fireEvent.click(screen.getByRole("button", { name: "+ Project" })); await act(async () => {});
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
@@ -182,7 +182,7 @@ describe("company creation controls", () => {
 
   it("changes an existing folder through the picker and preserves a custom name", async () => {
     const call = vi.fn(async (method: string) => method === "project.inspect" ? { project: { id: "p", name: "Custom", rootPaths: ["/host/old"] }, sessions: [] } : { directory: "/host/new", parent: "/host", entries: [] });
-    render(React.createElement(CompanyActions, { client: { call }, projects, disabled: false, onCreated: async () => {} }));
+    render(React.createElement(CompanyActions, { client: { call }, projects, gatewayConnected: true, creationAvailable: true, onCreated: async () => {} }));
     fireEvent.click(screen.getByRole("button", { name: "Edit project" })); await act(async () => {});
     fireEvent.click(screen.getByRole("button", { name: "Change folder" })); await act(async () => {});
     expect(call).toHaveBeenCalledWith("project.folders.list", { path: "/host/old" });
@@ -197,7 +197,7 @@ describe("company creation controls", () => {
 it("refreshes backend-created recruits without supplementing or writing an avatar from the UI", async () => {
   const onCreated = vi.fn(async () => {}); let next = 0;
   const call = vi.fn(async (method: string) => method === "office.account" ? { loggedIn: true } : method === "session.create" ? { threadId: `recruit-${++next}` } : undefined);
-  render(React.createElement(CompanyActions, { client: { call }, projects, disabled: false, onCreated }));
+  render(React.createElement(CompanyActions, { client: { call }, projects, gatewayConnected: true, creationAvailable: true, onCreated }));
   for (const name of ["Scout", "Navigator"]) {
     fireEvent.click(screen.getByRole("button", { name: "+ Recruit agent" }));
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: name } });
@@ -211,7 +211,7 @@ it("refreshes backend-created recruits without supplementing or writing an avata
 it("does not duplicate a session when refreshing the created employee fails", async () => {
   const call = vi.fn(async (method: string) => method === "office.account" ? { loggedIn: true } : { threadId: "created" });
   const onCreated = vi.fn(async () => { throw new Error("settings unavailable"); });
-  render(React.createElement(CompanyActions, { client: { call }, projects, disabled: false, onCreated }));
+  render(React.createElement(CompanyActions, { client: { call }, projects, gatewayConnected: true, creationAvailable: true, onCreated }));
   fireEvent.click(screen.getByRole("button", { name: "+ Recruit agent" }));
   fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Scout" } });
   fireEvent.click(screen.getByRole("button", { name: "Recruit and create session" }));
@@ -219,4 +219,40 @@ it("does not duplicate a session when refreshing the created employee fails", as
   expect(screen.getByRole("alert")).toHaveTextContent("Saved, but the page could not finish updating");
   expect(call.mock.calls.filter(([method]) => method === "session.create")).toHaveLength(1);
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+});
+
+describe("manual runtime recovery", () => {
+  const unavailable = { target: { id: "codex", ready: false }, draining: [], error: "Backend failed to start" };
+  const runtimeView = (gatewayConnected: boolean, draining: { id: string }[] = []) => {
+    const call = vi.fn(async (method: string, _params: unknown) => method === "office.runtime.status" ? { ...unavailable, draining } : {});
+    render(React.createElement(CompanyActions, { client: { call }, projects, showAccount: false, gatewayConnected,
+      creationAvailable: false, onCreated: async () => {} }));
+    return call;
+  };
+
+  it.each([["Retry", "codex"], ["Switch backend · Antigravity", "antigravity"]])(
+    "allows %s while connected but leaves creation disabled", async (button, provider) => {
+      const call = runtimeView(true);
+      const recovery = await screen.findByRole("button", { name: button });
+      expect(screen.getByRole("button", { name: "+ Recruit agent" })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "+ Project" })).toBeDisabled();
+      expect(recovery).toBeEnabled();
+      fireEvent.click(recovery);
+      expect(call.mock.calls.filter(([method]) => method === "office.runtime.select")).toEqual([["office.runtime.select", { provider }]]);
+      await act(async () => {});
+    },
+  );
+
+  it("keeps both recovery actions disabled when disconnected", async () => {
+    const call = runtimeView(false);
+    expect(await screen.findByRole("button", { name: "Retry" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Switch backend · Antigravity" })).toBeDisabled();
+    expect(call.mock.calls.some(([method]) => method === "office.runtime.select")).toBe(false);
+  });
+
+  it("does not reopen the switch to a backend still finishing work", async () => {
+    runtimeView(true, [{ id: "antigravity" }]);
+    expect(await screen.findByRole("button", { name: "Retry" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Switch backend · Antigravity" })).toBeDisabled();
+  });
 });

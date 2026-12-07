@@ -80,7 +80,7 @@ it("keeps recruitment editable after sign-in refresh with one account section",a
  let notify!: (value:{event:string})=>void;
  const client={call:vi.fn(async()=>({loggedIn:true})),onEvent:(listener:(value:{event:string})=>void)=>{notify=listener;return()=>{}}};
  const done=vi.fn();
- const view=()=>React.createElement(OfficeOnboarding,{client,connected:true,agentCount:0,onComplete:done},React.createElement(CompanyActions,{client,projects:[],showAccount:false,disabled:false,onCreated:async()=>{}}));
+ const view=()=>React.createElement(OfficeOnboarding,{client,connected:true,agentCount:0,onComplete:done},React.createElement(CompanyActions,{client,projects:[],showAccount:false,gatewayConnected:true,creationAvailable:true,onCreated:async()=>{}}));
  const rendered=render(view());await screen.findByText("Codex is ready.");
  expect(screen.queryByText("Checking Codex sign-in…")).not.toBeInTheDocument();
  fireEvent.click(screen.getByRole("button",{name:"+ Recruit agent"}));

@@ -11,13 +11,14 @@ import { RecruitmentTemplates } from "./RecruitmentTemplates";
 
 type Project = { id: string; name: string; rootPaths?: string[] };
 type Chat = { id: string; name: string; workspace: string };
-export function CompanyActions({ client, projects, selectedProjectId, showAccount = true, providers = [], disabled, onCreated }: {
+export function CompanyActions({ client, projects, selectedProjectId, showAccount = true, providers = [], gatewayConnected, creationAvailable, onCreated }: {
   client: SessionClient; projects: Project[];
   selectedProjectId?: string | null; providers?: RuntimeProviderOption[];
   showAccount?: boolean;
-  disabled: boolean; onCreated: (threadId?: string, avatarProfile?: AgentAvatarProfile) => Promise<void>;
+  gatewayConnected: boolean; creationAvailable: boolean; onCreated: (threadId?: string, avatarProfile?: AgentAvatarProfile) => Promise<void>;
 }) {
   const t = useUiText();
+  const disabled = !gatewayConnected || !creationAvailable;
   const selectedProject = projects.find(project => project.id === selectedProjectId);
   const [mode, setMode] = useState<"project" | "edit" | "session" | null>(null);
   const [name, setName] = useState(""), [folders, setFolders] = useState<string[]>([]);
@@ -72,7 +73,7 @@ export function CompanyActions({ client, projects, selectedProjectId, showAccoun
   const label = mode === "edit" ? "Edit project" : mode === "project" ? "Create project" : "Recruit agent";
   const locked = busy || templateBusy || picker !== null;
   return <div className={`office-company-actions mt-2 max-w-full text-white ${mode ? "w-80" : ""}`}>
-    <OfficeRuntimeSwitch client={client} disabled={disabled} />
+    <OfficeRuntimeSwitch client={client} disabled={!gatewayConnected} />
     {showAccount ? <OfficeCodexAccount client={client} /> : null}
     <div className="flex flex-wrap gap-2">
       <button disabled={disabled || busy || templateBusy} onClick={() => open("project")} className="min-h-10 rounded border border-white/20 px-2 text-xs disabled:opacity-40">{t("+ Project")}</button>

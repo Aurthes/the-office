@@ -20,7 +20,7 @@ describe("company work area menu", () => {
     function Controls() {
       const [activeId, setActiveId] = React.useState("");
       return React.createElement(CompanyWorkAreaMenu, { ...defaults, areas: available.map(project => ({ ...project, agentIds: [] })), activeId, onSelect: setActiveId,
-        actions: areaId => React.createElement(CompanyActions, { key: areaId, client: { call }, projects: available, selectedProjectId: areaId, disabled: false, onCreated: async () => {} }),
+        actions: areaId => React.createElement(CompanyActions, { key: areaId, client: { call }, projects: available, selectedProjectId: areaId, gatewayConnected: true, creationAvailable: true, onCreated: async () => {} }),
       });
     }
     render(React.createElement(Controls));

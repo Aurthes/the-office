@@ -24,7 +24,7 @@ function fixture(options: { fullAllowed?: boolean; failList?: boolean; openWorks
     throw Error("Unexpected RPC: " + method);
   });
   const onCreated = vi.fn(async () => {});
-  const view = render(React.createElement(CompanyActions, { client: { call }, projects: [{ id: "a", name: "A" }, { id: "b", name: "B" }], ...(options.openWorkspace ? { selectedProjectId: null } : {}), disabled: false, onCreated }));
+  const view = render(React.createElement(CompanyActions, { client: { call }, projects: [{ id: "a", name: "A" }, { id: "b", name: "B" }], ...(options.openWorkspace ? { selectedProjectId: null } : {}), gatewayConnected: true, creationAvailable: true, onCreated }));
   const open = async () => { fireEvent.click(screen.getByRole("button", { name: "+ Recruit agent" })); await act(async () => {}); };
   return { ...view, call, onCreated, open, recover: () => { fail = false; } };
 }
