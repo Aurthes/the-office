@@ -39,12 +39,20 @@ async function attachmentBlocks(id, references, capabilities) {
   });
   return { blocks, assets };
 }
-function readModelConfig(result) {
-  const config = result?.configOptions?.find(option => option.id === "model" && option.type === "select");
+function readSelect(result, id) {
+  const config = result?.configOptions?.find(option => option.id === id && option.type === "select");
   const options = config?.options?.flatMap(option => Array.isArray(option.options) ? option.options : [option]);
-  const models = [...new Map((options || []).filter(option => typeof option.value === "string" && typeof option.name === "string")
-    .map(option => [option.value, { id: option.value, name: option.name, efforts: [], defaultEffort: null }])).values()];
-  return { models, current: typeof config?.currentValue === "string" ? config.currentValue : null };
+  const choices = [...new Map((options || []).filter(option => typeof option.value === "string" && typeof option.name === "string")
+    .map(option => [option.value, { id: option.value, name: option.name }])).values()];
+  return { choices, selected: choices.find(choice => choice.id === config?.currentValue) ?? null };
+}
+
+function readSettings(result) {
+  return {
+    model: readSelect(result, "model").selected?.id ?? null,
+    thought: readSelect(result, "thought_level"),
+    mode: readSelect(result, "mode").selected?.name ?? null,
+  };
 }
 
 function resource(name, text, mimeType = "text/plain") {
@@ -126,7 +134,16 @@ class AntigravitySessionRuntime {
         const response = await wire.call("session/new", { cwd, mcpServers: [] });
         sessionId = response.sessionId;
         if (!sessionId) throw new Error("Antigravity did not return an isolated discovery session");
-        return readModelConfig(response);
+        const model = readSelect(response, "model"), models = [];
+        for (const option of model.choices) {
+          const native = readSettings(option.id === model.selected?.id ? response :
+            await wire.call("session/set_config_option", { sessionId, configId: "model", value: option.id }));
+          if (native.model !== option.id) throw new Error("Antigravity did not confirm the discovery model");
+          models.push({ ...option, efforts: native.thought.choices.map(choice => choice.id),
+            effortNames: Object.fromEntries(native.thought.choices.map(choice => [choice.id, choice.name])),
+            defaultEffort: null });
+        }
+        return { models, current: model.selected?.id ?? null };
       } finally {
         try { if (sessionId) await wire.call("session/close", { sessionId }); }
         finally { fs.rmSync(cwd, { recursive: true, force: true }); }
@@ -140,34 +157,68 @@ class AntigravitySessionRuntime {
   }
   async settingsChoices(id, isBound) {
     const row = this.store.get(id), catalog = await this.modelCatalog();
-    const state = isBound ? this.sessions.get(id) : null;
-    const confirmed = state && this.joined.get(state.key ?? id) === this.wire ? state.appliedModel ?? null : null;
-    const saved = row.antigravityModel ?? null;
+    const native = isBound ? this.joinedSettings(id) : null;
     return {
       models: catalog.models, accessModes: [], modelAvailable: catalog.models.length > 0, accessAvailable: false,
-      current: { model: saved, effort: null, accessMode: null },
-      effective: { model: confirmed, effort: null, accessMode: null }, defaults: { model: catalog.current, accessMode: null },
+      current: { model: row.antigravityModel ?? null, effort: row.antigravityEffort ?? null, accessMode: null },
+      effective: { model: native?.model ?? null, effort: native?.thought.selected?.id ?? null, accessMode: null },
+      defaults: { model: catalog.current, accessMode: null }, nativeMode: native?.mode ?? null,
     };
   }
-  async settingsUpdate(id, input, guard) {
-    if (!input || typeof input.model !== "string" || Object.keys(input).length !== 1) throw unavailable("These Antigravity settings (Agent Access is not supported)");
+  joinedSettings(id) {
+    const state = this.sessions.get(id);
+    return this.wire && state && this.joined.get(state.key) === this.wire ? state.nativeSettings : null;
+  }
+  async settingsUpdate(id, input, guard, isBound) {
+    if (!input || !Object.keys(input).length || !Object.entries(input).every(([key, val]) =>
+      (key === "model" || key === "effort") && typeof val === "string" && val)) throw unavailable("These Antigravity settings (permissions are managed by Antigravity)");
     const row = this.store.get(id);
     const catalog = await this.modelCatalog();
-    if (!catalog.models.some(model => model.id === input.model)) throw new Error("This model is not available on Antigravity");
     guard();
-    const old = row.antigravityModel;
-    row.antigravityModel = input.model;
+    const model = input.model ?? row.antigravityModel ?? (isBound ? this.joinedSettings(id)?.model : null) ?? catalog.current;
+    const option = catalog.models.find(choice => choice.id === model);
+    if (!option) throw new Error("This model is not available on Antigravity");
+    if (input.effort && !option.efforts.includes(input.effort)) throw new Error("This Thinking Level is not available for the selected Antigravity model");
+    const oldModel = row.antigravityModel, oldEffort = row.antigravityEffort;
+    row.antigravityModel = model;
+    row.antigravityEffort = input.effort ?? (model === oldModel ? oldEffort : undefined);
     try { this.store.save({ durable: true }); }
-    catch (error) { row.antigravityModel = old; throw error; }
+    catch (error) { row.antigravityModel = oldModel; row.antigravityEffort = oldEffort; throw error; }
     return { updated: true };
   }
-  async prepareTurn(row, state, model) {
+  applyReadback(row, state, result) {
+    const settings = readSettings(result), previous = state.nativeSettings;
+    state.nativeSettings = settings;
+    if (previous?.model !== settings.model || previous?.thought.selected?.id !== settings.thought.selected?.id ||
+      previous?.mode !== settings.mode) this.update(row, state);
+    return settings;
+  }
+  async prepareTurn(row, state, model, effort, guard = () => {}) {
+    guard();
     const client = await this.open(row, state);
-    if (model && state.appliedModel !== model) {
+    const assertCurrent = () => {
+      guard();
+      if (client !== this.wire || client.failure || this.joined.get(state.key) !== client) throw new Error("Antigravity disconnected before settings were confirmed. No prompt was sent.");
+    };
+    assertCurrent();
+    // Reconfirm an explicitly selected model before changing its Thinking Level.
+    const changingEffort = effort && state.nativeSettings?.thought.selected?.id !== effort;
+    if (model && (state.nativeSettings?.model !== model || changingEffort)) {
       const result = await client.call("session/set_config_option", { sessionId: state.nativeId, configId: "model", value: model });
-      if (readModelConfig(result).current !== model) throw new Error("Antigravity did not confirm the selected model. No prompt was sent.");
-      state.appliedModel = model;
-      this.update(row, state);
+      assertCurrent();
+      if (this.applyReadback(row, state, result).model !== model) throw new Error("Antigravity did not confirm the selected model. No prompt was sent.");
+    }
+    if (effort) {
+      const native = state.nativeSettings;
+      if (!model || native?.model !== model || !native.thought.choices.some(choice => choice.id === effort)) {
+        throw new Error("This Thinking Level is no longer available for the selected Antigravity model. No prompt was sent.");
+      }
+      if (native.thought.selected?.id !== effort) {
+        const result = await client.call("session/set_config_option", { sessionId: state.nativeId, configId: "thought_level", value: effort });
+        assertCurrent();
+        const confirmed = this.applyReadback(row, state, result);
+        if (confirmed.model !== model || confirmed.thought.selected?.id !== effort) throw new Error("Antigravity did not confirm the selected Thinking Level. No prompt was sent.");
+      }
     }
     return client;
   }
@@ -231,9 +282,9 @@ class AntigravitySessionRuntime {
       state.nativeId = result.sessionId;
       this.save(state);
     }
-    state.appliedModel = readModelConfig(result).current;
     this.joined.set(state.key, client);
     this.byNative.set(state.nativeId, row);
+    this.applyReadback(row, state, result);
     return client;
   }
   history(id, p = {}) {
@@ -251,8 +302,9 @@ class AntigravitySessionRuntime {
     const changes = since > 0 ? state.items.filter(item => item.version > since).sort((a, b) => a.version - b.version) : state.items.slice(-4);
     const items = changes.slice(0, 6);
     const hasMore = changes.length > items.length;
+    const native = this.joinedSettings(id);
     return { connected: this.ready(), version: hasMore ? items.at(-1).version : state.version, hasMore, historyEpoch: state.epoch,
-      settingsRevision: this.joined.get(state.key ?? id) === this.wire ? state.appliedModel ?? null : null,
+      settingsRevision: native ? JSON.stringify([native.model, native.thought.selected?.id ?? null, native.mode]) : null,
       activeTurnId: state.turn?.id ?? null, activeTurnStartedAt: state.turn?.startedAt ?? null,
       turnStatus: state.turnStatus, error: state.error, stopped: state.stopped,
       items: this.replyContext.decorate(id, items).map(item => ({ ...item })), approvals: [...state.approvals.values()].slice(0, 2).map(({ ui }) => ui),
@@ -322,7 +374,10 @@ class AntigravitySessionRuntime {
     this.update(row, state, true);
     // Register the opening promise and each prompt before yielding to the wire.
     // A busy human input uses the same ACP session and the same Office turn.
-    turn.opening ||= this.prepareTurn(row, state, row.antigravityModel);
+    turn.opening ||= this.prepareTurn(row, state, row.antigravityModel, row.antigravityEffort, () => {
+      if (turn.stopped) throw prevented("Stopped before submission");
+      guard?.();
+    });
     const result = this.run(row, state, turn, operation, guard);
     if (inbox) return result;
     void result.catch(() => {});
@@ -473,8 +528,8 @@ class AntigravitySessionRuntime {
     if (!state || frame.method !== "session/update") return;
     const update = params.update || {};
     if (update.sessionUpdate === "config_option_update") {
-      const model = readModelConfig(update).current;
-      if (model && model !== state.appliedModel) { state.appliedModel = model; this.update(row, state); }
+      if (this.joined.get(state.key) === source && state.nativeId === params.sessionId &&
+        Array.isArray(update.configOptions)) this.applyReadback(row, state, update);
       return;
     }
     if (!turn) return;

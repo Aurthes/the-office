@@ -80,9 +80,9 @@ describe("native chat setting selectors", () => {
     view.rerender(React.createElement(SessionSettings, { ...props, target: agyTarget }));
     await act(async () => {});
     expect(screen.getByRole("option", { name: "Gemini B" })).toBeTruthy();
-    expect(screen.getByRole("status")).toHaveTextContent("Agent Access unavailable · Saved for next turn");
+    expect(screen.getByRole("status")).toHaveTextContent("Permissions are managed by Antigravity · Saved for next turn");
     expect(modelSummary()).toEqual(["Gemini B"]);
-    expect(accessSummary()).toEqual(["Permissions"]);
+    expect(accessSummary()).toEqual(["Antigravity-managed"]);
     expect(screen.queryByLabelText("Reasoning effort")).toBeNull();
     expect((screen.getByLabelText("Select access mode") as HTMLSelectElement).disabled).toBe(true);
     expect(screen.queryByRole("option", { name: "Full access" })).toBeNull();
@@ -93,6 +93,46 @@ describe("native chat setting selectors", () => {
     expect(modelSummary()).toEqual(["Native A", "high"]);
     expect(accessSummary()).toEqual(["Default permissions"]);
     expect(call.mock.calls).toHaveLength(3);
+  });
+  it("shows only the target model's native Thinking Level labels and displays Mode readback as text", async () => {
+    const provider = "antigravity", agyTarget = { provider, ready: true, revision: 7 };
+    const requested = { model: "neon", effort: null as string | null, accessMode: null };
+    const models = [
+      { id: "neon", name: "Gemini Neon", efforts: ["high", "xhigh"], effortNames: { high: "High", xhigh: "Extra" }, defaultEffort: null },
+      { id: "carbon", name: "Gemini Carbon", efforts: ["high"], effortNames: { high: "High" }, defaultEffort: null },
+      { id: "orch", name: "Orchestrator", efforts: [], effortNames: {}, defaultEffort: null },
+    ];
+    const call = vi.fn(async (method: string, params: unknown) => {
+      if (method === "session.settings.update") {
+        const { model, effort } = (params as { settings: typeof requested }).settings;
+        requested.model = model; requested.effort = effort ?? null;
+        return { updated: true };
+      }
+      return { ...choices, ...agyTarget, models, accessAvailable: false, accessModes: [], current: { ...requested },
+        effective: { model: "neon", effort: "high", accessMode: null }, nativeMode: "Default" };
+    });
+    render(React.createElement(SessionSettings, { client: { call }, threadId: "original", target: agyTarget,
+      disabled: false, active: false, initialPanel: "model" }));
+    await act(async () => {});
+    const thinking = screen.getByLabelText("Thinking Level");
+    expect(screen.getByRole("option", { name: "Extra" })).toBeEnabled();
+    expect(screen.getByRole("status")).toHaveTextContent("Mode: Default");
+    expect(screen.getByLabelText("Select access mode")).toBeDisabled();
+    fireEvent.change(thinking, { target: { value: "xhigh" } });
+    await act(async () => {});
+    expect(call).toHaveBeenCalledWith("session.settings.update", { threadId: "original", provider, targetRevision: 7,
+      settings: { model: "neon", effort: "xhigh" } });
+    expect(modelSummary()).toEqual(["Gemini Neon", "Extra"]);
+    expect(screen.getByRole("status")).toHaveTextContent("Saved for next turn");
+    fireEvent.change(screen.getByLabelText("Select model"), { target: { value: "carbon" } });
+    await act(async () => {});
+    expect(screen.queryByRole("option", { name: "Extra" })).toBeNull();
+    expect(modelSummary()).toEqual(["Gemini Carbon"]);
+    expect(screen.getByRole("option", { name: "High" })).toBeEnabled();
+    fireEvent.change(screen.getByLabelText("Select model"), { target: { value: "orch" } });
+    await act(async () => {});
+    expect(screen.queryByLabelText("Thinking Level")).toBeNull();
+    expect(modelSummary()).toEqual(["Orchestrator"]);
   });
   it("preserves current values and provides an error when native saving fails", async () => {
     const call = vi.fn((method: string) => method === "session.settings.choices" ? Promise.resolve(choices) : Promise.reject(new Error("native denied")));

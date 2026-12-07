@@ -6,10 +6,10 @@ import { useUiText } from "@/lib/i18n/ui-language";
 
 type ChatSettings = { model: string | null; effort: string | null; accessMode: string | null };
 export type SettingsTarget = { provider: string; ready: boolean; revision?: string | number };
-type Choices = SettingsTarget & { models: { id: string; name: string; efforts: string[]; defaultEffort: string | null }[];
+type Choices = SettingsTarget & { models: { id: string; name: string; efforts: string[]; effortNames?: Record<string, string>; defaultEffort: string | null }[];
   accessModes: { id: string; name: string; description?: string | null; allowed: boolean }[];
   current: ChatSettings; effective: ChatSettings; defaults: Pick<ChatSettings, "model" | "accessMode">;
-  modelAvailable: boolean; accessAvailable: boolean };
+  modelAvailable: boolean; accessAvailable: boolean; nativeMode?: string | null };
 const empty: ChatSettings = { model: null, effort: null, accessMode: null };
 
 export function SessionSettings({ client, threadId, target, revision, disabled, active, onBusyChange, children, initialPanel }: {
@@ -27,6 +27,7 @@ export function SessionSettings({ client, threadId, target, revision, disabled, 
   const [permissionsOpen, setPermissionsOpen] = useState(initialPanel === "permissions");
   const [attempt, setAttempt] = useState(0);
   const { provider, ready, revision: targetRevision } = target;
+  const agy = provider === "antigravity";
   const key = JSON.stringify([threadId, provider, targetRevision, ready]);
   const choices = ready && loaded?.key === key ? loaded.choices : null;
   const error = feedback.key === key ? feedback.error : "";
@@ -60,16 +61,23 @@ export function SessionSettings({ client, threadId, target, revision, disabled, 
     accessMode: saved.accessMode || effective.accessMode || choices?.defaults?.accessMode || "",
   };
   const model = choices?.models.find(model => model.id === current.model);
+  const agyEffort = saved.effort || (effective.model === current.model ? effective.effort : null);
+  const effort = agy ? (agyEffort && model?.efforts.includes(agyEffort) ? agyEffort : null) : current.effort;
+  const effortName = (value: string) => agy ? model?.effortNames?.[value] ?? value : t(value);
+  const showEffort = agy ? Boolean(model?.efforts.length) : provider === "codex";
+  const effortTitle = agy ? t("Thinking Level") : t("Reasoning effort");
   const access = choices?.accessModes.find(mode => mode.id === current.accessMode);
   const modelPending = (saved.model && saved.model !== effective.model) ||
     (saved.effort && saved.effort !== effective.effort);
   const modelState = !ready ? "Backend not ready" : !choices ? error ? null : "Loading options…" :
     !choices.modelAvailable ? "Unavailable" : null;
-  const effortLabel = provider === "codex" && choices?.modelAvailable ? current.effort : null;
+  const effortLabel = showEffort && choices?.modelAvailable && effort ? effortName(effort) : null;
   const accessUnavailable = choices && !choices.accessAvailable;
   const accessLabel = choices?.accessAvailable
     ? access ? t(access.name) : current.accessMode === "custom" ? t("Custom permissions") : current.accessMode || t("Permissions")
-    : t("Permissions");
+    : agy ? t("Antigravity-managed") : t("Permissions");
+  const accessDescription = agy ? t("Permissions are managed by Antigravity") :
+    accessUnavailable ? t("Agent Access unavailable") : t("Select session access mode");
   const accessPending = choices?.accessAvailable && saved.accessMode && saved.accessMode !== effective.accessMode;
   const settingsNotice = notice && notice !== "Settings saved." ? notice :
     modelPending || accessPending ? "Saved for next turn" : notice;
@@ -83,25 +91,25 @@ export function SessionSettings({ client, threadId, target, revision, disabled, 
   const triggerClass = "session-setting-trigger relative inline-flex min-h-10 min-w-0 max-w-full items-center gap-1.5 rounded-lg px-2 text-xs text-white/70 hover:bg-white/5";
   return <div className="mb-2">
     <div className="flex min-w-0 items-center gap-x-3 gap-y-1">
-      <button aria-label={t("Model settings")} aria-expanded={modelOpen} onClick={() => setModelOpen(!modelOpen)} className={triggerClass}><span className="truncate">{model?.name || current.model || t("Model")}</span>{effortLabel ? <span className="shrink-0 text-white/40">{t(effortLabel)}</span> : null}<ChevronDown size={12} className="shrink-0" aria-hidden="true" /></button>
+      <button aria-label={t("Model settings")} aria-expanded={modelOpen} onClick={() => setModelOpen(!modelOpen)} className={triggerClass}><span className="truncate">{model?.name || current.model || t("Model")}</span>{effortLabel ? <span className="shrink-0 text-white/40">{effortLabel}</span> : null}<ChevronDown size={12} className="shrink-0" aria-hidden="true" /></button>
       {!permissionsOpen ? <label className={triggerClass + (accessBlocked ? " opacity-45" : "")}>
       <span className="truncate" aria-hidden="true">{accessLabel}</span><ChevronDown size={12} className="shrink-0" aria-hidden="true" />
-      <select aria-label={t("Select access mode")} title={accessUnavailable ? t("Agent Access unavailable") : t("Select session access mode")} value={current.accessMode} disabled={accessBlocked} onChange={event => changeAccess(event.target.value)} className="absolute inset-0 h-full w-full cursor-pointer opacity-0 disabled:cursor-default">
+      <select aria-label={t("Select access mode")} title={accessDescription} value={current.accessMode} disabled={accessBlocked} onChange={event => changeAccess(event.target.value)} className="absolute inset-0 h-full w-full cursor-pointer opacity-0 disabled:cursor-default">
         {!access ? <option value={current.accessMode}>{accessLabel}</option> : null}
         {choices?.accessModes.map(mode => <option key={mode.id} value={mode.id} disabled={!mode.allowed} title={mode.description ? t(mode.description) : undefined}>{t(mode.name)}</option>)}
       </select>
-      </label> : <button className={triggerClass} onClick={() => setPermissionsOpen(false)}>{t("Permissions")}<ChevronDown size={12} /></button>}
+      </label> : <button className={triggerClass} onClick={() => setPermissionsOpen(false)}>{agy ? accessLabel : t("Permissions")}<ChevronDown size={12} /></button>}
       {busy ? <span role="status" className="text-xs text-white/45">{t("Saving…")}</span> : null}
       {children}
     </div>
-    {modelOpen ? <div className={`mb-2 grid gap-3 rounded-xl border border-white/15 bg-[#172330] p-3 ${provider === "codex" ? "grid-cols-2" : "grid-cols-1"}`}>
+    {modelOpen ? <div className={`mb-2 grid gap-3 rounded-xl border border-white/15 bg-[#172330] p-3 ${showEffort ? "grid-cols-2" : "grid-cols-1"}`}>
       <label className="min-w-0 text-xs text-white/60">{t("Model")}<select aria-label={t("Select model")} disabled={modelBlocked} value={current.model} onChange={event => void update({ model: event.target.value })} className={selectClass}>
         {!model ? <option value={current.model}>{current.model || t(modelState || "Backend default")}</option> : null}
         {choices?.models.map(model => <option key={model.id} value={model.id}>{model.name}</option>)}
       </select></label>
-      {provider === "codex" ? <label className="min-w-0 text-xs text-white/60">{t("Reasoning effort")}<select aria-label={t("Reasoning effort")} disabled={modelBlocked || !model?.efforts.length} value={current.effort || ""} onChange={event => void update({ effort: event.target.value })} className={selectClass}>
-        {!current.effort || !model?.efforts.includes(current.effort) ? <option value={current.effort || ""} disabled>{current.effort ? t(current.effort) : t("Default")}</option> : null}
-        {model?.efforts.map(effort => <option key={effort} value={effort}>{t(effort)}</option>)}
+      {showEffort ? <label className="min-w-0 text-xs text-white/60">{effortTitle}<select aria-label={effortTitle} disabled={modelBlocked || !model?.efforts.length} value={effort || ""} onChange={event => void update({ ...(agy ? { model: current.model } : {}), effort: event.target.value })} className={selectClass}>
+        {!effort || !model?.efforts.includes(effort) ? <option value={effort || ""} disabled>{effort ? effortName(effort) : t(agy ? "Backend default" : "Default")}</option> : null}
+        {model?.efforts.map(value => <option key={value} value={value}>{effortName(value)}</option>)}
       </select></label> : null}
     </div> : null}
     {permissionsOpen ? <div className="mb-2 rounded-xl border border-white/15 bg-[#172330] p-3"><label className="text-xs text-white/60">{t("Permissions")}<select aria-label={t("Select access mode")} value={current.accessMode} disabled={accessBlocked} onChange={event => changeAccess(event.target.value)} className={selectClass}>{!access ? <option value={current.accessMode}>{accessLabel}</option> : null}{choices?.accessModes.map(mode => <option key={mode.id} value={mode.id} disabled={!mode.allowed}>{t(mode.name)}</option>)}</select></label></div> : null}
@@ -111,7 +119,9 @@ export function SessionSettings({ client, threadId, target, revision, disabled, 
     </section> : null}
     {error ? <p role="alert" className="mb-2 break-words text-xs text-amber-100">{t(error)}{!choices ? <> <button onClick={() => setAttempt(n => n + 1)} className="underline">{t("Retry options")}</button></> : null}</p> : null}
     {modelState || accessUnavailable || settingsNotice ? <p role="status" className="mb-2 text-[11px] text-white/45">
-      {[modelState, accessUnavailable ? "Agent Access unavailable" : null, settingsNotice].filter((value): value is string => Boolean(value)).map(value => t(value)).join(" · ")}
+      {[modelState && t(modelState), accessUnavailable && accessDescription,
+        agy && choices?.nativeMode && t("Mode: {mode}", { mode: choices.nativeMode }),
+        settingsNotice && t(settingsNotice)].filter(Boolean).join(" · ")}
     </p> : null}
   </div>;
 }

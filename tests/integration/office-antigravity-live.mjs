@@ -17,6 +17,7 @@ const require = createRequire(import.meta.url);
 const { saveUpload } = require("../../server/codex-session-uploads");
 const hotSettings = process.argv.includes("--settings-hot-switch");
 const settingsOnly = hotSettings || process.argv.includes("--settings-only");
+const thinkingOnly = process.argv.includes("--thinking-only");
 const productPaths = process.argv.includes("--product-paths");
 const project = fileURLToPath(new URL("../../", import.meta.url));
 const fixtures = path.join(project, "tests/fixtures/antigravity");
@@ -59,6 +60,7 @@ async function launch(mode = "antigravity") {
   const child = spawn(process.execPath, args, {
     cwd: root, stdio: ["ignore", "ignore", "inherit"], env: {
       ...process.env, NODE_ENV: "test", CLAW3D_OFFICE_DATA_DIR: path.join(root, "office"),
+      CLAW3D_DATA_DIR: root, OPENCLAW_STATE_DIR: path.join(root, "studio"),
       CLAW3D_OFFICE_CODEX_HOME: codexHome, CLAW3D_CODEX_CONFIG_HOME: path.join(root, "config"),
       CLAW3D_OFFICE_RUNTIME: mode, OPENAI_API_KEY: "", CLAW3D_CODEX_BIN: codexLauncher,
       CLAW3D_UPLOAD_DIR: uploads, OFFICE_TEST_CODEX_LAUNCHES: codexLaunches, OFFICE_TEST_CODEX_BIN: codexBinary, CLAW3D_OFFICE_AGY_BIN: path.join(root, "trace-agy"),
@@ -139,7 +141,55 @@ stream_max_retries = 0
   const newSession = (name, runtimeProvider) =>
     call("session.create", { name, workspace: root, requestId: "new-" + name, ...(runtimeProvider ? { runtimeProvider } : {}) });
   const launchCount = file => read(file).split("\n").filter(Boolean).length;
-  if (settingsOnly) {
+  if (thinkingOnly) {
+    const { threadId } = await newSession("AGY Thinking Level fixture");
+    const choice = () => call("session.settings.choices", { threadId, provider: "antigravity" });
+    const set = settings => call("session.settings.update", { threadId, provider: "antigravity", settings });
+    const neon = "gemini-4-neon", carbon = "gemini-4-carbon";
+    const initial = await choice();
+    const models = new Map(initial.models.map(model => [model.id, model]));
+    const orchestrator = initial.models.find(model => model.name.startsWith("Orchestrator"));
+    assert.equal(models.get(neon).effortNames.xhigh, "Extra");
+    assert(!models.get(carbon).efforts.includes("xhigh"));
+    assert(orchestrator && !orchestrator.efforts.length);
+    assert.equal(initial.nativeMode, null);
+    assert.equal(initial.accessAvailable, false);
+    await assert.rejects(set({ model: carbon, effort: "xhigh" }), /Thinking Level/);
+    await assert.rejects(set({ mode: "plan" }), /unavailable/i);
+    await assert.rejects(set({ accessMode: ":danger-full-access" }), /unavailable/i);
+    await set({ model: neon, effort: "xhigh" });
+    const staged = await choice();
+    assert.deepEqual(staged.current, { model: neon, effort: "xhigh", accessMode: null });
+    assert.deepEqual(staged.effective, { model: null, effort: null, accessMode: null });
+    const business = () => wire().filter(event => !event.discovery &&
+      ["session/new", "session/resume", "session/close", "modelAck", "thinkingAck", "otherConfigAck", "prompt"].includes(event.event));
+    assert.deepEqual(business(), [{ event: "session/new", isolated: true }, { event: "session/close" }]);
+    log("Saved explicit Neon Extra without an Office native session or prompt. Carbon rejects Extra. Orchestrator has no Thinking Level.");
+    await call("session.send", { threadId, requestId: "t382-neon-extra",
+      message: "Use no tools. Reply with exactly T382-NEON-EXTRA." });
+    await until("Neon Extra turn", async () => {
+      const state = await call("session.attach", { threadId });
+      if (state.turnStatus === "failed") throw Error(state.error);
+      return state.turnStatus === "completed" && (await call("session.history", { threadId })).messages
+        .some(item => item.role === "assistant" && item.content.includes("T382-NEON-EXTRA"));
+    });
+    assert.deepEqual(business().slice(2), [{ event: "session/new", isolated: false },
+      { event: "modelAck", requested: neon, current: neon },
+      { event: "thinkingAck", requested: "xhigh", current: "xhigh" }, { event: "prompt", id: prompts()[0]?.id }]);
+    const applied = await choice();
+    assert.deepEqual(applied.effective, staged.current);
+    assert.equal(typeof applied.nativeMode, "string");
+    const afterTurn = wire().length;
+    await set({ model: carbon });
+    const changed = await choice();
+    assert.deepEqual(changed.current, { model: carbon, effort: null, accessMode: null });
+    assert.deepEqual(changed.effective, applied.effective);
+    await set({ model: orchestrator.id });
+    assert.equal((await choice()).current.effort, null);
+    assert.equal(wire().length, afterTurn);
+    assert.equal(launchCount(codexLaunches), 0);
+    log("PASS real native model ACK, then Extra ACK, then exactly one finished prompt. Subsequent saves remained Office-only.");
+  } else if (settingsOnly) {
     const chooseBackend = async mode => {
       if (!hotSettings) {
         await office.close();
@@ -180,14 +230,14 @@ stream_max_retries = 0
     const saved = await choice("antigravity");
     assert.equal(saved.current.model, model);
     assert.equal(saved.effective.model, null);
-    assert.deepEqual(wire().filter(e => e.event.startsWith("session/") || e.event === "prompt"),
+    assert.deepEqual(wire().filter(e => !e.discovery && (e.event.startsWith("session/") || e.event === "prompt")),
       [{ event: "session/new", isolated: true }, { event: "session/close" }]);
-    log("AGY actual model catalog + persisted intent. Only one isolated native session and close; no user open/resume, prompt, model write or Access widening.");
+    log("AGY actual model catalog + persisted intent. Only one isolated discovery session; no user open/resume, prompt, bound model write or Access widening.");
     await markers("t369-model-1", "OFFICE_R04_FIRST");
     assert.equal((await choice("antigravity")).effective.model, model);
     assert.deepEqual(wire().filter(e => e.event === "session/new").map(e => e.isolated), [true, false]);
-    assert.deepEqual(wire().filter(e => e.event === "modelAck"), [{ event: "modelAck", requested: model, current: model }]);
-    assert(wire().findIndex(e => e.event === "modelAck") < wire().findIndex(e => e.event === "prompt"));
+    assert.deepEqual(wire().filter(e => !e.discovery && e.event === "modelAck"), [{ event: "modelAck", requested: model, current: model }]);
+    assert(wire().findIndex(e => !e.discovery && e.event === "modelAck") < wire().findIndex(e => e.event === "prompt"));
     // Same Office row, different target. The standalone path switches via restart.
     await chooseBackend("codex");
     const codex = await choice("codex");
@@ -212,8 +262,8 @@ stream_max_retries = 0
     await markers("t369-model-2", "OFFICE_R04_RESUMED");
     const secondWire = wire().slice(afterRestart);
     assert(secondWire.some(e => e.event === "session/resume"));
-    assert.deepEqual(secondWire.filter(e => e.event === "modelAck"), [{ event: "modelAck", requested: model, current: model }]);
-    assert(secondWire.findIndex(e => e.event === "modelAck") < secondWire.findIndex(e => e.event === "prompt"));
+    assert.deepEqual(secondWire.filter(e => !e.discovery && e.event === "modelAck"), [{ event: "modelAck", requested: model, current: model }]);
+    assert(secondWire.findIndex(e => !e.discovery && e.event === "modelAck") < secondWire.findIndex(e => e.event === "prompt"));
     assert.equal((await choice("antigravity")).effective.model, model);
     assert.equal(storedRow().settings.model, cp);
     if (hotSettings) {
@@ -482,4 +532,5 @@ stream_max_retries = 0
 } finally {
   for (const close of cleanup.reverse()) await close();
   fs.rmSync(root, { recursive: true, force: true });
+  if (thinkingOnly) log("Isolated Gateway and loopback closed; scratch removed: " + !fs.existsSync(root));
 }
