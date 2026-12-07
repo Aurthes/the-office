@@ -26,6 +26,9 @@ export function recoveryLabel(state: RecoveryState | null, streamError: SessionS
   }
   return null;
 }
+export function recoveryWaiting(state: RecoveryState | null, streamError: SessionStreamError | null = null) {
+  return !streamError && Boolean(state?.retryAt || state?.modelRecovery?.willRetry && !state.retryStopped);
+}
 export function SessionRecoveryDetails({ state, streamError, seconds }: { state: RecoveryState | null; streamError: SessionStreamError | null; seconds: number }) {
   const t = useUiText();
   const label = recoveryLabel(state, streamError);
@@ -33,14 +36,14 @@ export function SessionRecoveryDetails({ state, streamError, seconds }: { state:
   const message = streamError?.message || issue?.message || state?.error;
   const details = !streamError && issue?.additionalDetails !== message ? issue?.additionalDetails : null;
   if (!label && !state?.error) return null;
-  const waiting = Boolean(state?.retryAt || state?.modelRecovery?.willRetry && !state.retryStopped);
+  const waiting = recoveryWaiting(state, streamError);
   return <div role={waiting ? "status" : "alert"} className={`mt-2 min-w-0 space-y-1 rounded-lg border p-2 text-xs ${waiting ? "border-amber-400/30 bg-amber-400/10 text-amber-100" : "border-rose-400/30 bg-rose-400/10 text-rose-200"}`} data-session-recovery>
     {label ? <p className="font-semibold break-words">{t(label)}</p> : null}
     {state?.retryAt ? <p>{state.retrying ? t("Retrying the session…") : t("Retrying in {seconds} seconds…", { seconds })}
       {state.retryAttempt !== undefined && state.retryMaxAttempts !== undefined ? <> · {t("Attempt {attempt} of {max}", { attempt: state.retryAttempt, max: state.retryMaxAttempts })}</> : null}</p> : null}
     {state?.retryExhausted ? <p>{t("Automatic retry stopped after 3 attempts.")}</p> : null}
     {state?.modelRecovery && !state.retryAt && !state.retryStopped && state.modelRecovery.willRetry ? <p>{state.modelRecovery.attempt != null && state.modelRecovery.maxAttempts != null ? <>{t("Native retry {attempt} of {max}", { attempt: state.modelRecovery.attempt, max: state.modelRecovery.maxAttempts })} · {t("Next native retry time is not available.")}</> : t("Native retry count and next retry time are not available.")}</p> : null}
-    <p className="break-words [overflow-wrap:anywhere]">{message}</p>
+    {message ? <p className="break-words [overflow-wrap:anywhere]">{message}</p> : null}
     {details ? <p className="break-words [overflow-wrap:anywhere]">{details}</p> : null}
   </div>;
 }

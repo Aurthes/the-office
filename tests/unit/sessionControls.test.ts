@@ -556,3 +556,128 @@ it("skips SessionSettings choices while disconnected and reloads to clear stale 
   expect(call.mock.calls.filter(([method]) => method === "session.settings.choices")).toHaveLength(2);
   expect(screen.getByRole("button", { name: "Model settings" })).toHaveTextContent("Gemini Neon");
 });
+
+it("shows a rose ! Failed indicator for failed turns without faultLabel and enables Play/Continue for idle failed or interrupted Antigravity turns only", async () => {
+  let subscriptionId = "";
+  let eventHandler: (event: { event: string; payload?: unknown }) => void = () => {};
+  const call = vi.fn(async (method: string, params: unknown) => {
+    if (method === "session.subscribe") subscriptionId = (params as { subscriptionId: string }).subscriptionId;
+    return {};
+  });
+  const client = { call, onEvent: (handler: typeof eventHandler) => { eventHandler = handler; return () => {}; } };
+  const view = render(React.createElement(SessionControls, { client, threadId: "failed-badge", runtimeLabel: "Antigravity", onItems: vi.fn() }));
+  await waitFor(() => expect(subscriptionId).not.toBe(""));
+  const push = (version: number, extra: Record<string, unknown>) => eventHandler({
+    event: "session.stream",
+    payload: {
+      ...snapshot, threadId: "failed-badge", subscriptionId, version,
+      features: { dictation: false, voice: false, prediction: false }, ...extra,
+    },
+  });
+
+  // Idle failed Antigravity turn without modelRecovery (stopped: false) -> rose "! Failed", single alert, Play enabled.
+  act(() => push(1, {
+    activeTurnId: null, turnStatus: "failed", stopped: false, error: "Antigravity ended the turn: max_tokens.",
+    capabilities: { send: true, stop: true, approvals: true, nativeConversationTools: false },
+  }));
+  const failedStatus = screen.getByRole("status");
+  expect(failedStatus).toHaveTextContent("!Failed");
+  expect(failedStatus).toHaveClass("text-rose-300");
+  expect(screen.queryByText("Antigravity · Connected")).toBeNull();
+  expect(view.container.querySelectorAll("[data-session-recovery]")).toHaveLength(1);
+  expect(screen.getAllByText("Antigravity ended the turn: max_tokens.")).toHaveLength(1);
+  const playFailed = screen.getByRole("button", { name: "Continue interrupted task" });
+  expect(playFailed).toBeEnabled();
+  fireEvent.click(playFailed);
+  await waitFor(() => expect(call).toHaveBeenCalledWith("session.continue", { threadId: "failed-badge", requestId: expect.any(String) }));
+
+  // Idle interrupted Antigravity turn (stopped: false) -> rose "! Interrupted", Play enabled.
+  act(() => push(2, {
+    activeTurnId: null, turnStatus: "interrupted", stopped: false, error: "Antigravity disconnected.",
+    capabilities: { send: true, stop: true, approvals: true, nativeConversationTools: false },
+  }));
+  const interruptedStatus = view.container.querySelector(".session-composer-status [role='status']");
+  expect(interruptedStatus).toHaveTextContent("!Interrupted");
+  expect(interruptedStatus).toHaveClass("text-rose-300");
+  expect(screen.getByRole("button", { name: "Continue interrupted task" })).toBeEnabled();
+
+  // Failed Codex turn without faultLabel -> rose "! Failed", empty-input Play remains disabled/absent.
+  act(() => push(3, {
+    activeTurnId: null, turnStatus: "failed", stopped: false, error: "Provider failed",
+    capabilities: { send: true, stop: true, approvals: true, nativeConversationTools: true },
+  }));
+  const codexFailedStatus = view.container.querySelector(".session-composer-status [role='status']");
+  expect(codexFailedStatus).toHaveTextContent("!Failed");
+  expect(codexFailedStatus).toHaveClass("text-rose-300");
+  expect(screen.queryByRole("button", { name: "Continue interrupted task" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+});
+
+it("shows Antigravity 15s auto-retry countdown, lets Stop cancel it without turnId, and surfaces retryExhausted with rose !", async () => {
+  vi.useFakeTimers();
+  let stopped = false;
+  let exhausted = false;
+  const call = vi.fn(async (method: string) => {
+    if (method === "session.stop") stopped = true;
+    return {
+      ...snapshot,
+      version: exhausted ? 3 : stopped ? 2 : 1,
+      activeTurnId: null,
+      turnStatus: "failed",
+      stopped,
+      error: "Temporary Antigravity connection error",
+      retryAt: stopped || exhausted ? null : Date.now() + 15000,
+      retrying: false,
+      retryAttempt: 1,
+      retryMaxAttempts: 3,
+      retryExhausted: exhausted,
+      capabilities: { send: true, stop: true, approvals: true, nativeConversationTools: false },
+      features: { dictation: false, voice: false, prediction: false },
+    };
+  });
+  const props = { client: { call }, threadId: "agy-retry-countdown", runtimeLabel: "Antigravity", onItems: vi.fn() };
+  const view = render(React.createElement(SessionControls, props));
+  await act(async () => {});
+
+  const statuses = screen.getAllByRole("status");
+  expect(statuses[0]).toHaveTextContent("!Office · Waiting to retry");
+  expect(statuses[0]).toHaveClass("text-amber-200");
+  expect(screen.getByText(/Retrying in 15 seconds…/)).toBeInTheDocument();
+  expect(screen.getByText(/Attempt 1 of 3/)).toBeInTheDocument();
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Continue interrupted task" })).toBeNull();
+
+  await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+  expect(screen.getByText(/Retrying in 11 seconds…/)).toBeInTheDocument();
+
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Stop" })); });
+  expect(call).toHaveBeenCalledWith("session.stop", { threadId: "agy-retry-countdown" });
+  expect(screen.queryByText(/Retrying in/)).toBeNull();
+  expect(screen.getByRole("button", { name: "Continue interrupted task" })).toBeEnabled();
+
+  exhausted = true;
+  stopped = false;
+  view.unmount();
+  render(React.createElement(SessionControls, { ...props, threadId: "agy-retry-exhausted" }));
+  await act(async () => {});
+  const exhaustedStatus = screen.getByRole("status");
+  expect(exhaustedStatus).toHaveTextContent("!Office · Automatic retry failed");
+  expect(exhaustedStatus).toHaveClass("text-rose-300");
+  const alert = screen.getByRole("alert");
+  expect(alert).toHaveTextContent("Office · Automatic retry failed");
+  expect(alert).toHaveTextContent("Automatic retry stopped after 3 attempts.");
+  expect(screen.getAllByText("Temporary Antigravity connection error")).toHaveLength(1);
+  expect(screen.getByRole("button", { name: "Continue interrupted task" })).toBeEnabled();
+});
+
+it("keeps active-turn turnId when stopping an active Antigravity turn", async () => {
+  const call = vi.fn(async () => ({
+    ...snapshot, activeTurnId: "agy-live-turn", turnStatus: "inProgress",
+    capabilities: { send: true, stop: true, approvals: true, nativeConversationTools: false },
+    features: { dictation: false, voice: false, prediction: false },
+  }));
+  render(React.createElement(SessionControls, { client: { call }, threadId: "agy-active-stop", runtimeLabel: "Antigravity", onItems: vi.fn() }));
+  const stop = await screen.findByRole("button", { name: "Stop" });
+  fireEvent.click(stop);
+  await waitFor(() => expect(call).toHaveBeenCalledWith("session.stop", { threadId: "agy-active-stop", turnId: "agy-live-turn" }));
+});

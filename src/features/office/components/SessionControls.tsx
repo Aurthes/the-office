@@ -11,7 +11,7 @@ import { useNativeDictation } from "./useNativeDictation";
 import { useDictationShortcut } from "./useDictationShortcut";
 import { dictationShortcutLabel } from "./dictationShortcutSettings";
 import { useUiText } from "@/lib/i18n/ui-language";
-import { recoveryLabel, SessionRecoveryDetails, type RecoveryState, type SessionStreamError } from "./SessionRecovery";
+import { recoveryLabel, recoveryWaiting, SessionRecoveryDetails, type RecoveryState, type SessionStreamError } from "./SessionRecovery";
 import { SessionRunTimer } from "./SessionRunTimer";
 import { useSessionComposer } from "./useSessionComposer";
 import { Mention, MentionsInput } from "react-mentions-ts";
@@ -104,6 +104,10 @@ export function SessionControls({ client, threadId, runtimeLabel, settingsTarget
   const [transportConnected, setTransportConnected] = useState(true);
   const settingsConnected = gatewayConnected ?? (transportConnected && (state ? state.connected : !streamError));
   const faultLabel = recoveryLabel(state, streamError);
+  const faultWaiting = recoveryWaiting(state, streamError);
+  const turnAlert = Boolean(state?.connected && !state.activeTurnId && (state.turnStatus === "interrupted" || state.turnStatus === "failed"));
+  const statusAlert = Boolean(faultLabel || turnAlert);
+  const statusText = faultLabel ? t(faultLabel) : state?.connected ? state.activeTurnId ? (runtimeLabel ? t("{runtime} is working…", { runtime: runtimeLabel }) : t("Codex is working…")) : state.turnStatus === "interrupted" ? t("Interrupted") : state.turnStatus === "failed" ? t("Failed") : (runtimeLabel ? t("{runtime} · Connected", { runtime: runtimeLabel }) : t("Codex · Connected")) : (runtimeLabel ? t("Connecting to {runtime}…", { runtime: runtimeLabel }) : t("Connecting to Codex…"));
   useEffect(() => { onRecoveryChange?.(faultLabel ? t(faultLabel) : null); }, [faultLabel, onRecoveryChange, t]);
   const [notice, setNotice] = useState("");
   const [commandResult, setCommandResult] = useState("");
@@ -241,7 +245,7 @@ export function SessionControls({ client, threadId, runtimeLabel, settingsTarget
     }));
   };
   const removeFile = (id: string) => { uploadRequests.current.get(id)?.abort(); updateUploads(uploadsRef.current.filter(item => item.id !== id)); };
-  const canContinue = Boolean(!edit && (state?.turnStatus === "interrupted" || (state?.capabilities?.nativeConversationTools === false && state.stopped && state.turnStatus === "failed")) && !state.activeTurnId && !text.trim() && !uploads.length && !composer.references.length && !dictation.busy && voice.status === "off");
+  const canContinue = Boolean(!edit && (state?.turnStatus === "interrupted" || (state?.capabilities?.nativeConversationTools === false && state.turnStatus === "failed")) && !state.activeTurnId && !state.retryAt && !text.trim() && !uploads.length && !composer.references.length && !dictation.busy && voice.status === "off");
   const showStop = Boolean(!edit && (state?.activeTurnId || state?.retryAt) && !dictation.busy && !text.trim() && !uploads.length && !composer.references.length);
   const readyToSend = state?.capabilities?.send !== false && !edit?.outcome && (canContinue || Boolean((recording || text.trim() || suggestedText || uploads.length || composer.references.length) && uploads.every(file => file.ref) && dictation.phase !== "transcribing"));
   const send = () => {
@@ -524,7 +528,7 @@ export function SessionControls({ client, threadId, runtimeLabel, settingsTarget
       {dictation.busy ? <span role="status" className="session-composer-status min-w-0 truncate text-xs text-rose-200">
         {dictation.phase === "starting" ? t("Preparing microphone…") : dictation.phase === "transcribing" ? t("Transcribing…") : t("Recording · {time}", { time: `${Math.floor(dictation.seconds / 60)}:${String(Math.floor(dictation.seconds % 60)).padStart(2, "0")}` })}
       </span> : <span className="session-composer-status flex min-w-0 items-center gap-1 overflow-hidden text-xs text-white/45">
-        <span role={faultLabel || state?.turnStatus === "interrupted" ? "status" : undefined} title={faultLabel ? t(faultLabel) : undefined} className={faultLabel || state?.turnStatus === "interrupted" ? (faultLabel ? "flex min-w-0 items-center gap-1 text-amber-200" : "flex min-w-0 items-center gap-1 truncate text-rose-300") : "hidden min-w-0 truncate sm:inline"}>{faultLabel || state?.turnStatus === "interrupted" ? <b aria-hidden="true">!</b> : null}<span className="truncate">{faultLabel ? t(faultLabel) : state?.connected ? state.activeTurnId ? (runtimeLabel ? t("{runtime} is working…", { runtime: runtimeLabel }) : t("Codex is working…")) : state.turnStatus === "interrupted" ? t("Interrupted") : (runtimeLabel ? t("{runtime} · Connected", { runtime: runtimeLabel }) : t("Codex · Connected")) : (runtimeLabel ? t("Connecting to {runtime}…", { runtime: runtimeLabel }) : t("Connecting to Codex…"))}</span></span>
+        <span role={statusAlert ? "status" : undefined} title={statusAlert ? statusText : undefined} className={statusAlert ? (faultLabel && faultWaiting ? "flex min-w-0 items-center gap-1 text-amber-200" : "flex min-w-0 items-center gap-1 truncate text-rose-300") : "hidden min-w-0 truncate sm:inline"}>{statusAlert ? <b aria-hidden="true">!</b> : null}<span className="truncate">{statusText}</span></span>
         {state?.connected && state.activeTurnId && typeof state.activeTurnStartedAt === "number" && Number.isFinite(state.activeTurnStartedAt) ? <span className="flex shrink-0 items-center gap-1">
           <span aria-hidden="true" className="hidden sm:inline">·</span>
           <SessionRunTimer key={`${threadId}:${state.activeTurnId}`} startedAt={state.activeTurnStartedAt} />
@@ -535,7 +539,7 @@ export function SessionControls({ client, threadId, runtimeLabel, settingsTarget
         {!dictation.busy ? <button aria-label={t("Voice chat")} title={state?.features?.voice === false ? t("Live voice is not connected to the Office runtime yet") : t("Start an experimental voice call in this session")} disabled={Boolean(edit) || state?.features?.voice === false || busy || settingsBusy || !state?.connected || dictation.busy || voice.status !== "off"} onClick={() => void voice.start(threadId)} className="session-composer-audio grid h-10 w-10 place-items-center rounded-lg text-white/65 hover:bg-white/5 disabled:opacity-40"><Headphones size={19} /></button> : null}
         {!target && state?.tokenUsage ? <SessionContextUsage usage={state.tokenUsage} above /> : null}
         <button aria-label={showStop ? t("Stop") : canContinue ? t("Continue interrupted task") : recording ? t("Transcribe and send") : undefined} title={showStop ? t("Stop") : canContinue ? t("Continue interrupted task") : recording ? t("Transcribe and send (Enter)") : undefined}
-          disabled={busy || settingsBusy || !state?.connected || (showStop ? state.capabilities?.stop === false : !readyToSend)} onClick={showStop ? () => void action("session.stop", state?.capabilities?.nativeConversationTools === false ? { turnId: state.activeTurnId } : {}) : send}
+          disabled={busy || settingsBusy || !state?.connected || (showStop ? state.capabilities?.stop === false : !readyToSend)} onClick={showStop ? () => void action("session.stop", state?.capabilities?.nativeConversationTools === false && state.activeTurnId ? { turnId: state.activeTurnId } : {}) : send}
           className={showStop ? "session-composer-stop grid h-10 w-10 place-items-center rounded-lg text-rose-200 hover:bg-white/5 disabled:opacity-40" : "min-h-10 rounded-lg bg-cyan-700 px-4 text-sm text-white disabled:opacity-40"}>
           {showStop ? <Square size={15} fill="currentColor" aria-hidden="true" /> : busy ? t("Submitting…") : edit ? t("Confirm resend") : canContinue ? <Play size={18} fill="currentColor" aria-hidden="true" /> : dictation.busy ? t("Send") : state?.activeTurnId ? t(activeQueueMode === "queue" ? "Queue" : "Steer") : t("Send")}
         </button>
