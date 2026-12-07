@@ -17,17 +17,17 @@ type Listing = { root?: string; roots?: string[]; path: string; entries: { name:
 type FileRead = { path: string; content?: string; asset?: SessionAsset };
 export type WorkspaceTab = "files" | "preview" | "terminal" | "browser" | "schedules" | "progress" | "library" | "toolbox" | "notes" | "agent-state";
 
-export function workspaceViews(terminalAvailable = true, hasTaskProgress = false) {
-  return ([["files", Files, "Files"], ["notes", NotebookPen, "Notes"], ["agent-state", ListChecks, "Agent State"], ["preview", Image, "Preview"], ["terminal", Terminal, "Terminal"], ["browser", Globe, "Browser"], ["schedules", CalendarClock, "Schedule Task"], ["toolbox", Wrench, "Toolbox"], ["library", BookOpen, "Library"], ["progress", ListChecks, "Task progress"]] as const).filter(([key]) => (terminalAvailable || key !== "terminal") && (hasTaskProgress || key !== "progress"));
+export function workspaceViews(terminalAvailable = true, hasTaskProgress = false, nativeViews = true) {
+  return ([["files", Files, "Files"], ["notes", NotebookPen, "Notes"], ["agent-state", ListChecks, "Agent State"], ["preview", Image, "Preview"], ["terminal", Terminal, "Terminal"], ["browser", Globe, "Browser"], ["schedules", CalendarClock, "Schedule Task"], ["toolbox", Wrench, "Toolbox"], ["library", BookOpen, "Library"], ["progress", ListChecks, "Task progress"]] as const).filter(([key]) => (nativeViews || !["files", "terminal", "browser", "schedules"].includes(key)) && (terminalAvailable || key !== "terminal") && (hasTaskProgress || key !== "progress"));
 }
 export type WorkspaceViewRequest = { tab: WorkspaceTab; sequence: number };
 
-export function SessionWorkspace({ client, threadId, active = true, asset, assets, onSelectAsset, onClose, onRefreshSession, onAgentStateSaved, stateRequest = 0, terminalAvailable = true, taskProgress, toolbox, library, libraryRequest = 0, progressRequest = 0, viewRequest, noteAgents, gateway = "", connected = true, commandRequest }: {
+export function SessionWorkspace({ client, threadId, active = true, asset, assets, onSelectAsset, onClose, onRefreshSession, onAgentStateSaved, stateRequest = 0, terminalAvailable = true, nativeViews = true, taskProgress, toolbox, library, libraryRequest = 0, progressRequest = 0, viewRequest, noteAgents, gateway = "", connected = true, commandRequest }: {
   commandRequest?: TerminalCommandRequest | null;
   client: SessionClient; threadId: string; asset: SessionAsset | null; assets: SessionAsset[];
   viewRequest?: WorkspaceViewRequest | null;
   active?: boolean; noteAgents?: readonly InterfaceAgent[]; gateway?: string; connected?: boolean; taskProgress?: ReactNode; toolbox?: ReactNode; library?: ReactNode; libraryRequest?: number; progressRequest?: number;
-  onSelectAsset: (asset: SessionAsset | null) => void; onClose: () => void; onRefreshSession?: () => void; onAgentStateSaved?: () => void; stateRequest?: number; terminalAvailable?: boolean;
+  onSelectAsset: (asset: SessionAsset | null) => void; onClose: () => void; onRefreshSession?: () => void; onAgentStateSaved?: () => void; stateRequest?: number; terminalAvailable?: boolean; nativeViews?: boolean;
 
 }) {
   const t = useUiText();
@@ -37,7 +37,7 @@ export function SessionWorkspace({ client, threadId, active = true, asset, asset
   if (selection.viewRequest !== viewRequest || selection.stateRequest !== stateRequest || selection.progressRequest !== progressRequest || selection.hasTaskProgress !== hasTaskProgress || selection.libraryRequest !== libraryRequest || selection.selectedAsset !== asset) {
     setSelection(previous => ({ progressRequest, hasTaskProgress, libraryRequest, selectedAsset: asset, stateRequest, viewRequest, tab: viewRequest && viewRequest !== previous.viewRequest ? viewRequest.tab : stateRequest !== previous.stateRequest ? "agent-state" : libraryRequest !== previous.libraryRequest ? "library" : asset && asset !== previous.selectedAsset ? "preview" : !hasTaskProgress && previous.tab === "progress" ? "files" : hasTaskProgress && progressRequest !== previous.progressRequest ? "progress" : previous.tab }));
   }
-  const tab = selection.tab;
+  const tab = workspaceViews(terminalAvailable, hasTaskProgress, nativeViews).some(([key]) => key === selection.tab) ? selection.tab : "notes";
   const [stateOpened, setStateOpened] = useState(false);
   if (tab === "agent-state" && !stateOpened) setStateOpened(true);
   const [notesOpened, setNotesOpened] = useState(false);
@@ -58,8 +58,8 @@ export function SessionWorkspace({ client, threadId, active = true, asset, asset
   }, [client, threadId, root]);
   useEffect(() => { if (tab === "files" && !listing) void list(); }, [tab, listing, list]);
   useEffect(() => client.onEvent?.(event => {
-    if (event.event === "project.updated") { setFile(null); onSelectAsset(null); void list("", null); }
-  }), [client, list, onSelectAsset]);
+    if (nativeViews && event.event === "project.updated") { setFile(null); onSelectAsset(null); void list("", null); }
+  }), [client, list, nativeViews, onSelectAsset]);
   const read = async (path: string) => {
     const id = ++request.current; setBusy(true); setError("");
     try {
@@ -69,7 +69,7 @@ export function SessionWorkspace({ client, threadId, active = true, asset, asset
     } catch (cause) { if (id === request.current) setError(cause instanceof Error ? cause.message : String(cause)); }
     finally { if (id === request.current) setBusy(false); }
   };
-  const tabs = workspaceViews(terminalAvailable, hasTaskProgress);
+  const tabs = workspaceViews(terminalAvailable, hasTaskProgress, nativeViews);
   return <aside className="session-workspace flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" aria-label={t("Session workspace")}>
     <div className="session-workspace-tabs" role="tablist" aria-label={t("Workspace views")} onKeyDown={event => {
       if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;

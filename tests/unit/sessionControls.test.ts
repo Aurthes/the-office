@@ -216,10 +216,10 @@ describe("shared-session composer", () => {
     expect(call.mock.calls.some(([method]) => method === "session.continue")).toBe(false);
     await waitFor(() => expect(screen.getByLabelText("Send to session")).toHaveFocus());
   });
-  it("keeps unavailable Codex speech buttons disabled while text chat remains usable", async () => {
+  it("keeps unavailable Antigravity speech buttons disabled while text chat remains usable", async () => {
     const call = vi.fn().mockResolvedValue({ ...snapshot, activeTurnId: null,
       features: { dictation: false, voice: false, prediction: false } });
-    render(React.createElement(SessionControls, { client: { call }, threadId: "no-speech", onItems: vi.fn() }));
+    render(React.createElement(SessionControls, { client: { call }, threadId: "no-speech", runtimeLabel: "Antigravity", onItems: vi.fn() }));
     const dictation = await screen.findByRole("button", { name: "Dictation" });
     const voice = screen.getByRole("button", { name: "Voice chat" });
     expect(dictation).toBeDisabled();

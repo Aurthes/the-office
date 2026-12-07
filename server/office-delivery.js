@@ -198,7 +198,8 @@ class OfficeDelivery {
     this.save();
     if (changed) this.changed(batch.recipient);
   }
-  // Native owns scheduling. These promises cover transport only, never a turn.
+  // Native queues accept while busy. An idle-only adapter leaves originals
+  // pending in this same inbox until it reports the turn ended.
   notify(recipient) {
     this.changed(recipient);
     this.onPending?.(recipient);
@@ -215,7 +216,7 @@ class OfficeDelivery {
   }
   async submit(recipient, source) {
     // Claim synchronously, before preparation yields. No merging or priority.
-    if (this.current(source)?.state !== "pending") return;
+    if (this.current(source)?.state !== "pending" || this.dispatchReady?.(recipient) === false) return;
     if (this.dispatchAllowed && !this.dispatchAllowed(recipient, source.id)) {
       this.recordWait(recipient, [source], "explicit-hold", ["refresh-or-stop"]); return;
     }

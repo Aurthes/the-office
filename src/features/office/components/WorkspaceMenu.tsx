@@ -4,8 +4,8 @@ import { PanelRight } from "lucide-react";
 import { useUiText } from "@/lib/i18n/ui-language";
 import { workspaceViews, type WorkspaceTab } from "./SessionWorkspace";
 
-export function WorkspaceMenu({ disabled, terminalAvailable, hasTaskProgress, onSelect }: {
-  disabled?: boolean; terminalAvailable?: boolean; hasTaskProgress: boolean;
+export function WorkspaceMenu({ disabled, terminalAvailable, nativeViews, hasTaskProgress, onSelect }: {
+  disabled?: boolean; terminalAvailable?: boolean; nativeViews?: boolean; hasTaskProgress: boolean;
   onSelect: (tab: WorkspaceTab) => void;
 }) {
   const t = useUiText();
@@ -13,7 +13,7 @@ export function WorkspaceMenu({ disabled, terminalAvailable, hasTaskProgress, on
   const root = useRef<HTMLDivElement>(null);
   const menu = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
-  const views = workspaceViews(terminalAvailable, hasTaskProgress);
+  const views = workspaceViews(terminalAvailable, hasTaskProgress, nativeViews);
   const close = () => { setOpen(false); trigger.current?.focus({ preventScroll: true }); };
   useLayoutEffect(() => {
     if (!open) return;

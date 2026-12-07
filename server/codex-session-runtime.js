@@ -1,7 +1,7 @@
 "use strict";
 const { loadConversationHistoryPage, loadContinuousHistoryPage } = require("./codex-session-history");
 
-const capabilities = Object.freeze({ send: true, queue: true, stop: true, approvals: true });
+const capabilities = Object.freeze({ send: true, queue: true, stop: true, approvals: true, voice: true, dictation: true });
 // Keep the Office ledger's stages distinct. An absent receipt is inconclusive,
 // and the ledger keeps its existing no-replay rule.
 const receipt = result => result && {
@@ -11,6 +11,10 @@ const receipt = result => result && {
 };
 
 class CodexSessionRuntime {
+  id = "codex";
+  label = "Codex";
+  templates = true;
+
   constructor({ native, store, controls, historyContext, account, publish, observeVoice, observeSubagents, usage }) {
     Object.assign(this, { native, store, controls, historyContext, account, publish, observeVoice, observeSubagents, usage });
     store.onQueuedInput = (threadId, requestId, result) => {
@@ -48,6 +52,7 @@ class CodexSessionRuntime {
   async requireInputAccount() {
     if (!await this.canAuthenticateInput()) throw new Error("Sign in to Codex for Office before sending");
   }
+  activeTurn(id) { return this.controls.state(id).activeTurnId; }
   state(id) {
     const state = this.controls.state(id);
     return {

@@ -21,6 +21,22 @@ describe("company creation controls", () => {
     fireEvent.click(screen.getByRole("button", { name: action === "recruit" ? "Recruit and create session" : "Save project" })); await act(async () => {});
     expect(call).toHaveBeenCalledWith(action === "recruit" ? "session.create" : "project.update", expect.objectContaining({ projectId: "second", name: "Selected target" }));
   });
+  it("sends the selected provider when creating a new chat", async () => {
+    const call = vi.fn(async () => ({ threadId: "created" }));
+    const providers = [{ id: "codex", label: "Codex", templates: true },
+      { id: "antigravity", label: "Antigravity", templates: false }];
+    render(React.createElement(CompanyActions, { client: { call }, projects, providers, selectedProjectId: "p",
+      disabled: false, onCreated: async () => {} }));
+    fireEvent.click(screen.getByRole("button", { name: "+ Recruit agent" }));
+    expect(screen.getByLabelText("Agent runtime")).toHaveValue("codex");
+    fireEvent.change(screen.getByLabelText("Agent runtime"), { target: { value: "antigravity" } });
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Alternate chat" } });
+    fireEvent.click(screen.getByRole("button", { name: "Recruit and create session" }));
+    await act(async () => {});
+    expect(call).toHaveBeenCalledWith("session.create", expect.objectContaining({
+      projectId: "p", name: "Alternate chat", runtimeProvider: "antigravity",
+    }));
+  });
   it("keeps a project chooser when the selected area does not correspond to a project", () => {
     const call = vi.fn(async () => ({ loggedIn: true }));
     render(React.createElement(CompanyActions, { client: { call }, projects, selectedProjectId: "common-room", disabled: false, onCreated: async () => {} }));

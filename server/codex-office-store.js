@@ -92,14 +92,14 @@ class CodexOfficeStore {
     if (!roots.includes(row.workspace)) throw new Error("This chat's working folder is no longer attached to its project");
     return roots.map(root => this.directory(root));
   }
-  createSession(input, { recruitment } = {}) {
+  createSession(input, { recruitment, provider, useTemplates = true } = {}) {
     // Manual Recruit and Head recruitment share this complete initializer.
     // once owns template resolution, validation, settings and persisted appearance.
     const name = this.name(input.name), project = input.projectId ? this.project(input.projectId) : null;
     const workspace = this.directory(project ? project.rootPaths[0] : input.workspace);
     return this.once(input, async () => {
       const templates = this.recruitmentTemplates(), key = project?.id ?? "open-workspace";
-      const templateId = input.templateId === undefined ? templates.defaults[key] : input.templateId;
+      const templateId = !useTemplates ? null : input.templateId === undefined ? templates.defaults[key] : input.templateId;
       if (templateId != null && typeof templateId !== "string") throw new Error("Choose a recruitment template or Fresh defaults");
       const template = templateId == null ? null : templates.templates.find(row => row.id === templateId);
       if (templateId != null && !template) throw new Error("Recruitment template is unavailable. Choose another template or Fresh defaults.");
@@ -107,7 +107,7 @@ class CodexOfficeStore {
       this.directory(workspace);
       if (project && !this.project(project.id).rootPaths.includes(workspace)) throw new Error("Project folders changed. Reload before recruiting.");
       const id = crypto.randomUUID();
-      const session = { id, name, workspace, projectId: project?.id ?? null, ...(recruitment ? { recruitment } : {}), updatedAt: Date.now(), status: "idle", settings,
+      const session = { id, name, workspace, ...(provider ? { runtimeProvider: provider } : {}), projectId: project?.id ?? null, ...(recruitment ? { recruitment } : {}), updatedAt: Date.now(), status: "idle", settings,
         avatarSeed: id, avatarProfile: { version: 1, seed: id, duck: createDuckAppearanceFromSeed(id) } };
       if (template?.title !== undefined) {
         if (!this.initializePosition) throw new Error("Recruitment positions are unavailable; no employee was created");

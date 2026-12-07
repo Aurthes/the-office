@@ -5,13 +5,14 @@ import { useUiText } from "@/lib/i18n/ui-language";
 import { OfficeCodexAccount } from "./OfficeCodexAccount";
 import { ProjectFolderPicker } from "./ProjectFolderPicker";
 import type { AgentAvatarProfile } from "@/lib/avatars/profile";
+import type { RuntimeProviderOption } from "../operations/loadCompanySnapshot";
 import { RecruitmentTemplates } from "./RecruitmentTemplates";
 
 type Project = { id: string; name: string; rootPaths?: string[] };
 type Chat = { id: string; name: string; workspace: string };
-export function CompanyActions({ client, projects, selectedProjectId, showAccount = true, disabled, onCreated }: {
+export function CompanyActions({ client, projects, selectedProjectId, showAccount = true, providers = [], disabled, onCreated }: {
   client: SessionClient; projects: Project[];
-  selectedProjectId?: string | null;
+  selectedProjectId?: string | null; providers?: RuntimeProviderOption[];
   showAccount?: boolean;
   disabled: boolean; onCreated: (threadId?: string, avatarProfile?: AgentAvatarProfile) => Promise<void>;
 }) {
@@ -24,6 +25,7 @@ export function CompanyActions({ client, projects, selectedProjectId, showAccoun
   const [picker, setPicker] = useState<number | null>(null);
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [runtimeProvider, setRuntimeProvider] = useState("");
   const [templateId, setTemplateId] = useState<string | null | undefined>();
   const [templateBusy, setTemplateBusy] = useState(false);
   const submitting = useRef(false);
@@ -40,8 +42,10 @@ export function CompanyActions({ client, projects, selectedProjectId, showAccoun
     const project = selectedProject || (selectedProjectId === null ? undefined : projects[0]);
     setProjectId(project?.id || "");
     setTemplateId(undefined);
+    setRuntimeProvider(providers[0]?.id || "");
     if (next === "edit" && project) void loadProject(project.id);
   };
+  const templatesAvailable = providers.find(provider => provider.id === runtimeProvider)?.templates !== false;
   const affected = mode === "edit" ? chats.filter(chat => !folders.includes(chat.workspace)) : [];
   const needsFolder = mode !== "session" || !projectId;
   const needsWorkingFolder = mode === "session" && !projectId && !folders.length;
@@ -52,7 +56,7 @@ export function CompanyActions({ client, projects, selectedProjectId, showAccoun
     let saved = false;
     try {
       const result = await client.call(mode === "project" ? "project.create" : mode === "edit" ? "project.update" : "session.create", {
-        name, ...(mode === "session" ? { projectId: projectId || null, ...(!projectId ? { workspace: folders[0] } : {}), ...(templateId === undefined ? {} : { templateId }) } : { rootPaths: folders, ...(mode === "edit" ? { projectId, workspaces } : {}) }), requestId: crypto.randomUUID(),
+        name, ...(mode === "session" ? { projectId: projectId || null, ...(!projectId ? { workspace: folders[0] } : {}), ...(runtimeProvider ? { runtimeProvider } : {}), ...(templatesAvailable && templateId !== undefined ? { templateId } : {}) } : { rootPaths: folders, ...(mode === "edit" ? { projectId, workspaces } : {}) }), requestId: crypto.randomUUID(),
       }) as { threadId?: string; warning?: string };
       saved = true; setMode(null);
       setNotice(result.warning || (mode === "project" ? "Office project created." : mode === "edit" ? "Project updated. Folder changes apply to new turns and new terminals." : "Session created. Send a message to start working."));
@@ -107,7 +111,10 @@ export function CompanyActions({ client, projects, selectedProjectId, showAccoun
           </select></label>)}
         </div> : null}
       </> : null}
-      {mode === "session" ? <RecruitmentTemplates key={`${projectId}:${folders[0] || ""}`} client={client} projectId={projectId || null} workspace={projectId ? undefined : folders[0]} selected={templateId} onSelect={setTemplateId} disabled={busy} onBusy={setTemplateBusy} /> : null}
+      {mode === "session" && providers.length > 1 ? <label className="block text-xs">{t("Agent runtime")}<select className={field} value={runtimeProvider} disabled={locked} onChange={e => { setTemplateId(undefined); setTemplateBusy(false); setRuntimeProvider(e.target.value); }}>
+        {providers.map(provider => <option key={provider.id} value={provider.id}>{provider.label}</option>)}
+      </select></label> : null}
+      {mode === "session" && templatesAvailable ? <RecruitmentTemplates key={`${projectId}:${folders[0] || ""}`} client={client} projectId={projectId || null} workspace={projectId ? undefined : folders[0]} selected={templateId} onSelect={setTemplateId} disabled={busy} onBusy={setTemplateBusy} /> : null}
       <div className="flex gap-2"><button type={needsWorkingFolder ? "button" : "submit"} onClick={needsWorkingFolder ? () => setPicker(0) : undefined} disabled={disabled || locked || (mode !== "session" && !folders.length)} className="min-h-10 rounded bg-emerald-700 px-3 text-xs disabled:opacity-40">{busy ? t("Saving…") : needsWorkingFolder ? t("Choose a working folder") : t(mode === "project" ? "Create project" : mode === "edit" ? "Save project" : "Recruit and create session")}</button><button type="button" disabled={busy || templateBusy} onClick={() => { setMode(null); setPicker(null); }} className="min-h-10 px-2 text-xs">{t("Cancel")}</button></div>
       </>}
     </form> : null}

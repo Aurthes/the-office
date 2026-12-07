@@ -24,6 +24,8 @@ const { preserveTaskState } = require("./agent-task-continuation");
 const { CodexSessionControls } = require("./codex-session-controls");
 const { OfficeSessionStream } = require("./office-session-stream");
 const { CodexSessionRuntime } = require("./codex-session-runtime");
+const { AntigravitySessionRuntime } = require("./antigravity-session-runtime");
+const { OfficeSessionRuntimes, unavailable } = require("./office-session-runtime");
 const { CodexSessionWorkspace } = require("./codex-session-workspace");
 const { CodexOfficeVoice } = require("./codex-office-voice");
 const { createOfficeDictation } = require("./office-model-services");
@@ -44,7 +46,7 @@ const { OfficeDelegation, taskNotification, directMessage } = require("./office-
 const { OfficeReplyContext, taskReplyContext, sourceOf } = require("./office-reply-context");
 const { libraryAccess } = require("./office-library-access");
 
-function startOfficeGateway({ createRuntime } = {}) {
+function startOfficeGateway({ createRuntime, antigravityMcpServers } = {}) {
 const token = process.env.CLAW3D_GATEWAY_TOKEN;
 if (!token) throw new Error("CLAW3D_GATEWAY_TOKEN is required");
 const { OfficeDelivery } = require("./office-delivery");
@@ -92,7 +94,7 @@ const native = createRuntime ? null : new CodexOfficeClient({
 } });
 if (native) native.reservation = reservation;
 const accountContext = new CodexOfficeAccount(native);
-store = new CodexOfficeStore(directory, native, changed, id => Boolean(voice?.active?.threadId === id || controls?.state(id).activeTurnId || workspace?.snapshot(id)?.running || workspace?.starts.has(id)));
+store = new CodexOfficeStore(directory, native, changed, id => Boolean(voice?.active?.threadId === id || runtime.forId(id).activeTurn?.(id) || workspace?.snapshot(id)?.running || workspace?.starts.has(id)));
 store.ensureCeo();
 tokenUsage = new OfficeTokenUsage({ directory, home: native?.home || nativeHome, sessions: () => store.data.sessions,
   tasks: () => todos?.rows || new Map(),
@@ -144,7 +146,10 @@ function publishRuntimeFact(fact) {
     case "turnEnded":
       schedules?.turnEnded(fact);
       todos?.finishTurn(fact.threadId, fact.status || "completed", fact.turnId);
-      setImmediate(() => bufferRefresh?.terminal(fact.threadId, { id: fact.turnId, status: fact.status }));
+      setImmediate(() => {
+        bufferRefresh?.terminal(fact.threadId, { id: fact.turnId, status: fact.status });
+        if (runtime.capabilities(fact.threadId).queueWhenIdle) delivery.notify(fact.threadId);
+      });
       break;
     case "deliveryObserved": delivery?.observe(fact.threadId, fact.requestId, fact.receipt); break;
     case "deliveryChanged":
@@ -154,14 +159,24 @@ function publishRuntimeFact(fact) {
 }
 // The adapter samples task identity at dispatch, before awaiting its reply.
 const taskScope = id => todos.context(id);
-const runtime = createRuntime ? createRuntime({ publish: publishRuntimeFact, taskScope }) : new CodexSessionRuntime({
+const primaryRuntime = createRuntime ? createRuntime({ publish: publishRuntimeFact, taskScope }) : new CodexSessionRuntime({
   native, store, controls, account, usage: tokenUsage, publish: publishRuntimeFact,
   observeVoice: frame => voice?.handle(frame), observeSubagents: frame => subagents.observe(frame),
   historyContext: { store, controls, replyContext, userSends,
     journalUnavailable: id => { controls.state(id).version++; stream.changed(id); } },
 });
+const runtime = new OfficeSessionRuntimes(store, primaryRuntime, [new AntigravitySessionRuntime({
+  command: process.env.CLAW3D_OFFICE_AGY_BIN, directory, store, publish: publishRuntimeFact,
+  mcpServers: antigravityMcpServers,
+})]);
 function requireCapability(id, capability) {
-  if (!runtime.capabilities(id)[capability]) throw new Error("This action is unavailable for this conversation");
+  if (!runtime.capabilities(id)[capability]) throw unavailable("This action");
+}
+function createSession(p) {
+  const adapter = runtime.byProvider(p.runtimeProvider);
+  if (!adapter.ready()) throw unavailable("The selected runtime");
+  if (adapter.templates === false && p.templateId != null) throw unavailable("Recruitment templates");
+  return store.createSession(p, { provider: adapter.id, useTemplates: adapter.templates !== false });
 }
 const runtimeSnapshot = (id, since) => ({ ...runtime.snapshot(id, since), capabilities: runtime.capabilities(id) });
 stream = new OfficeSessionStream({ attach: id => runtime.attach(id), snapshot: runtimeSnapshot });
@@ -204,13 +219,13 @@ function scheduleInput(p) {
 schedules = new OfficeSchedules(directory, {
   getSession: id => store.get(id), dispatchAllowed: id => !refresh?.held(id) && !store.get(id).refreshNextRequest, changed: () => { broadcast("schedules.updated", {}); changed(); },
   canSend: async id => {
-    if (refresh?.held(id) || userSends.blocked(id) || reservation.held || !runtime.ready() || !runtime.capabilities(id).send) return false;
+    if (refresh?.held(id) || userSends.blocked(id) || reservation.held || !runtime.ready() || !runtime.capabilities(id).send || runtime.capabilities(id).nativeConversationTools === false) return false;
     const state = runtime.state(id);
     if (state.busy || state.starting || store.pendingQuestions(id).length) return false;
     await runtime.synchronize(id);
     const current = runtime.state(id);
     if (current.busy || current.waitingForInput) return false;
-    return runtime.canAuthenticateInput();
+    return runtime.canAuthenticateInput(id);
   },
   send: (id, message, requestId, usage) => runtime.send(id, message, requestId, [], { onlyIfIdle: true, usage }),
 });
@@ -273,7 +288,7 @@ delegation = new OfficeDelegation({ store, todos, company, stopping: () => stopp
     await runtime.synchronize(id);
     const state = runtime.state(id);
     if (state.busy || state.activeTurnId || state.stopped) return false;
-    return runtime.canAuthenticateInput();
+    return runtime.canAuthenticateInput(id);
   },
   send: (id, message, requestId, context, usage) => runtime.send(id, message, requestId, [], { onlyIfIdle: true, replyContext: context, usage,
     originalInputs: [{ uid: requestId, sourceKind: usage?.senderId ? "agent" : "office", ...(usage?.senderId ? { senderId: usage.senderId } : {}), payload: { message, attachments: [], references: [] } }],
@@ -333,6 +348,7 @@ controls.options.cancelRefresh = id => refresh.cancel(id);
 controls.options.refreshSettled = (id, requestId) => refresh.settleTrigger(id, requestId);
 workspace.options.assertAvailable = id => refresh.assertAvailable(id);
 // Agent messages retain the current conversation. Refresh is an explicit control.
+delivery.dispatchReady = id => !runtime.capabilities(id).queueWhenIdle || !runtime.state(id).busy;
 delivery.dispatchAllowed = (id, originalId) => runtime.capabilities(id).queue && !runtime.state(id).stopped &&
   (bufferRefresh.active.get(id)?.deliveryUID ? originalId === bufferRefresh.active.get(id).deliveryUID : !refresh.held(id)) &&
   (!store.get(id).refreshNextRequest || store.get(id).refreshNextRequest.id === originalId && !store.get(id).refreshNextRequest.dispatchRequestId);
@@ -341,6 +357,15 @@ delivery.settleRefreshTrigger = (id, requestId) => refresh.settleTrigger(id, req
 
 const userSessionSend = createUserSessionSend({ store, runtime, refresh, automaticRefresh: async () => ({ status: "skipped", reason: "Use the explicit normal-turn refresh-from decision" }), userUsage, buffer: bufferRefresh });
 
+const nativeConversationMethods = new Set([
+  "session.refresh.maintenance", "session.refresh.from", "session.refresh.status", "session.refresh.checkpoint", "session.refresh",
+  "session.fork", "session.subagent.list", "session.subagent.history", "session.messageContext",
+  "session.sends.list", "session.sends.read", "session.sends.reconcile", "session.sends.resend",
+  "session.edit.prepare", "session.edit.commit", "session.composer.options", "session.compact", "session.mcp",
+  "session.settings.choices", "session.settings.update", "session.question.reply",
+  "session.workspace.list", "session.workspace.read", "session.terminal.subscribe", "session.terminal.start", "session.terminal.write",
+  "session.terminal.resize", "session.terminal.stop", "session.prediction",
+]);
 const methods = {
   "session.refresh.maintenance": p => maintenanceRefresh.request(p),
   "session.refresh.from": p => bufferRefresh.request({ ...p, threadId: p.threadId || p.actorId }),
@@ -393,7 +418,8 @@ const methods = {
     store.get(recipient);
     if (entry?.delivery?.state === "pending") { await delegation.deliver(row.id); return { id: row.id, threadId: recipient }; }
     requireCapability(recipient, "send");
-    await runtime.requireInputAccount();
+    if (runtime.capabilities(recipient).nativeConversationTools === false) throw unavailable("Running a task directly");
+    await runtime.requireInputAccount(recipient);
     await runtime.synchronize(recipient);
     const state = runtime.state(recipient);
     if (state.busy || state.starting || store.pendingQuestions(recipient).length || state.waitingForInput) throw new Error("This agent is busy or waiting for input. Open its conversation first");
@@ -440,7 +466,7 @@ const methods = {
     void delegation.flush().catch(error => console.warn("Backend release delivery recovery:", error.message));
     return released;
   },
-  "office.snapshot": async () => { await restoredSessionStates; const listed = agents(); return { defaultId: listed[0]?.id, mainKey: "main", agents: listed, projects: store.projects(), creationAvailable: runtime.ready() }; },
+  "office.snapshot": async () => { await restoredSessionStates; const listed = agents(); return { defaultId: listed[0]?.id, mainKey: "main", agents: listed, projects: store.projects(), creationAvailable: runtime.ready(), runtimeProviders: runtime.providers() }; },
   "agents.list": async () => methods["office.snapshot"](),
   "project.create": p => store.createProject(p),
   "project.inspect": p => store.inspectProject(p.projectId),
@@ -451,23 +477,25 @@ const methods = {
     return { directory, parent: path.dirname(directory) === directory ? null : path.dirname(directory),
       entries: result.entries.filter(e => e.isDirectory && typeof e.fileName === "string" && e.fileName && !/[\/\\\0\r\n]/.test(e.fileName) && !e.fileName.startsWith(".")).map(e => e.fileName).sort().slice(0, 300) };
   },
-  "session.create": p => store.createSession(p),
+  "session.create": createSession,
   "recruitment.list": () => store.recruitmentTemplates(),
   "recruitment.choices": p => store.recruitmentChoices(p),
   "recruitment.save": p => store.saveRecruitmentTemplate(p),
   "recruitment.delete": p => store.deleteRecruitmentTemplate(p),
   "recruitment.default": p => store.setRecruitmentDefault(p),
   "session.fork": p => store.forkSession(p),
-  "session.new": p => { const row = store.get(p.threadId); return store.createSession({ name: p.name || "New chat", projectId: row.projectId, workspace: row.workspace, requestId: p.requestId }); },
+  "session.new": p => { const row = store.get(p.threadId); return createSession({ name: p.name || "New chat", projectId: row.projectId, workspace: row.workspace, runtimeProvider: p.runtimeProvider ?? row.runtimeProvider, requestId: p.requestId }); },
   "session.firefighter": () => store.firefighter(),
   "session.rename": p => store.renameSession(p),
   "session.reassign": p => store.reassignSession(p),
   "session.archive": async p => {
     if (voice.active?.threadId === p.threadId) throw new Error("End the voice call before archiving");
-    if (controls.state(p.threadId).activeTurnId) throw new Error("Stop the active task before archiving");
+    if (runtime.state(p.threadId).activeTurnId) throw new Error("Stop the active task before archiving");
+    const row = store.get(p.threadId), adapter = runtime.forId(row.id);
     todos.assertCanArchiveAgent(p.threadId);
     const result = await store.archiveSession(p);
     schedules.pauseForSession(p.threadId);
+    await adapter.closeSession?.(row);
     return result;
   },
   "config.get": async () => ({ exists: true, hash: "office-codex-1", config: { gateway: { reload: { mode: "hot" } }, agents: { list: agents() } } }),
@@ -479,7 +507,7 @@ const methods = {
   "session.history": p => { store.get(p.threadId); return runtime.history(p.threadId, p); },
   "session.search": p => messageSearch.search(p),
   "session.messageContext": p => messageSearch.context(p),
-  "session.inspect": async p => { store.get(p.threadId); return { ...store.list().find(row => row.id === p.threadId), historyEpoch: runtime.state(p.threadId).historyEpoch, ...runtime.sessionInfo(p.threadId), runtime: "office", readOnly: false, controlsAvailable: runtime.ready(), ...(p.includeHistory === false ? {} : await history(p.threadId)) }; },
+  "session.inspect": async p => { store.get(p.threadId); return { ...store.list().find(row => row.id === p.threadId), historyEpoch: runtime.state(p.threadId).historyEpoch, ...runtime.sessionInfo(p.threadId), runtime: "office", readOnly: false, controlsAvailable: runtime.ready(), capabilities: runtime.capabilities(p.threadId), ...(p.includeHistory === false ? {} : await history(p.threadId)) }; },
   "session.attach": async p => { store.get(p.threadId); await runtime.attach(p.threadId); return runtimeSnapshot(p.threadId); },
   "session.subscribe": (p, ws) => { store.get(p.threadId); return stream.subscribe(ws, p.threadId, p.subscriptionId); },
   "session.unsubscribe": (p, ws) => stream.unsubscribe(ws, p.subscriptionId),
@@ -518,7 +546,7 @@ const methods = {
   "session.composer.options": p => composer.options(p.threadId, p.kind, p.query),
   "session.compact": p => { store.get(p.threadId); if (voice.active?.threadId === p.threadId) throw new Error("End the voice call before compacting"); return store.once(p, () => controls.compact(p.threadId)); },
   "session.mcp": async p => { store.get(p.threadId); const result = await native.call("mcpServerStatus/list", { limit: 50 }); return { servers: result.data.map(server => ({ name: server.name, status: server.runtimeStatus || server.authStatus, tools: Object.keys(server.tools || {}).length })) }; },
-  "session.continue": async p => { store.get(p.threadId); requireCapability(p.threadId, "send"); await runtime.requireInputAccount(); const pending = store.pendingQuestions(p.threadId).map(q => q.requestId); const result = await runtime.send(p.threadId, "Continue where you left off.", p.requestId, [], { resumeInterrupted: true }); store.clearQuestions(p.threadId, pending); return result; },
+  "session.continue": async p => { store.get(p.threadId); requireCapability(p.threadId, "send"); await runtime.requireInputAccount(p.threadId); const pending = store.pendingQuestions(p.threadId).map(q => q.requestId); const result = await runtime.send(p.threadId, "Continue where you left off.", p.requestId, [], { resumeInterrupted: true }); store.clearQuestions(p.threadId, pending); return result; },
   "session.stop": async p => { store.get(p.threadId); requireCapability(p.threadId, "stop"); try { return await runtime.stop(p.threadId, p.turnId); } finally { const row = todos.bound(p.threadId); if (row) broadcast("todos.updated", { id: row.id }); } },
   "session.settings.choices": p => { store.get(p.threadId); return controls.choices(p.threadId); },
   "session.settings.update": p => { store.get(p.threadId); if (voice.active?.threadId === p.threadId) throw new Error("End the voice call before changing settings"); return controls.updateSettings(p.threadId, p.settings); },
@@ -560,7 +588,8 @@ const voicePreviews = createOfficeVoicePreviews({ home: native?.home || nativeHo
   readVoices: async () => (await voice.choices()).voices,
   refreshAuth: () => native.call("account/read", { refreshToken: true }),
 });
-dictate = createOfficeDictation({ token, onUsage: value => tokenUsage.recordDictation(value), findThread: id => store.get(id), home: native?.home || nativeHome,
+dictate = createOfficeDictation({ token, onUsage: value => tokenUsage.recordDictation(value), findThread: id => store.get(id),
+  dictationAllowed: id => runtime.capabilities(id).dictation !== false, home: native?.home || nativeHome,
   refreshAuth: () => native.call("account/read", { refreshToken: true }),
   onStatus: status => {
     Object.assign(features, status);
@@ -596,12 +625,16 @@ wss.on("connection", (ws, req) => {
         if (!connected) throw new Error("Connect first");
         if (!Object.hasOwn(methods, frame.method)) throw new Error("This feature is not available in Office");
         const params = frame.params || {};
+        const sessionId = params.threadId || params.actorId;
+        if (sessionId && nativeConversationMethods.has(frame.method) &&
+          runtime.capabilities(sessionId).nativeConversationTools === false) throw unavailable("This action");
+        if (frame.method === "session.voice.start" || frame.method === "session.voice.stop") requireCapability(params.threadId, "voice");
         if (params.threadId && !(frame.method === "session.send" && (params.actorId || bufferRefresh.held(params.threadId))) && ["session.send", "session.sends.resend", "session.edit.prepare", "session.edit.commit", "session.compact", "session.continue", "session.settings.update", "session.voice.start", "session.terminal.start", "session.rename", "session.reassign", "session.archive", "session.fork", "session.new"].includes(frame.method)) refresh.assertAvailable(params.threadId);
         result = await methods[frame.method](frame.params || {}, ws);
         if (frame.params?.threadId) stream.changed(frame.params.threadId);
       }
       send({ type: "res", id: frame.id, ok: true, payload: result });
-    } catch (error) { send({ type: "res", id: frame.id, ok: false, error: { code: ["SESSION_REFRESHING", "SESSION_REFRESH_CANCELLED", "SESSION_REFRESH_INVALID", "SESSION_VERSION_CHANGED"].includes(error.code) ? error.code : "UNAVAILABLE", message: error.message } }); }
+    } catch (error) { send({ type: "res", id: frame.id, ok: false, error: { code: ["SESSION_REFRESHING", "SESSION_REFRESH_CANCELLED", "SESSION_REFRESH_INVALID", "SESSION_VERSION_CHANGED", "RUNTIME_FEATURE_UNAVAILABLE", "INVALID_PARAMS", "USER_SEND_CONFLICT"].includes(error.code) ? error.code : "UNAVAILABLE", message: error.message } }); }
   });
   ws.on("close", () => { clients.delete(ws); voice.disconnected(ws); stream.disconnected(ws); workspace.disconnected(ws); }); ws.on("error", () => { clients.delete(ws); voice.disconnected(ws); stream.disconnected(ws); workspace.disconnected(ws); });
 });

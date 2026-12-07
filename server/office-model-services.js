@@ -11,7 +11,7 @@ const COOLDOWN_MS = 60000;
 
 // Only Office's own home is supplied by the gateway. Never discover native App
 // credentials. The subscription endpoint is undocumented and may stop working.
-function createOfficeDictation({ token, findThread, home, refreshAuth, onStatus = () => {}, onUsage = () => {} }) {
+function createOfficeDictation({ token, findThread, dictationAllowed = () => true, home, refreshAuth, onStatus = () => {}, onUsage = () => {} }) {
   const requests = new Set(), work = new Set();
   let status, blockedUntil = 0, blockedError, timer, closed = false, refreshing, dispatcher;
   // Only confirmed auth/configuration failures disable the capability. A failed
@@ -121,6 +121,7 @@ function createOfficeDictation({ token, findThread, home, refreshAuth, onStatus 
       let owner;
       try { const thread = findThread(new URL(req.url, "http://localhost").searchParams.get("threadId")); owner = { officeAgentId: thread.id, contextNativeThreadId: thread.codexThreadId || null }; }
       catch { throw failure("Session not found or archived.", 404, false); }
+      if (!dictationAllowed(owner.officeAgentId)) throw failure("Dictation is unavailable for this conversation.", 409, false);
       if (closed) throw failure(TEMPORARY, 503, false);
       refresh();
       if (!status.dictation || blockedUntil > Date.now()) throw failure(status.dictationReason);

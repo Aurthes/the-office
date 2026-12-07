@@ -2,7 +2,10 @@ import { deriveHydrateAgentFleetResult } from "@/features/agents/operations/agen
 import type { CompanyRoster } from "@/features/retro-office/core/companyLayout";
 import type { StudioSettings, StudioSettingsPublic } from "@/lib/studio/settings";
 
+export type RuntimeProviderOption = { id: string; label: string; templates?: boolean };
+
 export type CompanySnapshot = {
+  runtimeProviders?: RuntimeProviderOption[];
   defaultId?: string; mainKey: string; projects: CompanyRoster["projects"]; creationAvailable: boolean;
   agents: Array<CompanyRoster["members"][number] & {
     name: string; role: string; status: string; turnStatus?: string | null; model?: string | null; modelProvider?: string | null; effort?: string | null;

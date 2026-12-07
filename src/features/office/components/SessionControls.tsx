@@ -36,7 +36,7 @@ export type SessionClient = {
   onGap?: (handler: (gap: { expected: number; received: number }) => void) => () => void;
 };
 type Approval = { requestId: string; kind: "command" | "file" | "other"; summary: Record<string, unknown>; details?: string; decisions: string[]; supported: boolean; submitted?: boolean };
-type Snapshot = RecoveryState & { capabilities?: { send: boolean; stop: boolean; approvals: boolean }; workActivity?: WorkActivity | null; userSends?: UserSendSummary; historyEpoch?: string; connected: boolean; version: number; hasMore?: boolean; activeTurnId: string | null; activeTurnStartedAt?: number | null; turnStatus?: string; error?: string | null; retryAt?: number | null; retrying?: boolean; retryExhausted?: boolean; settings?: ChatSettings; features?: { dictation: boolean; dictationHTTP?: boolean; dictationReason?: string | null; dictationRetryAt?: number | null; voice: boolean; prediction: boolean; accountVersion?: number; composer?: boolean; chatReferences?: boolean }; tokenUsage?: { last: { inputTokens: number; outputTokens: number }; modelContextWindow?: number | null }; items: LiveSessionItem[]; approvals: Approval[]; approvalCount?: number; questions?: SessionQuestionRequest[] };
+type Snapshot = RecoveryState & { capabilities?: { send: boolean; stop: boolean; approvals: boolean; nativeConversationTools?: boolean }; workActivity?: WorkActivity | null; userSends?: UserSendSummary; historyEpoch?: string; connected: boolean; version: number; hasMore?: boolean; activeTurnId: string | null; activeTurnStartedAt?: number | null; turnStatus?: string; error?: string | null; retryAt?: number | null; retrying?: boolean; retryExhausted?: boolean; settings?: ChatSettings; features?: { dictation: boolean; dictationHTTP?: boolean; dictationReason?: string | null; dictationRetryAt?: number | null; voice: boolean; prediction: boolean; accountVersion?: number; composer?: boolean; chatReferences?: boolean; attachments?: boolean }; tokenUsage?: { last: { inputTokens: number; outputTokens: number }; modelContextWindow?: number | null }; items: LiveSessionItem[]; approvals: Approval[]; approvalCount?: number; questions?: SessionQuestionRequest[] };
 type StreamSnapshot = Omit<Snapshot, "items"> & { threadId: string; subscriptionId: string;
   items: (LiveSessionItem | (Omit<LiveSessionItem, "content"> & { append: string; baseVersion: number }))[] };
 type Upload = { id: string; name: string; size: number; ref?: string; error?: string };
@@ -46,9 +46,9 @@ const attachmentDrafts = new Map<string, Upload[]>();
 type TurnEdit = { token: string; turnId: string; inputCount: number; originalText: string; originalUploads: Upload[]; outcome?: string };
 const turnEditDrafts = new Map<string, TurnEdit>();
 
-export function SessionControls({ client, threadId, active = true, onItems, onHistorySync, onHistoryReset, onActiveTurnChange, onRecoveryChange, onWorkActivityChange, onSendState, voice: sharedVoice, onOpenThread, onRenamed, onFork, refreshIntent, onRefreshIntentConsumed }: {
+export function SessionControls({ client, threadId, runtimeLabel, active = true, onItems, onHistorySync, onHistoryReset, onActiveTurnChange, onRecoveryChange, onWorkActivityChange, onSendState, voice: sharedVoice, onOpenThread, onRenamed, onFork, refreshIntent, onRefreshIntentConsumed }: {
   client: SessionClient;
-  active?: boolean;
+  active?: boolean; runtimeLabel?: string;
   refreshIntent?: RefreshIntent;
   onRefreshIntentConsumed?: () => void;
   threadId: string; onItems: (items: LiveSessionItem[]) => void;
@@ -206,6 +206,7 @@ export function SessionControls({ client, threadId, active = true, onItems, onHi
     };
   }, [threadId]);
   const addFiles = async (files: File[]) => {
+    if (state?.features?.attachments === false) return;
     if (edit) { setError("Only ordinary text can be edited. Attachments are unavailable in this mode."); return; }
     if (actionBusy.current || settingsBusy || !state?.connected) return;
     if (uploadsRef.current.length + files.length > 8) { setError("Up to 8 attachments per message"); return; }
@@ -361,7 +362,7 @@ export function SessionControls({ client, threadId, active = true, onItems, onHi
         }
         onHistorySync?.();
       }
-      if (method === "session.send") { setAcknowledgePending(false); focusPending.current = true; setText(""); composer.clear(); if (!dictation.error) dictation.clear(); updateUploads([]); setNotice((result as { status?: string })?.status === "queued" ? "Queued" : (result as { status?: string })?.status === "saved" ? "Input saved." : "Native receipt received."); }
+      if (method === "session.send") { setAcknowledgePending(false); focusPending.current = true; setText(""); composer.clear(); if (!dictation.error) dictation.clear(); updateUploads([]); setNotice((result as { status?: string })?.status === "queued" ? "Queued" : (result as { status?: string })?.status === "saved" ? "Input saved." : (result as { status?: string })?.status === "submitted" ? "Input submitted." : "Native receipt received."); }
       if (method === "session.compact") { setText(""); focusPending.current = true; setNotice("Context compaction requested"); }
       if (method === "session.rename") { setText(""); onRenamed?.((result as { name: string }).name); setNotice("Chat renamed"); }
       if (method === "session.new" || method === "session.fork") { setText(""); await onOpenThread?.((result as { threadId: string }).threadId); }
@@ -450,7 +451,7 @@ export function SessionControls({ client, threadId, active = true, onItems, onHi
     {edit ? <div className="mb-2 flex items-start gap-2 rounded-lg border border-amber-300/20 p-2 text-amber-100" role="status">
       <span className="min-w-0 flex-1">{t("Editing the whole interrupted turn ({count} inputs). Resend rewinds its conversation history. File and code changes remain.", { count: edit.inputCount })}</span>
       <button type="button" disabled={busy} className="shrink-0 underline disabled:opacity-40" onClick={cancelEdit}>{t(edit.outcome ? "Discard edit" : "Cancel edit")}</button>
-    </div> : state?.connected && !state.activeTurnId && state.turnStatus === "interrupted" ? <button type="button" disabled={busy || settingsBusy || dictation.busy || voice.status !== "off"} onClick={() => void beginEdit()} className="mb-2 flex min-h-9 items-center gap-1 text-cyan-200 disabled:opacity-40"><PencilLine size={14} />{t("Edit interrupted turn")}</button> : null}
+    </div> : state?.capabilities?.nativeConversationTools !== false && state?.connected && !state.activeTurnId && state.turnStatus === "interrupted" ? <button type="button" disabled={busy || settingsBusy || dictation.busy || voice.status !== "off"} onClick={() => void beginEdit()} className="mb-2 flex min-h-9 items-center gap-1 text-cyan-200 disabled:opacity-40"><PencilLine size={14} />{t("Edit interrupted turn")}</button> : null}
     <input ref={picker} type="file" multiple className="hidden" aria-label={t("Choose attachments")} onChange={event => { void addFiles(Array.from(event.target.files || [])); event.target.value = ""; }} />
     {uploads.length ? <div className="mb-2 flex max-h-24 flex-wrap gap-2 overflow-y-auto" aria-label={t("Pending attachments")}>{uploads.map(file => <div key={file.id} className="flex max-w-full items-center gap-2 rounded-lg border border-white/15 bg-white/5 py-1 pl-2">
       <span className="min-w-0 truncate" title={file.name}>{file.name}</span><span className={file.error ? "text-rose-200" : "shrink-0 text-white/40"}>{file.error ? t(file.error) : (!file.ref ? t("Uploading…") : Math.max(1, Math.ceil(file.size / 1024)) + " KB")}</span>
@@ -503,12 +504,12 @@ export function SessionControls({ client, threadId, active = true, onItems, onHi
     <div className="session-composer-actions mt-2">
       <div className="session-composer-tools flex shrink-0 items-center gap-1">
         {dictation.busy ? <button aria-label={t("Cancel recording")} title={t("Cancel recording (Esc)")} onClick={dictation.discard} className="grid h-10 w-10 place-items-center rounded-lg text-white/65 hover:bg-white/5"><X size={19} /></button> :
-          <button aria-label={t("Add attachments")} title={t("Add attachments, drag files, or paste images")} disabled={Boolean(edit) || busy || settingsBusy || !state?.connected} onClick={() => picker.current?.click()} className="grid h-10 w-10 place-items-center rounded-lg text-white/65 hover:bg-white/5 disabled:opacity-40"><Paperclip size={19} /></button>}
+          <button aria-label={t("Add attachments")} title={t("Add attachments, drag files, or paste images")} disabled={Boolean(edit) || state?.features?.attachments === false || busy || settingsBusy || !state?.connected} onClick={() => picker.current?.click()} className="grid h-10 w-10 place-items-center rounded-lg text-white/65 hover:bg-white/5 disabled:opacity-40"><Paperclip size={19} /></button>}
       </div>
       {dictation.busy ? <span role="status" className="session-composer-status min-w-0 truncate text-xs text-rose-200">
         {dictation.phase === "starting" ? t("Preparing microphone…") : dictation.phase === "transcribing" ? t("Transcribing…") : t("Recording · {time}", { time: `${Math.floor(dictation.seconds / 60)}:${String(Math.floor(dictation.seconds % 60)).padStart(2, "0")}` })}
       </span> : <span className="session-composer-status flex min-w-0 items-center gap-1 overflow-hidden text-xs text-white/45">
-        <span role={faultLabel || state?.turnStatus === "interrupted" ? "status" : undefined} title={faultLabel ? t(faultLabel) : undefined} className={faultLabel || state?.turnStatus === "interrupted" ? (faultLabel ? "flex min-w-0 items-center gap-1 text-amber-200" : "flex min-w-0 items-center gap-1 truncate text-rose-300") : "hidden min-w-0 truncate sm:inline"}>{faultLabel || state?.turnStatus === "interrupted" ? <b aria-hidden="true">!</b> : null}<span className="truncate">{faultLabel ? t(faultLabel) : state?.connected ? state.activeTurnId ? t("Codex is working…") : state.turnStatus === "interrupted" ? t("Interrupted") : t("Codex · Connected") : t("Connecting to Codex…")}</span></span>
+        <span role={faultLabel || state?.turnStatus === "interrupted" ? "status" : undefined} title={faultLabel ? t(faultLabel) : undefined} className={faultLabel || state?.turnStatus === "interrupted" ? (faultLabel ? "flex min-w-0 items-center gap-1 text-amber-200" : "flex min-w-0 items-center gap-1 truncate text-rose-300") : "hidden min-w-0 truncate sm:inline"}>{faultLabel || state?.turnStatus === "interrupted" ? <b aria-hidden="true">!</b> : null}<span className="truncate">{faultLabel ? t(faultLabel) : state?.connected ? state.activeTurnId ? (runtimeLabel ? t("{runtime} is working…", { runtime: runtimeLabel }) : t("Codex is working…")) : state.turnStatus === "interrupted" ? t("Interrupted") : (runtimeLabel ? t("{runtime} · Connected", { runtime: runtimeLabel }) : t("Codex · Connected")) : (runtimeLabel ? t("Connecting to {runtime}…", { runtime: runtimeLabel }) : t("Connecting to Codex…"))}</span></span>
         {state?.connected && state.activeTurnId && typeof state.activeTurnStartedAt === "number" && Number.isFinite(state.activeTurnStartedAt) ? <span className="flex shrink-0 items-center gap-1">
           <span aria-hidden="true" className="hidden sm:inline">·</span>
           <SessionRunTimer key={`${threadId}:${state.activeTurnId}`} startedAt={state.activeTurnStartedAt} />
@@ -519,7 +520,7 @@ export function SessionControls({ client, threadId, active = true, onItems, onHi
         {!dictation.busy ? <button aria-label={t("Voice chat")} title={state?.features?.voice === false ? t("Live voice is not connected to the Office runtime yet") : t("Start an experimental voice call in this session")} disabled={Boolean(edit) || state?.features?.voice === false || busy || settingsBusy || !state?.connected || dictation.busy || voice.status !== "off"} onClick={() => void voice.start(threadId)} className="session-composer-audio grid h-10 w-10 place-items-center rounded-lg text-white/65 hover:bg-white/5 disabled:opacity-40"><Headphones size={19} /></button> : null}
         {!state?.settings && state?.tokenUsage ? <SessionContextUsage usage={state.tokenUsage} above /> : null}
         <button aria-label={showStop ? t("Stop") : canContinue ? t("Continue interrupted task") : recording ? t("Transcribe and send") : undefined} title={showStop ? t("Stop") : canContinue ? t("Continue interrupted task") : recording ? t("Transcribe and send (Enter)") : undefined}
-          disabled={busy || settingsBusy || !state?.connected || (showStop ? state.capabilities?.stop === false : !readyToSend)} onClick={showStop ? () => void action("session.stop", {}) : send}
+          disabled={busy || settingsBusy || !state?.connected || (showStop ? state.capabilities?.stop === false : !readyToSend)} onClick={showStop ? () => void action("session.stop", state?.capabilities?.nativeConversationTools === false ? { turnId: state.activeTurnId } : {}) : send}
           className={showStop ? "session-composer-stop grid h-10 w-10 place-items-center rounded-lg text-rose-200 hover:bg-white/5 disabled:opacity-40" : "min-h-10 rounded-lg bg-cyan-700 px-4 text-sm text-white disabled:opacity-40"}>
           {showStop ? <Square size={15} fill="currentColor" aria-hidden="true" /> : busy ? t("Submitting…") : edit ? t("Confirm resend") : canContinue ? <Play size={18} fill="currentColor" aria-hidden="true" /> : dictation.busy ? t("Send") : state?.activeTurnId ? t("Steer") : t("Send")}
         </button>
@@ -528,6 +529,7 @@ export function SessionControls({ client, threadId, active = true, onItems, onHi
 
     {dictation.clip && !dictation.busy ? <div className="mt-1 flex flex-wrap items-center gap-3 text-[10px] text-white/55"><span>{t("Recording: {seconds} seconds · Kept", { seconds: Math.ceil(dictation.clip.seconds) })}</span>{dictation.transcriptionTime ? <span>{t(dictation.transcriptionTime.retry ? "Retry took {seconds} seconds" : "Transcription took {seconds} seconds", { seconds: dictation.transcriptionTime.seconds.toFixed(1) })}</span> : null}{dictation.phase === "error" ? <button disabled={dictationUnavailable || !state?.connected} title={dictationUnavailable ? t(dictationReason) : undefined} className="text-cyan-200 underline disabled:opacity-40" onClick={() => void dictation.retry()}>{t("Retry transcription")}</button> : null}<button className="underline" onClick={dictation.download}>{t("Download recording")}</button><button className="underline" onClick={dictation.clear}>{t("Clear recording")}</button></div> : null}
     {dictationUnavailable && state?.features?.dictationReason && !dictation.error && !dictation.busy ? <p role="status" className="mt-1 text-xs text-white/50">{t(dictationReason)}</p> : null}
+    {state?.capabilities?.nativeConversationTools === false && state.error ? <p role="alert" className="mt-1 text-xs text-amber-100">{state.error}</p> : null}
     {dictation.error ? <p role="alert" className="mt-1 text-xs text-amber-100">{t(dictation.error)}</p> : null}
     {notice ? <p role="status" className="mt-2 text-[10px] text-cyan-100">{t(notice)}</p> : null}
     {commandResult ? <section aria-label={t("Command result")} className="relative mt-2 rounded-lg border border-white/15 bg-black/15 p-3"><button aria-label={t("Close command result")} onClick={() => setCommandResult("")} className="absolute right-1 top-1 grid min-h-9 min-w-9 place-items-center"><X size={13} /></button><pre className="max-h-44 overflow-auto whitespace-pre-wrap break-words pr-7 text-xs text-white/70">{commandResult}</pre></section> : null}

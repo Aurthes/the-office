@@ -23,7 +23,7 @@ const displayLabel = (value: string) => {
 };
 const labels: Record<string, string> = { pendingInit: "Starting", running: "Running", completed: "Completed", errored: "Failed", interrupted: "Interrupted", shutdown: "Closed", notFound: "Unavailable", unknown: "Unknown", idle: "Idle", notLoaded: "Not loaded" };
 
-export function SessionSubagents({ client, threadId, children }: { client: SessionClient; threadId: string; children?: ReactNode }) {
+export function SessionSubagents({ client, threadId, children, enabled = true }: { client: SessionClient; threadId: string; children?: ReactNode; enabled?: boolean }) {
   const t = useUiText();
   const sequence = useRef(0);
   const observationRevisions = useRef(new Map<string, number>()), connectionRevision = useRef(0), closeButton = useRef<HTMLButtonElement>(null);
@@ -32,6 +32,7 @@ export function SessionSubagents({ client, threadId, children }: { client: Sessi
   const [listError, setListError] = useState("");
   const [page, setPage] = useState<Page | null>(null), [error, setError] = useState(""), [busy, setBusy] = useState(false), [revision, setRevision] = useState(0);
   useEffect(() => {
+    if (!enabled) return;
     let cancelled = false, request = 0, statusSeen = false;
     const invalidate = () => { connectionRevision.current++; request++; setMembers(new Map()); };
     const load = () => {
@@ -63,7 +64,7 @@ export function SessionSubagents({ client, threadId, children }: { client: Sessi
     const gap = client.onGap?.(load);
     if (!statusSeen) load();
     return () => { cancelled = true; request++; off?.(); status?.(); gap?.(); };
-  }, [client, threadId]);
+  }, [client, threadId, enabled]);
   useEffect(() => {
     if (!target) return;
     sequence.current++;

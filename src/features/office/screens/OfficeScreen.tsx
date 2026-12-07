@@ -49,7 +49,7 @@ import { useOfficeOrganization } from "@/features/office/hooks/useOfficeOrganiza
 import { OPEN_DEPARTMENT_ID } from "@/lib/office/organization";
 import { DepartmentPanel, openDepartmentTab, type DepartmentPanelState } from "@/features/ring-ship/DepartmentPanel";
 import { useFieldworkTasks } from "@/features/office/hooks/useFieldworkTasks";
-import { loadCompanySnapshot } from "@/features/office/operations/loadCompanySnapshot";
+import { loadCompanySnapshot, type RuntimeProviderOption } from "@/features/office/operations/loadCompanySnapshot";
 import { organizeChatRoster, type ChatRosterEntry } from "@/features/office/operations/chatRoster";
 import { dispatchFirefighter } from "@/features/office/operations/dispatchFirefighter";
 import { FIREFIGHTER_DUCK_APPEARANCE } from "@/lib/avatars/duck";
@@ -893,6 +893,7 @@ export function OfficeScreen({
     setOrganizationFocus(previous => ({ id, request: (previous?.request || 0) + 1 }));
   } };
   const [companyCreationAvailable, setCompanyCreationAvailable] = useState(false);
+  const [runtimeProviders, setRuntimeProviders] = useState<RuntimeProviderOption[]>([]);
   const OfficeScene = sessionView ? RingShipOffice : RetroOffice3D;
   const [selectedChatAgentId, setSelectedChatAgentId] = useState<string | null>(
     null,
@@ -1505,6 +1506,7 @@ export function OfficeScreen({
             } });
           }
           setCompanyCreationAvailable(Boolean(snapshot.creationAvailable));
+          setRuntimeProviders(snapshot.runtimeProviders || []);
           const roster: CompanyRoster = { projects: snapshot.projects || [], members: snapshot.agents
             .map(({ id, projectId, recruitment }) => ({ id, projectId, ...(recruitment?.managerId ? { recruitedBy: recruitment.managerId } : {}) })).sort((a, b) => a.id.localeCompare(b.id)) };
           setCompanyRoster(previous => JSON.stringify(previous) === JSON.stringify(roster) ? previous : roster);
@@ -3373,7 +3375,7 @@ export function OfficeScreen({
   };
   const companyActions = sessionView && companyRoster ? (areaId: string) => {
     const projectId = areaId === SHARED_PROJECT_ID ? null : companyRoster.projects.find(project => project.id === areaId)?.id;
-    return <CompanyActions key={projectId === null ? "open-space" : projectId || "whole-company"} client={client} projects={companyRoster.projects} selectedProjectId={projectId} showAccount={!showOnboardingWizard}
+    return <CompanyActions key={projectId === null ? "open-space" : projectId || "whole-company"} client={client} projects={companyRoster.projects} selectedProjectId={projectId} providers={runtimeProviders} showAccount={!showOnboardingWizard}
     disabled={status !== "connected" || !companyCreationAvailable} onCreated={acceptCreatedSession} />;
   } : null;
 

@@ -8,11 +8,11 @@ function createUserSessionSend({ store, runtime, refresh, automaticRefresh, user
   return async (p, message) => {
     const queued = buffer?.queueUser(p.threadId, message, p.requestId, p.attachments || [], { references: p.references || [],
       userSend: { sourcePurpose: p.sourcePurpose ?? null, acknowledgeUnconfirmed: p.acknowledgeUnconfirmed === true },
-      beforeQueue: () => runtime.requireInputAccount(),
+      beforeQueue: () => runtime.requireInputAccount(p.threadId),
     });
     if (queued) return queued;
     const admission = refresh.inputBoundary(p.threadId);
-    await runtime.requireInputAccount();
+    await runtime.requireInputAccount(p.threadId);
     if (!p.refreshIntent) refresh.assertInputBoundary(p.threadId, admission);
     let pending = p.refreshIntent ? [] : store.pendingQuestions(p.threadId).map(q => q.requestId);
     const result = await runtime.send(p.threadId, message, p.requestId, p.attachments, {
