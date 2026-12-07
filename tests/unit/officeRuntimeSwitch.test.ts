@@ -1,0 +1,88 @@
+import { createRequire } from "node:module";
+import { setImmediate } from "node:timers/promises";
+import { expect, it } from "vitest";
+
+const require = createRequire(import.meta.url);
+const { OfficeSessionRuntime } = require("../../server/office-session-runtime.js");
+
+function setup(failAfterWrite = false) {
+  const rows = [{ id: "hot", runtimeProvider: "codex" }, { id: "cold", runtimeProvider: "codex" }, { id: "untouched", runtimeProvider: "codex" }];
+  const controls: string[] = [], starts: string[] = [], exits: string[] = [], writes: unknown[][] = [], reads: string[] = [];
+  let running = true, queue = false;
+  const store = { data: { sessions: rows }, get: (id: string) => rows.find(row => row.id === id), save() {} };
+  const runtime = new OfficeSessionRuntime(store, "codex", (id: string) => ({
+    id, start: () => starts.push(id), ready: () => true, close: () => exits.push(id),
+    state: (thread: string) => ({ busy: id === "codex" && thread === "hot" && running }),
+    queueOutstanding: () => id === "codex" && queue,
+    capabilities: () => ({ send: true }),
+    stop: (_thread: string, turn: string) => { controls.push(id + ":stop:" + turn); running = false; return {}; },
+    replyApproval: (_thread: string, request: string) => controls.push(id + ":approval:" + request),
+    async send(thread: string, message: string, _request: string, _files: unknown, options: {
+      onDispatch(): void; onAccepted(result: { turnId: string }): void; handoffContext: string;
+    }) {
+      options.onDispatch();
+      writes.push([id, thread, message, options.handoffContext]);
+      if (failAfterWrite) throw new Error("Native ACK was lost");
+      const result = { status: "started", turnId: id + "-turn" };
+      options.onAccepted(result);
+      return result;
+    },
+  }), { readCold: (id: string, _binding: object, thread: string) => {
+    reads.push(id + ":" + thread);
+    return [{ role: "assistant", content: "Prior marker" }];
+  } });
+  return { runtime, controls, starts, exits, writes, reads, rows, queue: (value: boolean) => { queue = value; } };
+}
+
+it("admits only to the target and retains exact controls and cold history ownership", async () => {
+  const { runtime, controls, starts, exits, writes, reads, rows } = setup();
+  await runtime.start();
+  runtime.select("antigravity");
+  await setImmediate();
+  expect(starts).toEqual(["codex", "antigravity"]);
+  expect(exits).toEqual([]);
+  await expect(runtime.send("hot", "Not a steer", "r-hot", [])).rejects.toThrow(/finishing/);
+  runtime.replyApproval("hot", "old-request", "decline");
+  runtime.stop("hot", "old-turn");
+  runtime.checkDrains();
+  await setImmediate();
+  expect(exits).toEqual(["codex"]);
+  expect(controls).toEqual(["codex:approval:old-request", "codex:stop:old-turn"]);
+  expect(reads).toEqual([]);
+  const first = await Promise.all([runtime.send("cold", "Once", "r-cold", []), runtime.send("cold", "Once", "r-cold", [])]);
+  expect(first.map(result => result.turnId)).toEqual(["antigravity-turn", "antigravity-turn"]);
+  expect(writes).toEqual([["antigravity", "cold", "Once", expect.stringContaining("Prior marker")]]);
+  expect(rows[1]).toMatchObject({ id: "cold", runtimeProvider: "antigravity", runtimeHistory: [{ runtimeProvider: "codex" }] });
+  expect(rows[2]).toEqual({ id: "untouched", runtimeProvider: "codex" });
+  runtime.select("codex");
+  await setImmediate();
+  expect(exits).toEqual(["codex", "antigravity"]);
+  expect(starts).toEqual(["codex", "antigravity", "codex"]);
+  await runtime.close();
+});
+
+it("starts the selected backend without reassigning native queued work for which there is no cutover disposition", async () => {
+  const { runtime, exits, writes, queue } = setup();
+  await runtime.start();
+  queue(true);
+  runtime.select("antigravity");
+  await setImmediate();
+  expect(runtime.status()).toMatchObject({ target: { id: "antigravity", ready: true }, draining: [{ id: "codex" }], waiting: "nativeQueue" });
+  await expect(runtime.send("cold", "Keep draft", "r-wait", [])).rejects.toThrow(/Nothing was sent/);
+  expect(writes).toEqual([]);
+  expect(exits).toEqual([]);
+  await runtime.close();
+});
+
+it("holds an unconfirmed cold send instead of replaying it at either backend", async () => {
+  const { runtime, writes, rows } = setup(true);
+  await runtime.start();
+  runtime.select("antigravity");
+  await setImmediate();
+  await expect(runtime.send("cold", "Unconfirmed", "original", [])).rejects.toThrow(/ACK was lost/);
+  expect(rows[1]).toMatchObject({ id: "cold", runtimeHandoff: { state: "unknown", requestId: "original", target: "antigravity", source: { runtimeProvider: "codex" } } });
+  await expect(runtime.send("cold", "Unconfirmed", "original", [])).rejects.toThrow(/unconfirmed/);
+  await expect(runtime.send("cold", "New ID is not a recovery decision", "different", [])).rejects.toThrow(/unconfirmed/);
+  expect(writes).toHaveLength(1);
+  await runtime.close();
+});

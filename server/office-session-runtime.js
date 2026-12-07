@@ -1,5 +1,7 @@
 "use strict";
 
+const handoff = require("./office-runtime-handoff");
+
 const runtimeLabels = new Map([["codex", "Codex"], ["antigravity", "Antigravity"]]);
 
 function unavailable(action) {
@@ -32,43 +34,214 @@ function inactiveRuntime(id) {
 }
 
 class OfficeSessionRuntime {
-  constructor(store, backend, active) {
+  constructor(store, backend, open, options = {}) {
     this.store = store;
     this.backend = selectedOfficeBackend(backend);
-    this.active = active;
-    this.inactive = new Map([...runtimeLabels.keys()].filter(id => id !== backend).map(id => [id, inactiveRuntime(id)]));
+    this.open = open;
+    this.options = options;
+    this.records = new Map();
+    this.inflight = new Map();
+    this.stops = new Map();
+    this.checking = false;
   }
-  providerOf(id) { return sessionProvider(this.store.data.sessions.find(row => row.id === id)); }
+  providerOf(id) { return sessionProvider(this.store.get(id)); }
+  target() { return this.records.get(this.backend)?.adapter; }
+  get active() { return this.target(); }
   forId(id) {
+    // Until a candidate is admitted, only dispatch and its controls see it.
     const provider = this.providerOf(id);
-    return provider === this.backend ? this.active : this.inactive.get(provider) || inactiveRuntime(provider);
+    const record = this.records.get(provider);
+    return record?.adapter && !record.closing ? record.adapter : inactiveRuntime(provider);
   }
   selected(id) {
     const adapter = this.forId(id);
-    if (adapter !== this.active) throw unavailable((runtimeLabels.get(adapter.id) || "Its backend") + " (not selected on this Office server)");
+    if (!adapter.ready()) throw unavailable(runtimeLabels.get(adapter.id) + " (not selected or still starting)");
     return adapter;
   }
   forCreation(provider) {
-    if (provider != null && provider !== this.backend) throw unavailable("The requested backend (not selected on this Office server)");
-    return { id: this.backend, templates: this.active.templates };
+    if (provider != null && provider !== this.backend) throw unavailable("The requested backend is not selected as the Office target");
+    return { id: this.backend, templates: this.target()?.templates };
   }
   providers() {
-    return this.ready() ? [{ id: this.backend, label: this.active.label || runtimeLabels.get(this.backend), templates: this.active.templates === true }] : [];
+    const adapter = this.target();
+    return this.ready() ? [{ id: this.backend, label: adapter.label || runtimeLabels.get(this.backend), templates: adapter.templates === true }] : [];
   }
-  start() { return this.active.start(); }
-  ready() { return this.active.ready(); }
-  restore(stopping) { return this.active.restore?.(stopping); }
-  handle(frame) { this.active.handle?.(frame); }
-  close() { return this.active.close(); }
-  admissionState(id) { return this.selected(id).admissionState(id); }
-  capabilities(id) { return this.forId(id).capabilities(id); }
-  canAuthenticateInput(id) { return this.selected(id).canAuthenticateInput(id); }
-  requireInputAccount(id) { return this.selected(id).requireInputAccount(id); }
-  state(id) { return this.forId(id).state(id); }
-  sessionInfo(id) { return this.forId(id).sessionInfo(id); }
-  attach(id) { return this.selected(id).attach(id); }
-  snapshot(id, since) { return this.selected(id).snapshot(id, since); }
-  history(id, page) { return this.selected(id).history(id, page); }
+  status() {
+    const target = this.records.get(this.backend);
+    return { target: { id: this.backend, ready: this.ready() },
+      draining: [...this.records.values()].filter(record => record.id !== this.backend).map(({ id }) => ({ id })),
+      ...(target?.error ? { error: target.error } : {}),
+      ...(this.queueHold() ? { waiting: "nativeQueue" } : {}) };
+  }
+  changed() { this.options.changed?.(this.status()); }
+  async start() { await this.openTarget(this.backend); }
+  openTarget(id) {
+    const record = { id, active: 0, pending: new Map(), started: false };
+    this.records.set(id, record);
+    record.opening = Promise.resolve().then(() => {
+      record.adapter = this.open(id);
+      return record.adapter.start();
+    }).then(() => {
+      record.started = true;
+      this.options.started?.(id, record.adapter);
+    }).catch(error => {
+      record.error = error.message;
+      throw error;
+    }).finally(() => {
+      this.changed();
+      this.checkDrains();
+    });
+    return record.opening;
+  }
+  select(id) {
+    selectedOfficeBackend(id);
+    const record = this.records.get(id);
+    if (id === this.backend && record && !record.error) return this.status();
+    if (record && !record.error) throw unavailable("The requested backend is still finishing its previous execution");
+    this.options.selecting?.(id);
+    this.switched ||= id !== this.backend;
+    this.backend = id;
+    this.store.defaultRuntimeProvider = id;
+    this.changed();
+    const opening = record ? this.retire(record).then(() => this.openTarget(id)) : this.openTarget(id);
+    void opening.catch(() => {});
+    this.checkDrains();
+    return this.status();
+  }
+  ready() { const record = this.records.get(this.backend); return Boolean(record?.started && !record.closing && record.adapter.ready()); }
+  restore(stopping) { return this.target()?.restore?.(stopping); }
+  handle(id, frame) { this.records.get(id)?.adapter?.handle?.(frame); }
+  exited(id) {
+    const record = this.records.get(id);
+    if (record && !record.closing) record.error = runtimeLabels.get(id) + " disconnected. An unconfirmed input was not resent.";
+    this.changed(); this.checkDrains();
+  }
+  queueHold() {
+    return [...this.records.values()].some(record => record.id !== this.backend && record.adapter?.queueOutstanding?.());
+  }
+  busy(adapter, id) {
+    if (!adapter?.ready()) return false;
+    const state = adapter.state(id);
+    return Boolean(state.busy || state.starting || state.activeTurnId || adapter.hasUnsettledExecution?.(id));
+  }
+  checkDrains() {
+    if (this.checking || this.closed) return;
+    this.checking = true;
+    setImmediate(() => {
+      this.checking = false;
+      if (this.closed) return;
+      for (const record of this.records.values()) {
+        if (record.id === this.backend || record.closing || record.active || (!record.started && !record.error)) continue;
+        if (record.adapter?.queueOutstanding?.() || this.options.blockRetire?.(record.id)) continue;
+        if (this.store.data.sessions.some(row => !row.archived && sessionProvider(row) === record.id && this.busy(record.adapter, row.id))) continue;
+        void this.retire(record).catch(error => { record.error = error.message; this.changed(); });
+      }
+      this.changed();
+    });
+  }
+  retire(record) {
+    return record.closing ||= Promise.resolve().then(() => record.adapter?.close()).then(() => {
+      if (this.records.get(record.id) === record) this.records.delete(record.id);
+      this.options.retired?.(record.id, record.adapter);
+      this.changed();
+    });
+  }
+  async close() {
+    this.closed = true;
+    await Promise.allSettled([...this.records.values()].map(async record => {
+      await record.opening?.catch(() => {});
+      await this.retire(record);
+    }));
+  }
+  readyForInput(id) {
+    const row = this.store.get(id);
+    if (!this.ready() || this.queueHold() || row.runtimeHandoff || this.inflight.has(id)) return false;
+    return this.providerOf(id) === this.backend || (this.switched === true && !this.records.get(this.providerOf(id))?.pending.has(id) && !this.busy(this.forId(id), id) && !this.options.unsettled?.(id));
+  }
+  assertCurrent(record) {
+    if (this.records.get(this.backend) !== record || !this.ready() || this.queueHold())
+      throw Object.assign(new Error("Office is switching backends. Nothing was sent; keep your draft."), { nativeDispatchPrevented: true });
+  }
+  assertProvider(provider, id, permit) {
+    const record = this.records.get(provider);
+    if (!record) throw unavailable(runtimeLabels.get(provider));
+    this.assertCurrent(record);
+    if (id && this.store.get(id).runtimeHandoff && !permit)
+      throw Object.assign(new Error("This backend handoff has not settled. Nothing was sent."), { nativeDispatchPrevented: true });
+  }
+  admissionState(id) {
+    const adapter = this.forId(id);
+    const state = adapter.ready() ? adapter.admissionState(id) : {};
+    return { stop: this.stops.get(id) ?? state.stop ?? 0, generation: this.records.get(this.backend), runtimeGeneration: state.generation };
+  }
+  capabilities(id) {
+    const owner = this.forId(id), source = owner.capabilities(id), target = (owner.id === this.backend || this.switched) && this.target()?.capabilities(id);
+    return { ...source, send: Boolean(target?.send), queue: Boolean(target?.queue),
+      queueWhenIdle: target?.queueWhenIdle, schedules: Boolean(target?.schedules ?? target?.send),
+      ...(owner.id !== this.backend ? { voice: false, dictation: false } : {}) };
+  }
+  canAuthenticateInput(id) { return this.readyForInput(id) ? this.target().canAuthenticateInput(id) : false; }
+  async requireInputAccount(id) { this.store.get(id); if (!this.ready()) throw unavailable("The target backend"); await this.target().requireInputAccount(id); }
+  state(id) {
+    const owner = this.forId(id), row = this.store.get(id);
+    if (owner.ready()) return owner.state(id);
+    const cold = this.options.coldState?.(owner.id, id, row);
+    return { ...inactiveState, status: row.status === "running" ? "unknown" : row.status || "idle",
+      historyEpoch: row.historyEpoch || "0", ...cold };
+  }
+  sessionInfo(id) {
+    const owner = this.forId(id), info = owner.sessionInfo(id);
+    // A saved cold conversation can send to the target, without reporting
+    // its source adapter as available for native-only operations.
+    return { ...info, runtimeInactive: !owner.ready() && !(this.switched && this.ready()) };
+  }
+  attach(id) { const adapter = this.forId(id); return adapter.ready() ? adapter.attach(id) : undefined; }
+  snapshot(id, since) {
+    const adapter = this.forId(id);
+    if (adapter.ready()) return adapter.snapshot(id, since);
+    const row = this.store.get(id);
+    return { connected: Boolean(this.switched && this.ready()), items: [], approvals: [], version: 0, historyEpoch: row.historyEpoch || "0",
+      stopped: Boolean(row.recovery?.stopped), activeTurnId: null, features: {} };
+  }
+  async readCold(binding, id) {
+    return this.options.readCold(sessionProvider(binding), binding, id);
+  }
+  async history(id, page = {}) {
+    const row = this.store.get(id), owner = this.forId(id);
+    const archived = [...(row.runtimeHistory || []), ...(row.runtimeHandoff ? [row.runtimeHandoff.source] : [])];
+    if (!owner.ready() && !this.switched && !archived.length) throw unavailable(runtimeLabels.get(owner.id) + " (not selected)");
+    const rootEpoch = this.state(id).historyEpoch || "0", rootBinding = row.codexThreadId || row.agyBinding || row.runtimeProvider;
+    const cursor = page.cursor || "";
+    if (!archived.length && owner.ready()) return owner.history(id, page);
+    let pageIndex = archived.length, inner = page.cursor;
+    if (cursor.startsWith("office-runtime:")) {
+      try {
+        const data = JSON.parse(Buffer.from(cursor.slice(15), "base64url"));
+        if (data.id !== id || data.epoch !== rootEpoch || !Number.isSafeInteger(data.index) || data.index < 0 || data.index > archived.length) throw new Error();
+        ({ index: pageIndex, cursor: inner } = data);
+      } catch { throw new Error("Runtime history changed. Reload this view."); }
+    }
+    const token = (index, cursor = null) => "office-runtime:" + Buffer.from(JSON.stringify({ id, epoch: rootEpoch, index, cursor })).toString("base64url");
+    let result;
+    if (pageIndex === archived.length && owner.ready()) result = await owner.history(id, { ...page, cursor: inner ?? undefined });
+    else {
+      const source = pageIndex === archived.length ? this.options.describe?.(row) ?? row : archived[pageIndex];
+      let messages;
+      try { messages = await this.readCold(source, id); }
+      catch { return { threadId: id, messages: [], nextCursor: null, historyEpoch: rootEpoch, historyEnd: "unavailable", readOnly: true }; }
+      const end = inner == null ? messages.length : Number(inner);
+      if (!Number.isSafeInteger(end) || end < 0 || end > messages.length) throw new Error("Invalid runtime history cursor");
+      const start = Math.max(0, end - 12);
+      result = { threadId: id, messages: messages.slice(start, end), nextCursor: start ? String(start) : null };
+    }
+    const nextCursor = result.nextCursor ? token(pageIndex, result.nextCursor) : pageIndex ? token(pageIndex - 1) : null;
+    if ((this.state(id).historyEpoch || "0") !== rootEpoch ||
+        (row.codexThreadId || row.agyBinding || row.runtimeProvider) !== rootBinding)
+      throw new Error("Runtime history changed. Reload this view.");
+    return { ...result, historyEpoch: rootEpoch, nextCursor,
+      ...(pageIndex < archived.length ? { messages: result.messages.map(item => ({ ...item, readOnly: true })) } : {}),
+      historyEnd: nextCursor ? undefined : result.historyEnd || "start" };
+  }
   listSubagents(params) {
     const adapter = this.selected(params.threadId);
     if (!adapter.listSubagents) throw unavailable("Subagents");
@@ -79,11 +252,111 @@ class OfficeSessionRuntime {
     if (!adapter.subagentHistory) throw unavailable("Subagent history");
     return adapter.subagentHistory(params);
   }
-  synchronize(id) { return this.selected(id).synchronize(id); }
-  send(id, ...args) { return this.selected(id).send(id, ...args); }
-  enqueue(id, ...args) { return this.selected(id).enqueue(id, ...args); }
+  synchronize(id) { const owner = this.forId(id); return owner.ready() ? owner.synchronize(id) : undefined; }
+  send(id, message, requestId, attachments, options = {}) {
+    if (options.resumeInterrupted && this.providerOf(id) !== this.backend && this.state(id).turnStatus !== "interrupted")
+      throw unavailable("Continuing a previous execution that is not interrupted");
+    const duplicate = this.options.userReceipt?.(id, requestId, message, attachments, options);
+    if (duplicate) return duplicate;
+    return this.dispatch(id, requestId, [message, attachments, options.references], false, (adapter, details) =>
+      adapter.send(id, message, requestId, attachments, { ...options, ...details, ...(details.runtimeHandoff ? { resumeInterrupted: false } : {}), dispatchGuard: () => {
+        details.dispatchGuard(); options.dispatchGuard?.();
+      } }));
+  }
+  enqueue(id, message, requestId, context, originals, guard) {
+    return this.dispatch(id, requestId, [message, originals], true, (adapter, details) =>
+      adapter.enqueue(id, message, requestId, context, originals, () => { details.dispatchGuard(); guard(); }, details));
+  }
+  async dispatch(id, requestId, payload, inbox, invoke) {
+    const row = this.store.get(id);
+    const record = this.records.get(this.backend);
+    const fingerprint = handoff.digest(payload);
+    const receipt = row.runtimeHandoffReceipts?.find(entry => entry.requestId === requestId);
+    if (receipt) {
+      if (receipt.fingerprint !== fingerprint) throw new Error("Operation ID conflict");
+      return { status: inbox ? "accepted" : "submitted", turnId: receipt.turnId };
+    }
+    const prior = this.inflight.get(id);
+    if (prior && prior.requestId === requestId) {
+      if (prior.fingerprint !== fingerprint) throw new Error("Operation ID conflict");
+      return prior.promise;
+    }
+    this.assertCurrent(record);
+    if (row.runtimeHandoff) throw new Error("The previous backend handoff is unconfirmed. It was not resent.");
+    const source = this.forId(id);
+    const migrating = source.id !== record.id;
+    if (migrating && !this.switched) throw unavailable(runtimeLabels.get(source.id) + " (not selected)");
+    if (migrating && !this.readyForInput(id)) throw Object.assign(new Error("This conversation is still finishing on its previous backend. Nothing was sent; keep your draft."), { nativeDispatchPrevented: true });
+    record.active++;
+    record.pending.set(id, (record.pending.get(id) || 0) + 1);
+    const stopVersion = this.stops.get(id);
+    let intent, wrote = false;
+    const dispatchGuard = () => {
+      this.assertCurrent(record);
+      if (stopVersion !== this.stops.get(id)) throw Object.assign(new Error("Stop cancelled this input. Nothing was sent; keep your draft."), { nativeDispatchPrevented: true });
+    };
+    const onDispatch = () => {
+      dispatchGuard();
+      if (intent && !wrote) { intent.state = "sent"; this.store.save({ durable: true }); }
+      wrote = true;
+    };
+    const onAccepted = result => {
+      if (!intent || !result?.turnId && !result?.queueId) return;
+      handoff.settle(this.store, row, intent, "accepted", result.turnId);
+      intent = null;
+      this.options.committed?.(id, row.historyEpoch);
+    };
+    const run = async () => {
+      let text;
+      if (migrating) {
+        this.options.validateHandoff?.(row, record.id);
+        const old = this.options.describe?.(row) ?? handoff.binding(row);
+        // No provider process is opened to build the source packet.
+        const messages = [];
+        try { for (const version of [...(row.runtimeHistory || []), old].reverse()) {
+          messages.unshift(await this.readCold(version, id));
+          if (messages.flat().length >= 24) break;
+        } } catch { throw handoff.unavailableContext(); }
+        if (!inbox) {
+          const existing = messages.flat().find(item => item.role === "user" && item.clientId === requestId);
+          if (existing) {
+            if (existing.content !== payload[0] || JSON.stringify(existing.attachments || []) !== JSON.stringify(payload[1] || [])) throw new Error("Operation ID conflict");
+            return { status: "submitted", turnId: existing.turnId };
+          }
+        }
+        text = handoff.packet(messages);
+        dispatchGuard();
+        if (this.busy(source, id) || this.options.unsettled?.(id)) throw Object.assign(unavailable("A handoff while the previous execution is unsettled"), { nativeDispatchPrevented: true });
+        intent = handoff.begin(this.store, row, record.id, requestId, fingerprint, text, old);
+        this.options.prepare?.(record.id, id, row.historyEpoch);
+      }
+      try {
+        const result = await invoke(record.adapter, { dispatchGuard, onDispatch, onAccepted, runtimeHandoff: migrating, handoffContext: text });
+        if (intent && ["started", "steered", "accepted", "queued"].includes(result?.status)) onAccepted(result);
+        return result;
+      } finally {
+        if (intent) {
+          handoff.settle(this.store, row, intent, wrote ? "unknown" : "prevented");
+          if (!wrote) this.options.rollback?.(id, source.id, row.historyEpoch);
+        }
+      }
+    };
+    const promise = Promise.resolve().then(run).finally(() => {
+      record.active--;
+      if (record.pending.get(id) === 1) record.pending.delete(id);
+      else record.pending.set(id, record.pending.get(id) - 1);
+      if (this.inflight.get(id)?.promise === promise) this.inflight.delete(id);
+      this.checkDrains();
+    });
+    if (migrating) this.inflight.set(id, { requestId, fingerprint, promise });
+    return promise;
+  }
   receipt(id, requestId) { return this.forId(id).receipt?.(id, requestId) ?? null; }
-  stop(id, turnId) { return this.selected(id).stop(id, turnId); }
+  stop(id, turnId) {
+    this.store.get(id);
+    this.stops.set(id, (this.stops.get(id) || 0) + 1);
+    return this.selected(id).stop(id, turnId);
+  }
   replyApproval(id, requestId, decision) { return this.selected(id).replyApproval(id, requestId, decision); }
 }
 

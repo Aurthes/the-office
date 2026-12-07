@@ -571,7 +571,7 @@ class CodexSessionControls {
       this.options.changed?.(id);
     });
   }
-  async enqueue(id, text, requestId, context, originals, guard = () => {}) {
+  async enqueue(id, text, requestId, context, originals, guard = () => {}, runtimeDispatch) {
     this.requireReady();
     const stopVersion = this.state(id).inputStopVersion || 0;
     const assertUnstopped = () => {
@@ -588,7 +588,7 @@ class CodexSessionControls {
     this.options.userJournal?.remember(id, requestId, originals, { epoch: this.state(id).historyEpoch, nativeThreadId: this.options.nativeThread?.(id) });
     const envelope = { type: "text", text: "<office_message_identity>" + JSON.stringify({ dispatchUID: requestId,
       messages: originals.map(({ uid, sourceKind, senderId }) => ({ uid, sourceKind, senderId })) }) + "</office_message_identity>" };
-    return this.client.enqueue(id, [...input, envelope], requestId, context, assertUnstopped);
+    return this.client.enqueue(id, [...input, envelope], requestId, context, assertUnstopped, runtimeDispatch);
   }
   async sendCore(id, text, requestId, attachments = [], options = {}) {
     const state = this.state(id);
@@ -606,7 +606,7 @@ class CodexSessionControls {
     const prepared = this.options.composer ? await this.options.composer.prepare(id, text, references) : { text, items: [] };
     return [...await messageInput(prepared.text, attachments, id), ...prepared.items];
   }
-  async sendInput(id, text, requestId, attachments = [], { resumeInterrupted = false, onlyIfIdle = false, automaticRetry = null, references = [], replyContext = null, usage = null, editTransaction = null, userSend = null, journalPayload = null, preparedInput = null, originalInputs = null, continuation = false, dispatchGuard = null, bufferContinuation = false, maintenanceContinuation = false } = {}) {
+  async sendInput(id, text, requestId, attachments = [], { resumeInterrupted = false, onlyIfIdle = false, automaticRetry = null, references = [], replyContext = null, usage = null, editTransaction = null, userSend = null, journalPayload = null, preparedInput = null, originalInputs = null, continuation = false, dispatchGuard = null, runtimeDispatch = null, bufferContinuation = false, maintenanceContinuation = false } = {}) {
     this.requireReady();
     const assertDispatch = () => {
       try { dispatchGuard?.(); }
@@ -702,7 +702,7 @@ class CodexSessionControls {
       const params = { threadId: id, input: dispatchInput, clientUserMessageId: requestId, ...(active ? { expectedTurnId: active } : this.options.settings?.overrides(id) || {}) };
       // The third argument belongs only to the local Office store. It is never
       // a native RPC parameter (or native client's timeout argument).
-      result = await this.client.call(active ? "turn/steer" : "turn/start", params, ...(this.options.usageMetadata ? (dispatchGuard ? [metadata || null, dispatchGuard] : metadata ? [metadata] : []) : []));
+      result = await this.client.call(active ? "turn/steer" : "turn/start", params, ...(runtimeDispatch ? [metadata || null, dispatchGuard, runtimeDispatch] : this.options.usageMetadata ? (dispatchGuard ? [metadata || null, dispatchGuard] : metadata ? [metadata] : []) : []));
     } catch (error) {
       if (error.nativeDispatchPrevented) {
         entry.dispatched = false;

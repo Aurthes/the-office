@@ -45,11 +45,11 @@ class AntigravitySessionRuntime {
   id = "antigravity";
   label = "Antigravity";
   templates = false;
-  constructor({ command, directory, store, publish, mcpForSession, replyContext, taskScope, instructions, mcpServers = [] }) {
+  constructor({ command, directory, store, publish, disconnected, mcpForSession, replyContext, taskScope, instructions, mcpServers = [] }) {
     this.command = command;
     this.directory = path.join(directory, "antigravity");
     this.store = store;
-    this.publish = publish;
+    this.publish = publish; this.disconnected = disconnected;
     Object.assign(this, { mcpServers, mcpForSession, replyContext, taskScope, instructions });
     this.sessions = new Map();
     this.joined = new Map();
@@ -60,11 +60,12 @@ class AntigravitySessionRuntime {
     try { fs.accessSync(this.command, fs.constants.X_OK); return fs.statSync(this.command).isFile(); } catch { return false; }
   }
   data(row) {
-    if (this.sessions.has(row.id)) return this.sessions.get(row.id);
-    const file = path.join(this.directory, `${row.id}.json`);
+    const key = row.agyBinding || row.id;
+    if (this.sessions.get(row.id)?.key === key) return this.sessions.get(row.id);
+    const file = path.join(this.directory, `${key}.json`);
     const stored = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {};
     const items = stored.items || [], uncertain = items.some(item => item.status === "inProgress");
-    const state = { file, nativeId: stored.nativeId, items, epoch: stored.epoch || crypto.randomUUID(),
+    const state = { key, file, nativeId: stored.nativeId, items, epoch: stored.epoch || row.historyEpoch || crypto.randomUUID(),
       version: items.reduce((version, item) => Math.max(version, item.version || 0), 0) + 1,
       stopped: Boolean(stored.stopped || uncertain), stopVersion: 0, turn: null, approvals: new Map(),
       subagentActivities: new Map((stored.subagentActivities || []).map(activity => [activity.id, activity])),
@@ -92,7 +93,7 @@ class AntigravitySessionRuntime {
   }
   enabled() { return this.available(); }
   async start() { await this.client(); }
-  ready() { return Boolean(this.agentCapabilities) && this.available(); }
+  ready() { return Boolean(this.wire && !this.wire.failure && this.agentCapabilities) && this.available(); }
   capabilities() {
     const enabled = this.ready();
     return { send: enabled, stop: enabled, queue: enabled, approvals: enabled,
@@ -101,6 +102,7 @@ class AntigravitySessionRuntime {
   admissionState(id) { return { stop: this.data(this.store.get(id)).stopVersion, generation: this.wire }; }
   async requireInputAccount() { if (!this.ready()) throw unavailable("Antigravity on this host"); }
   async canAuthenticateInput() { return this.ready(); }
+  hasUnsettledExecution(id) { return Boolean(this.sessions.get(id)?.turn); }
   activeTurn(id) { return this.sessions.get(id)?.turn?.id; }
   state(id) {
     const state = this.data(this.store.get(id));
@@ -130,10 +132,10 @@ class AntigravitySessionRuntime {
     if (this.connection) return this.connection;
     const client = new AntigravityAcpClient(this.command, (frame, source) => this.frame(frame, source), source => {
       if (this.wire !== source) return;
-      this.wire = null; this.connection = null; this.joined.clear(); this.byNative.clear();
+      this.wire = null; this.connection = null; this.agentCapabilities = null; this.disconnected?.(); this.joined.clear(); this.byNative.clear();
       for (const state of this.sessions.values()) { state.bridge?.close(); state.bridge = null; }
     });
-    this.wire = client;
+    this.wire = this.process = client;
     this.connection = client.call("initialize", { protocolVersion: 1, clientCapabilities: {},
       clientInfo: { name: "The Office", version: "1" } }).then(result => {
       if (result.protocolVersion !== 1) throw new Error("Unsupported Antigravity ACP protocol version");
@@ -144,7 +146,7 @@ class AntigravitySessionRuntime {
   }
   async open(row, state) {
     const { client, capabilities } = await this.client();
-    if (this.joined.get(row.id) === client) return client;
+    if (this.joined.get(state.key) === client) return client;
     state.bridge ||= this.mcpForSession(row.id);
     const params = { cwd: row.workspace, mcpServers: [state.bridge.server, ...this.mcpServers] };
     if (state.nativeId) {
@@ -156,7 +158,7 @@ class AntigravitySessionRuntime {
       state.nativeId = result.sessionId;
       this.save(state);
     }
-    this.joined.set(row.id, client);
+    this.joined.set(state.key, client);
     this.byNative.set(state.nativeId, row);
     return client;
   }
@@ -191,7 +193,7 @@ class AntigravitySessionRuntime {
     if (options.references?.length || options.beforeUserSend || options.userSend?.sourcePurpose) throw unavailable("References or special dispatch");
     const input = { onlyIfIdle: options.onlyIfIdle || options.resumeInterrupted,
       background: options.onlyIfIdle, context: options.replyContext, trigger: options.usage?.trigger,
-      originalInputs: options.originalInputs, continuation: options.resumeInterrupted };
+      originalInputs: options.originalInputs, continuation: options.resumeInterrupted, guard: options.dispatchGuard, runtimeDispatch: options };
     if (!attachments?.length) return this.prompt(id, message, requestId, input);
     const state = this.data(this.store.get(id)), stopVersion = state.stopVersion;
     return attachmentBlocks(id, attachments, this.agentCapabilities?.promptCapabilities || {}).then(({ blocks, assets }) => {
@@ -199,10 +201,10 @@ class AntigravitySessionRuntime {
       return this.prompt(id, message, requestId, { ...input, blocks, assets, attachments });
     });
   }
-  enqueue(id, message, requestId, context, originalInputs, guard) {
-    return this.prompt(id, message, requestId, { onlyIfIdle: true, guard, inbox: true, context, originalInputs });
+  enqueue(id, message, requestId, context, originalInputs, guard, runtimeDispatch) {
+    return this.prompt(id, message, requestId, { onlyIfIdle: true, guard, inbox: true, context, originalInputs, runtimeDispatch });
   }
-  prompt(id, message, requestId, { onlyIfIdle, guard, inbox, context, originalInputs, background, trigger, continuation, blocks = [], assets, attachments = [] } = {}) {
+  prompt(id, message, requestId, { onlyIfIdle, guard, inbox, context, originalInputs, background, trigger, continuation, runtimeDispatch, blocks = [], assets, attachments = [] } = {}) {
     if (!this.ready()) throw unavailable("Antigravity on this host");
     if (typeof message !== "string" || (!message.trim() && !blocks.length) || Buffer.byteLength(message) > 32_000) {
       throw Object.assign(new Error("Enter message text or attachments, up to 32000 bytes of text."), { code: "INVALID_PARAMS" });
@@ -226,10 +228,11 @@ class AntigravitySessionRuntime {
       pending: new Set(), sequence: 0, latest: null, chunks: new Map(), tools: new Map() };
     const input = { id: `${turn.id}:${crypto.randomUUID()}`, turnId: turn.id, ...(!inbox ? { clientId: requestId, delivery: "sending" } : {}),
       role: "user", content: message, ...(attachments.length ? { attachments, assets } : {}), timestamp: startedAt, status: "inProgress", version: state.version + 1 };
-    const operation = { input, order: ++turn.sequence, requestId, inbox, context, originalInputs, blocks,
+    const operation = { input, order: ++turn.sequence, requestId, inbox, context, originalInputs, blocks, runtimeDispatch,
       confirm: null, reject: null, confirmed: false };
     operation.continuation = continuation || trigger === "schedule";
-    const confirmed = background && trigger !== "schedule" && !inbox
+    const handoff = !inbox && runtimeDispatch?.runtimeHandoff;
+    const confirmed = handoff || background && trigger !== "schedule" && !inbox
       ? new Promise((resolve, reject) => { operation.confirm = resolve; operation.reject = reject; })
       : null;
     const before = { turn: state.turn, turnStatus: state.turnStatus, error: state.error, stopped: state.stopped };
@@ -248,6 +251,7 @@ class AntigravitySessionRuntime {
     const result = this.run(row, state, turn, operation, guard);
     if (inbox) return result;
     void result.catch(() => {});
+    if (handoff) return confirmed;
     return { status: "submitted", turnId: turn.id, ...(confirmed ? { confirmation: confirmed } : {}) };
   }
   async run(row, state, turn, operation, guard) {
@@ -264,8 +268,9 @@ class AntigravitySessionRuntime {
         tasks: this.store.todoContext?.(row.id), questionContext: this.store.questionContext?.(row.id, operation.requestId),
         company: this.store.companyContext?.(row.id), agentState: this.store.agentStateContext?.(row.id),
       });
-      const text = [operation.input.content || "Review the attached material.", this.instructions, packet.contextText, packet.questionText,
+      const text = [operation.input.content || "Review the attached material.", this.instructions, packet.contextText, packet.questionText, operation.runtimeDispatch?.handoffContext,
         ...(operation.originalInputs?.length ? ["Original Office message identities: " + JSON.stringify(operation.originalInputs.map(({ uid, sourceKind, senderId }) => ({ uid, sourceKind, senderId })))] : [])];
+      operation.runtimeDispatch?.onDispatch?.();
       written = true;
       const response = await turn.client.call("session/prompt",
         { sessionId: state.nativeId, prompt: [{ type: "text", text: text.join("\n\n") }, ...operation.blocks] }, 0);
@@ -306,6 +311,7 @@ class AntigravitySessionRuntime {
   confirm(row, turn, operation) {
     if (!operation || operation.confirmed || !operation.binding) return;
     operation.confirmed = true;
+    operation.runtimeDispatch?.onAccepted?.({ turnId: turn.id });
     if (!operation.inbox) { delete operation.input.delivery; operation.input.version = ++this.data(row).version; }
     this.replyContext.record(row.id, operation.input, operation.requestId);
     const scope = operation.binding;
@@ -436,12 +442,12 @@ class AntigravitySessionRuntime {
     this.publish({ type: "subagentActivity", threadId: row.id, activity });
   }
   async closeSession(row) {
-    const state = this.sessions.get(row.id), client = this.joined.get(row.id);
+    const state = this.sessions.get(row.id), client = this.joined.get(state?.key);
     state?.bridge?.close();
     if (!state?.nativeId || !client || client.failure) return;
     await client.call("session/close", { sessionId: state.nativeId }).catch(() => {});
-    this.joined.delete(row.id); this.byNative.delete(state.nativeId); this.sessions.delete(row.id);
+    this.joined.delete(state.key); this.byNative.delete(state.nativeId); this.sessions.delete(row.id);
   }
-  close() { this.wire?.close(); }
+  async close() { const wire = this.process; if (wire) await wire.close(); }
 }
 module.exports = { AntigravitySessionRuntime };

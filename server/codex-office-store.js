@@ -47,7 +47,7 @@ class CodexOfficeStore {
   projects() { return this.data.projects; }
   get(id) { const row = this.data.sessions.find(s => s.id === id && !s.archived); if (!row) throw new Error("Office session is missing or archived"); return row; }
   list() { return this.data.sessions.filter(s => !s.archived).map(s => {
-    const row = { ...s }; delete row.pendingQuestions; delete row.refreshOperations; delete row.refreshCheckpoint; delete row.refreshNextRequest; delete row.previousConversations;
+    const row = { ...s }; delete row.pendingQuestions; delete row.refreshOperations; delete row.refreshCheckpoint; delete row.refreshNextRequest; delete row.previousConversations; delete row.runtimeHandoff; delete row.runtimeHistory; delete row.runtimeHandoffReceipts;
     return { ...row, project: this.data.projects.find(p => p.id === s.projectId)?.name || "Open Workspace", workspace: s.workspace, model: s.settings?.model || this.defaultModel || null, effort: s.settings?.effort || null, completedResult: s.completionKey ? { key: s.completionKey, unread: true } : null };
   }); }
   pendingQuestions(id) { return this.get(id).pendingQuestions || []; }
@@ -236,7 +236,7 @@ class CodexOfficeStore {
     if (!this.inflight.has(row.id)) this.inflight.set(row.id, (async () => {
       const mode = ACCESS[row.settings.accessMode];
       const result = await this.client.call("thread/start", { cwd: row.workspace, sandbox: mode.sandbox, approvalPolicy: mode.approvalPolicy, ...(row.settings.model ? { model: row.settings.model } : {}), ...configuration, dynamicTools: OFFICE_CHAT_TOOLS });
-      row.codexThreadId = result.thread.id; row.composerToolsVersion = 1; this.settingsApplied(row.codexThreadId, { ...result, effort: result.reasoningEffort, sandboxPolicy: result.sandbox }); this.save();
+      row.codexThreadId = result.thread.id; row.codexRuntimeVersion = this.runtimeVersion?.(); row.composerToolsVersion = 1; this.settingsApplied(row.codexThreadId, { ...result, effort: result.reasoningEffort, sandboxPolicy: result.sandbox }); this.save();
     })().finally(() => this.inflight.delete(row.id)));
     await this.inflight.get(row.id);
   }
@@ -286,12 +286,12 @@ class CodexOfficeStore {
     this.nativeSettings.set(nativeId, settings);
     for (const wait of this.settingsWaiters.get(nativeId) || []) if (this.settingsMatch(settings, wait.policy)) wait.accept();
   }
-  async enqueue(id, input, requestId, context, guard) {
+  async enqueue(id, input, requestId, context, guard, runtimeDispatch) {
     const row = this.get(id);
     const version = conversationVersion(row);
     const assertDispatch = () => {
       try {
-        guard();
+        guard(); this.runtimeWrite?.(id, runtimeDispatch);
         if (conversationVersion(row) !== version) throw versionChanged("Conversation changed before enqueue");
         this.assertMutable(id);
       } catch (error) { error.nativeDispatchPrevented = true; throw error; }
@@ -308,17 +308,20 @@ class CodexOfficeStore {
     const binding = { agentId: id, nativeThreadId: row.codexThreadId, taskId: delivery?.taskId, phaseId: delivery?.phaseId,
       handoffId: delivery?.handoffId, questionIds: (context?.questions || []).map(q => q.id), dispatchedAt: Date.now(),
       mode: "queue", usage: { trigger: "agentMessage", purpose: "collaboration_mixed", entryId: requestId, entryAt: Date.now(), deliveryId: requestId, senderId: delivery?.sender?.id } };
+    runtimeDispatch?.onDispatch?.();
     (row.queuedInputs ||= {})[requestId] = { binding };
     row.attemptedTurn = true; this.save({ durable: true });
     const identity = JSON.parse(input.at(-1).text.slice("<office_message_identity>".length, -"</office_message_identity>".length));
     const envelope = { type: "text", text: "<office_message_identity>" + JSON.stringify({ ...identity,
       capturedContext: { note: "Immutable context captured for this original; use authoritative tools for current task state.", project: packet.contextText, questions: packet.questionText } }) + "</office_message_identity>" };
     const result = await this.client.call("thread/queue/add", { threadId: row.codexThreadId, clientUserMessageId: requestId,
-      input: [...input.slice(0, -1), envelope] });
+      input: [...input.slice(0, -1), ...(runtimeDispatch?.handoffContext ? [{ type: "text", text: runtimeDispatch.handoffContext }] : []), envelope] });
     const queueId = result.queuedSubmission?.id;
     if (!queueId || result.queuedSubmission.clientUserMessageId !== requestId) throw new Error("Native queue receipt did not match this original input");
     if (row.queuedInputs[requestId]) { row.queuedInputs[requestId].queueId = queueId; this.save({ durable: true }); }
-    return { status: "queued", queueId, nativeThreadId: row.codexThreadId };
+    const receipt = { status: "queued", queueId, nativeThreadId: row.codexThreadId };
+    runtimeDispatch?.onAccepted?.(receipt);
+    return receipt;
   }
   observeQueuedInput(row, item, turnId) {
     const clientId = item?.clientId, queued = row.queuedInputs?.[clientId];
@@ -327,7 +330,7 @@ class CodexOfficeStore {
     this.onTurnDispatch?.({ ...queued.binding, turnId });
     delete row.queuedInputs[clientId]; this.save({ durable: true });
   }
-  async call(method, params = {}, usageMetadata = null, dispatchGuard = null) {
+  async call(method, params = {}, usageMetadata = null, dispatchGuard = null, runtimeDispatch = null) {
     if (!params.threadId) return this.client.call(method, params);
     const row = this.get(params.threadId);
     const reads = ["thread/timeline/list", "thread/turns/list", "thread/items/read", "thread/searchOccurrences"];
@@ -336,15 +339,20 @@ class CodexOfficeStore {
       if (!reads.includes(method)) throw new Error("Previous conversations are read-only");
       if (!selected.current) { const mapped = { ...params, threadId: selected.nativeThreadId }; delete mapped.conversationVersion; return this.client.call(method, mapped); }
     }
-    const readNative = row.codexThreadId, readVersion = conversationVersion(row);
+    const readNative = row.codexThreadId, readVersion = conversationVersion(row), client = this.client;
     const assertDispatch = () => {
       try {
+        if (["turn/start", "turn/steer", "thread/realtime/start"].includes(method)) {
+          if (client !== this.client) throw new Error("The Codex execution generation changed. Nothing was sent.");
+          this.runtimeWrite?.(row.id, runtimeDispatch);
+        }
+        runtimeDispatch?.dispatchGuard?.();
         if (typeof dispatchGuard === "function" && ["turn/start", "turn/steer"].includes(method)) {
           if (!this.refreshDispatchAllowed?.(row.id, params.clientUserMessageId)) throw Object.assign(new Error("Continuation no longer owns this native dispatch"), { code: "SESSION_REFRESH_CANCELLED" });
           dispatchGuard();
         } else this.assertMutable(row.id);
       } catch (error) {
-        if (dispatchGuard && ["turn/start", "turn/steer"].includes(method)) error.nativeDispatchPrevented = true;
+        if ((dispatchGuard || runtimeDispatch) && ["turn/start", "turn/steer"].includes(method)) error.nativeDispatchPrevented = true;
         throw error;
       }
     };
@@ -397,7 +405,7 @@ class CodexOfficeStore {
         // Cached injection belongs to the native conversation, while saved State
         // belongs to the Office employee. Rebinding must not reuse an old receipt.
         const rebound = this.agentStateContext && row.contextThreadId !== row.codexThreadId;
-        const changed = [rebound || row.projectContext !== contextHash ? contextText : null, rebound || row.questionContextHash !== questionHash ? questionText : null].filter(Boolean);
+        const changed = [rebound || row.projectContext !== contextHash ? contextText : null, rebound || row.questionContextHash !== questionHash ? questionText : null, runtimeDispatch?.handoffContext].filter(Boolean);
         measure(() => meter.context(packet, measurement, changed, !!rebound, "decision"));
         if (changed.length) {
           try {
@@ -433,7 +441,8 @@ class CodexOfficeStore {
       const restoreQuestions = latestRead && !Array.isArray(row.pendingQuestions);
       if (restoreQuestions) mapped.itemsView = "full";
       try {
-        if (["turn/start", "turn/steer"].includes(method)) assertDispatch();
+        if (["turn/start", "turn/steer", "thread/realtime/start"].includes(method)) assertDispatch();
+        runtimeDispatch?.onDispatch?.();
         nativeInvoked = true;
         const result = await this.client.call(method, mapped);
         if (method === "thread/resume") this.settingsApplied(row.codexThreadId, { ...result, effort: result.reasoningEffort, sandboxPolicy: result.sandbox });
@@ -442,6 +451,7 @@ class CodexOfficeStore {
         measure(() => meter.record({ ...measurement, kind: "dispatch", status: "accepted", turnId: result.turn?.id || result.turnId }));
         if (conversationVersion(row) !== readVersion || readNative && row.codexThreadId !== readNative) throw versionChanged("Conversation changed while this operation was in flight. Read its saved result before retrying.");
         if (["turn/start", "turn/steer"].includes(method) && (result.turn?.id || result.turnId)) {
+          runtimeDispatch?.onAccepted?.({ turnId: result.turn?.id || result.turnId });
           // Optional numeric telemetry must never block or fail chat dispatch.
           try { this.onTurnDispatch?.({ agentId: row.id, nativeThreadId: row.codexThreadId, turnId: result.turn?.id || result.turnId,
             ...dispatchBinding, mode: method === "turn/steer" ? "steer" : "start", usage }); } catch { /* telemetry is best effort */ }
@@ -494,7 +504,7 @@ class CodexOfficeStore {
     if (!row || row.revertedTurnIds?.includes(p.turnId || p.turn?.id)) return null;
     if (["item/started", "item/completed"].includes(frame.method)) this.observeQueuedInput(row, p.item, p.turnId);
     if (frame.method === "thread/reverted") this.reverted(row.id);
-    if (frame.method === "turn/started") { row.hasTurns = true; row.status = "running"; row.turnStatus = "inProgress"; row.lastTurnId = p.turn.id; row.completionKey = null; row.updatedAt = Date.now(); this.save(); }
+    if (frame.method === "turn/started") { row.codexRuntimeVersion = this.runtimeVersion?.() || row.codexRuntimeVersion; row.hasTurns = true; row.status = "running"; row.turnStatus = "inProgress"; row.lastTurnId = p.turn.id; row.completionKey = null; row.updatedAt = Date.now(); this.save(); }
     if (frame.method === "turn/completed") { row.status = ["failed", "interrupted"].includes(p.turn.status) ? "error" : "idle"; row.turnStatus = p.turn.status; row.lastTurnId = p.turn.id; row.updatedAt = Date.now(); row.completionKey = p.turn.status === "completed" ? p.turn.id : null; this.save(); }
     if (frame.method === "item/completed" && ["agentMessage", "userMessage"].includes(p.item?.type)) {
       const previous = row.pendingQuestions || [], pending = pendingAfterItem(previous, p.item);

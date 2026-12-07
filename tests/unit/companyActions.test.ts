@@ -196,7 +196,7 @@ describe("company creation controls", () => {
 
 it("refreshes backend-created recruits without supplementing or writing an avatar from the UI", async () => {
   const onCreated = vi.fn(async () => {}); let next = 0;
-  const call = vi.fn(async (method: string) => method === "office.account" ? { loggedIn: true } : { threadId: `recruit-${++next}` });
+  const call = vi.fn(async (method: string) => method === "office.account" ? { loggedIn: true } : method === "session.create" ? { threadId: `recruit-${++next}` } : undefined);
   render(React.createElement(CompanyActions, { client: { call }, projects, disabled: false, onCreated }));
   for (const name of ["Scout", "Navigator"]) {
     fireEvent.click(screen.getByRole("button", { name: "+ Recruit agent" }));

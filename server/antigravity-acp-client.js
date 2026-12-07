@@ -14,6 +14,7 @@ class AntigravityAcpClient {
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
       ["HOME", "USER", "LOGNAME", "SHELL", "PATH", "TMPDIR", "LANG"].includes(key) || key.startsWith("LC_")));
     const child = this.child = spawn(command, ["acp", "--sandbox"], { cwd: os.homedir(), env, stdio: ["pipe", "pipe", "ignore"] });
+    this.exited = new Promise(resolve => { child.once("close", resolve); });
     child.on("error", error => this.disconnect(error));
     child.on("close", () => this.disconnect(new Error("Antigravity runtime disconnected")));
     child.stdin.on("error", error => this.disconnect(error));
@@ -60,7 +61,7 @@ class AntigravityAcpClient {
   notify(method, params) { this.write({ method, params }); }
   answer(id, result) { this.write({ id, result }); }
   reject(id) { this.write({ id, error: { code: -32601, message: "Not supported by Office" } }); }
-  close() { this.disconnect(new Error("Office is stopping")); }
+  async close() { this.disconnect(new Error("Office is stopping")); await this.exited; }
 }
 
 module.exports = { AntigravityAcpClient };

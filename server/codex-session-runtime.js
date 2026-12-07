@@ -74,7 +74,19 @@ class CodexSessionRuntime {
       : loadConversationHistoryPage(context, id, cursor, historyEpoch, conversationVersion);
   }
   async synchronize(id) { if (!this.ready()) throw new Error("Codex is unavailable"); await this.attach(id); await this.controls.refreshTurn(id); }
-  send(...args) { return this.controls.send(...args); }
+  send(id, message, requestId, attachments, options) {
+    const { onDispatch, onAccepted, handoffContext, dispatchGuard, ...other } = options;
+    return this.controls.send(id, message, requestId, attachments, { ...other,
+      dispatchGuard: other.bufferContinuation || other.maintenanceContinuation ? dispatchGuard : null,
+      runtimeDispatch: { onDispatch, onAccepted, handoffContext, dispatchGuard } });
+  }
+  queueOutstanding() {
+    return this.store.data.sessions.some(row => Object.keys(row.queuedInputs || {}).length > 0);
+  }
+  hasUnsettledExecution(id) {
+    const state = this.controls.states.get(id);
+    return Boolean(state?.startDispatch || state?.pendingSends || this.controls.approvalCount(id));
+  }
   async enqueue(...args) { return receipt(await this.controls.enqueue(...args)); }
   async receipt(...args) { return receipt(await this.controls.queueReceipt(...args)); }
   stop(id, turnId) { return this.controls.stop(id, turnId); }
