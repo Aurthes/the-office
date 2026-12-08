@@ -145,10 +145,24 @@ it("wires Antigravity queueMode settings and busy Queue vs Steer through codex-o
     expect(steered).toEqual({ status: "submitted", turnId: t1.turnId });
     await vi.waitFor(() => expect(readPrompts()).toHaveLength(2));
 
+    const runningList = await client.call("agents.list", {});
+    expect(runningList.agents.find((a: { id: string }) => a.id === threadId)).toMatchObject({
+      status: "running",
+      turnStatus: "inProgress",
+      completedResult: null,
+    });
+
     // Finish both prompts in Turn 1 cleanly.
     process.kill(Number(fs.readFileSync(pidFile, "utf8")), "SIGUSR1");
     process.kill(Number(fs.readFileSync(pidFile, "utf8")), "SIGUSR1");
     await vi.waitFor(async () => expect((await client.call("session.attach", { threadId })).activeTurnId).toBeNull());
+
+    const completedList = await client.call("agents.list", {});
+    expect(completedList.agents.find((a: { id: string }) => a.id === threadId)).toMatchObject({
+      status: "idle",
+      turnStatus: "completed",
+      completedResult: { key: t1.turnId, unread: true },
+    });
 
     // Switch to Queue mode and verify busy send queues via OfficeDelivery and drains after Turn 2 finishes.
     await client.call("session.settings.update", { threadId, provider: "antigravity", settings: { queueMode: "queue" } });

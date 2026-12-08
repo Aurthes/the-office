@@ -392,7 +392,10 @@ class AntigravitySessionRuntime {
   state(id) {
     const state = this.data(this.store.get(id));
     const retrying = Boolean(this.scheduler.getRetry(id));
+    const completedKey = !state.turn && state.turnStatus === "completed" && state.lastTurnId ? state.lastTurnId : null;
     return { status: sessionStatus({ active: Boolean(state.turn), retrying, turnStatus: state.turnStatus }),
+      turnStatus: state.turnStatus ?? null,
+      completedResult: completedKey ? { key: completedKey, unread: true } : null,
       historyEpoch: state.epoch, activeTurnId: state.turn?.id ?? null, turnKnown: true,
       stopped: Boolean(state.recovery.stopped), retrying,
       busy: Boolean(state.turn), starting: Boolean(state.turn && !state.turn.client),
@@ -600,7 +603,7 @@ class AntigravitySessionRuntime {
     const startedAt = Date.now(), previous = state.turn;
     const turn = previous || { id: crypto.randomUUID(), startedAt, client: null, stopped: false, disconnected: false, written: false,
       pending: new Set(), sequence: 0, latest: null, chunks: new Map(), tools: new Map(),
-      thoughts: [], activeThought: null, activeThoughtKey: null, workMeta: new Map() };
+      thoughts: [], activeThought: null, activeThoughtKey: null, activeMessage: null, activeMessageKey: null, workMeta: new Map() };
     if (previous) {
       for (const prior of state.items) {
         if (prior.turnId !== turn.id) continue;
@@ -634,6 +637,7 @@ class AntigravitySessionRuntime {
     if (wasStopped && !state.recovery.stopped) this.resumed?.(row.id);
     turn.pending.add(operation);
     turn.activeThought = null; turn.activeThoughtKey = null;
+    turn.activeMessage = null; turn.activeMessageKey = null;
     this.update(row, state, true);
     // Register the opening promise and each prompt before yielding to the wire.
     // A busy human input uses the same ACP session and the same Office turn.
@@ -930,19 +934,25 @@ class AntigravitySessionRuntime {
     if (["agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update"].includes(update.sessionUpdate)) this.confirmSingle(row, turn);
     const version = state.version + 1;
     if (update.sessionUpdate === "agent_message_chunk" && update.content?.type === "text" && typeof update.content.text === "string") {
+      if (!update.content.text) return;
       turn.activeThought = null; turn.activeThoughtKey = null;
-      const key = update.messageId || "response";
-      let item = turn.chunks.get(key);
+      const key = typeof update.messageId === "string" && update.messageId ? update.messageId : null;
+      let item = key
+        ? turn.chunks.get(key) || null
+        : turn.activeMessage && state.items.at(-1) === turn.activeMessage && turn.activeMessageKey === null ? turn.activeMessage : null;
       if (!item) {
-        item = { id: turn.id + ":msg-" + turn.chunks.size, turnId: turn.id, role: "assistant",
+        const index = turn.chunks.size;
+        item = { id: turn.id + ":msg-" + index, turnId: turn.id, role: "assistant",
           content: "", status: "inProgress", timestamp: Date.now() };
-        turn.chunks.set(key, item); state.items.push(item);
+        turn.chunks.set(key || "response:" + index, item); state.items.push(item);
         this.replyContext.record(row.id, item);
       }
+      turn.activeMessage = item; turn.activeMessageKey = key;
       item.content = (item.content + update.content.text).slice(0, 32_000); item.version = version;
       this.update(row, state);
     } else if (update.sessionUpdate === "agent_thought_chunk" && update.content?.type === "text" && typeof update.content.text === "string") {
       if (!update.content.text) return;
+      turn.activeMessage = null; turn.activeMessageKey = null;
       const key = typeof update.messageId === "string" && update.messageId ? update.messageId : null;
       let item = turn.activeThought && state.items.at(-1) === turn.activeThought && turn.activeThoughtKey === key ? turn.activeThought : null;
       if (!item) {
@@ -965,6 +975,7 @@ class AntigravitySessionRuntime {
       let item = turn.tools.get(update.toolCallId);
       if (!item && update.sessionUpdate === "tool_call") {
         turn.activeThought = null; turn.activeThoughtKey = null;
+        turn.activeMessage = null; turn.activeMessageKey = null;
         item = { id: turn.id + ":tool-" + turn.tools.size, turnId: turn.id, role: "tool", content: "",
           status: "inProgress", timestamp: Date.now() };
         turn.tools.set(update.toolCallId, item); state.items.push(item);

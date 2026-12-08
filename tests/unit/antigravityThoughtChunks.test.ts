@@ -9,7 +9,7 @@ import { SessionTranscript } from "../../src/features/office/components/SessionT
 
 const require = createRequire(import.meta.url);
 const { AntigravitySessionRuntime } = require("../../server/antigravity-session-runtime");
-const { coldAntigravityHistory } = require("../../server/antigravity-cold-history");
+const { coldAntigravityHistory, coldAntigravityState } = require("../../server/antigravity-cold-history");
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -246,4 +246,83 @@ it("renders captured Antigravity thought segments inside Work process without po
   view.rerender(React.createElement(SessionTranscript, { messages: thoughtsOnly, runtimeLabel: "Antigravity", onForkFrom }));
   expect(screen.queryAllByRole("article", { name: "Antigravity" })).toHaveLength(0);
   expect(screen.queryAllByRole("button", { name: "Fork from here" })).toHaveLength(0);
+});
+
+it("segments agent_message_chunk without messageId across intervening tools, thoughts, and steered inputs", async () => {
+  const f = createRuntimeFixture();
+  const started1 = f.waitForNextPrompt();
+  const first = f.runtime.send(f.row.id, "First prompt", "req-seg-1");
+  await started1;
+
+  // Contiguous chunks merge into msg-0; empty chunks are ignored.
+  f.emitUpdate({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "" } });
+  f.emitUpdate({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "First " } });
+  f.emitUpdate({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "reply." } });
+
+  // Tool call + thought in between must open a new msg-1 bubble instead of appending back to msg-0.
+  f.emitUpdate({ sessionUpdate: "tool_call", toolCallId: "tc-1", title: "run check", status: "in_progress" });
+  f.emitUpdate({ sessionUpdate: "tool_call_update", toolCallId: "tc-1", status: "completed" });
+  f.emitUpdate({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Evaluating follow-up." } });
+  f.emitUpdate({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Second reply after tool." } });
+
+  // Steered user input into the same turn must also force a new msg-2 bubble at the bottom.
+  const started2 = f.waitForNextPrompt();
+  f.runtime.send(f.row.id, "Steered follow-up", "req-seg-2");
+  await started2;
+  f.emitUpdate({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Third reply after steer." } });
+
+  f.finishPrompt("end_turn");
+  f.finishPrompt("end_turn");
+  await new Promise(resolve => setTimeout(resolve, 10));
+
+  const messages = f.runtime.history(f.row.id).messages;
+  const assistantReplies = messages.filter((item: { role: string; phase?: string }) => item.role === "assistant" && item.phase !== "commentary");
+  expect(assistantReplies.map((item: { id: string; content: string; status: string }) => ({ id: item.id, content: item.content, status: item.status }))).toEqual([
+    { id: `${first.turnId}:msg-0`, content: "First reply.", status: "completed" },
+    { id: `${first.turnId}:msg-1`, content: "Second reply after tool.", status: "completed" },
+    { id: `${first.turnId}:msg-2`, content: "Third reply after steer.", status: "completed" },
+  ]);
+  expect(messages.at(-1)).toMatchObject({ id: `${first.turnId}:msg-2`, content: "Third reply after steer." });
+
+  const recordedAssistantIds = f.record.mock.calls
+    .map(args => args[1] as { id: string; role: string })
+    .filter(item => item.role === "assistant")
+    .map(item => item.id);
+  expect(recordedAssistantIds).toEqual([`${first.turnId}:msg-0`, `${first.turnId}:msg-1`, `${first.turnId}:msg-2`]);
+});
+
+it("exposes completedResult and turnStatus on Antigravity live and cold states for unread completion badges", async () => {
+  const f = createRuntimeFixture();
+  expect(f.runtime.state(f.row.id)).toMatchObject({ status: "idle", turnStatus: null, completedResult: null });
+
+  const started1 = f.waitForNextPrompt();
+  const t1 = f.runtime.send(f.row.id, "Run task", "req-status-1");
+  await started1;
+  expect(f.runtime.state(f.row.id)).toMatchObject({ status: "running", turnStatus: "inProgress", completedResult: null });
+
+  f.emitUpdate({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Done." } });
+  f.finishPrompt("end_turn");
+  await new Promise(resolve => setTimeout(resolve, 10));
+
+  expect(f.runtime.state(f.row.id)).toMatchObject({
+    status: "idle",
+    turnStatus: "completed",
+    completedResult: { key: t1.turnId, unread: true },
+  });
+  expect(coldAntigravityState(f.directory, f.row.id, f.row)).toMatchObject({
+    status: "idle",
+    turnStatus: "completed",
+    completedResult: { key: t1.turnId, unread: true },
+  });
+
+  // Starting a second turn clears completedResult; failing keeps completedResult null.
+  const started2 = f.waitForNextPrompt();
+  f.runtime.send(f.row.id, "Fail next", "req-status-2");
+  await started2;
+  expect(f.runtime.state(f.row.id)).toMatchObject({ status: "running", turnStatus: "inProgress", completedResult: null });
+
+  f.finishPrompt("max_tokens");
+  await new Promise(resolve => setTimeout(resolve, 10));
+  expect(f.runtime.state(f.row.id)).toMatchObject({ turnStatus: "failed", completedResult: null });
+  expect(coldAntigravityState(f.directory, f.row.id, f.row)).toMatchObject({ turnStatus: "failed", completedResult: null });
 });

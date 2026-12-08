@@ -30,14 +30,17 @@ function coldAntigravityState(directory, id, binding) {
     const uncertain = items.some(item => item.status === "inProgress");
     const turnStatus = uncertain ? "interrupted" : state.turnStatus || null;
     const stopped = Boolean(state.recovery?.stopped ?? state.stopped);
+    const lastTurnId = state.lastTurnId || items.at(-1)?.turnId || null;
+    const completedResult = turnStatus === "completed" && lastTurnId ? { key: lastTurnId, unread: true } : null;
     return {
       stopped,
       status: sessionStatus({ active: false, retrying: false, turnStatus }),
       historyEpoch: state.epoch,
       turnStatus,
+      completedResult,
     };
   } catch (error) {
-    return error.code === "ENOENT" && !binding.attemptedTurn ? { stopped: false, status: "idle" } : {};
+    return error.code === "ENOENT" && !binding.attemptedTurn ? { stopped: false, status: "idle", turnStatus: null, completedResult: null } : {};
   }
 }
 module.exports = { coldAntigravityHistory, coldAntigravityState };
