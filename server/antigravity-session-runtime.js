@@ -12,6 +12,7 @@ const { readAntigravityQuota } = require("./antigravity-quota");
 const { unavailable } = require("./office-session-runtime");
 const { autoOfficePermission } = require("./office-tool-permissions");
 const { workAction, currentWorkActivity } = require("./codex-work-activity");
+const { conversation } = require("./codex-conversations");
 const {
   RETRY_DELAY_MS,
   MAX_AUTO_RETRIES,
@@ -327,7 +328,7 @@ class AntigravitySessionRuntime {
     const enabled = this.ready();
     const dictation = this.readDictationStatus();
     return { send: enabled, stop: enabled, queue: enabled, approvals: enabled,
-      nativeConversationTools: false, subagents: true, queueWhenIdle: true, schedules: enabled, voice: false, dictation: enabled && dictation.dictation };
+      nativeConversationTools: false, refresh: true, subagents: true, queueWhenIdle: true, schedules: enabled, voice: false, dictation: enabled && dictation.dictation };
   }
   quota() {
     if (!this.settingsReady()) return { status: "unavailable" };
@@ -481,15 +482,53 @@ class AntigravitySessionRuntime {
   activeTurn(id) { return this.sessions.get(id)?.turn?.id; }
   state(id) {
     const state = this.data(this.store.get(id));
-    const retrying = Boolean(this.scheduler.getRetry(id));
+    const retry = this.scheduler.getRetry(id);
+    const retrying = Boolean(retry);
     const completedKey = !state.turn && state.turnStatus === "completed" && state.lastTurnId ? state.lastTurnId : null;
     return { status: sessionStatus({ active: Boolean(state.turn), retrying, turnStatus: state.turnStatus }),
       turnStatus: state.turnStatus ?? null,
       completedResult: completedKey ? { key: completedKey, unread: true } : null,
       historyEpoch: state.epoch, activeTurnId: state.turn?.id ?? null, turnKnown: true,
+      lastTurnId: state.lastTurnId ?? null,
+      turnVersion: state.version,
+      inputStopVersion: state.stopVersion,
+      approvalCount: state.approvals.size,
+      retry,
       stopped: Boolean(state.recovery.stopped), retrying,
       busy: Boolean(state.turn), starting: Boolean(state.turn && !state.turn.client),
       waitingForInput: Boolean(state.approvals.size) };
+  }
+  turnIds(id) {
+    const row = this.store.get(id), state = this.data(row);
+    const seen = new Set();
+    const ids = [];
+    for (const item of state.items) {
+      if (typeof item?.turnId === "string" && item.turnId && !seen.has(item.turnId)) {
+        seen.add(item.turnId);
+        ids.push(item.turnId);
+      }
+    }
+    return {
+      turnIds: ids,
+      inProgress: Boolean(state.turn) || state.items.some(item => item.status === "inProgress"),
+      bindingKey: state.key,
+      hasItems: state.items.length > 0,
+    };
+  }
+  refreshed(id, epoch) {
+    void epoch;
+    this.scheduler.cancelRetry(id, { notify: false });
+    this.scheduler.clearHandled(id);
+    const previous = this.sessions.get(id);
+    if (previous) {
+      this.sessions.delete(id);
+      this.joined.delete(previous.key);
+      if (previous.nativeId && this.byNative.get(previous.nativeId)?.id === id) {
+        this.byNative.delete(previous.nativeId);
+      }
+      previous.bridge?.close?.();
+    }
+    this.publish({ type: "sessionChanged", threadId: id });
   }
   sessionInfo(id) {
     return { status: this.state(id).status, statusSource: this.label, runtimeLabel: this.label, terminalAvailable: false };
@@ -500,12 +539,29 @@ class AntigravitySessionRuntime {
   // A fresh ACP connection has no original-ID lookup.
   receipt() { return null; }
 
+  readArchivedItems(nativeThreadId) {
+    if (typeof nativeThreadId !== "string" || !nativeThreadId || nativeThreadId.includes("/") || nativeThreadId.includes("\\") || nativeThreadId === "." || nativeThreadId === "..") {
+      return [];
+    }
+    const file = path.join(this.directory, `${nativeThreadId}.json`);
+    if (!fs.existsSync(file)) return [];
+    const stored = JSON.parse(fs.readFileSync(file, "utf8"));
+    return Array.isArray(stored?.items) ? stored.items : [];
+  }
   decorateItems(row, items) {
     return this.replyContext.decorate(row.id, items).map(item => attachMessageAssets(item, row?.workspace));
   }
   messageContext({ threadId, itemId, turnId }) {
     const row = this.store.data.sessions.find(session => session.id === threadId);
-    const item = row && this.data(row).items.find(entry => entry.turnId === turnId && entry.id === `${turnId}:${itemId}`);
+    let item = row && this.data(row).items.find(entry => entry.turnId === turnId && entry.id === `${turnId}:${itemId}`);
+    if (!item && row && Array.isArray(row.previousConversations) && row.previousConversations.length) {
+      const matches = row.previousConversations.filter(entry => Array.isArray(entry.turnIds) && entry.turnIds.includes(turnId));
+      if (matches.length > 1) throw new Error("Historical turn identity is ambiguous");
+      if (matches.length === 1) {
+        item = this.readArchivedItems(matches[0].nativeThreadId)
+          .find(entry => entry.turnId === turnId && entry.id === `${turnId}:${itemId}`);
+      }
+    }
     if (!item) throw unavailable("This message");
     return { threadId, name: row.name, archived: Boolean(row.archived), messageId: item.id,
       messages: this.decorateItems(row, [item]), olderOffset: null, newerOffset: null };
@@ -549,8 +605,22 @@ class AntigravitySessionRuntime {
     return client;
   }
   history(id, p = {}) {
-    const row = this.store.get(id);
-    const state = this.data(row), size = 40;
+    const row = this.store.get(id), size = 40;
+    if (p.conversationVersion != null) {
+      const selected = conversation(row, p.conversationVersion);
+      if (!selected.current) {
+        const visible = this.readArchivedItems(selected.nativeThreadId).filter(item => !item.inboxPending);
+        const epoch = selected.historyEpoch || "0";
+        const end = p.cursor == null ? visible.length : Number(p.cursor);
+        if (!Number.isSafeInteger(end) || end < 0 || end > visible.length || (p.historyEpoch && epoch !== p.historyEpoch)) throw new Error("Invalid Antigravity history cursor");
+        let start = end, bytes = 0;
+        while (start && end - start < size && bytes < 120_000) bytes += Buffer.byteLength(JSON.stringify(visible[--start]));
+        return { threadId: row.id, conversationVersion: selected.version, historyEpoch: epoch, readOnly: true,
+          messages: this.decorateItems(row, visible.slice(start, end)),
+          nextCursor: start ? String(start) : null, historyEnd: start ? undefined : "start" };
+      }
+    }
+    const state = this.data(row);
     const visible = state.items.filter(item => !item.inboxPending);
     const end = p.cursor == null ? visible.length : Number(p.cursor);
     if (!Number.isSafeInteger(end) || end < 0 || end > visible.length || (p.historyEpoch && state.epoch !== p.historyEpoch)) throw new Error("Invalid Antigravity history cursor");
@@ -956,12 +1026,13 @@ class AntigravitySessionRuntime {
       this.scheduler.scheduleRetry(row.id, { id: turn.id, status });
     }
   }
-  stop(id, turnId) {
+  stop(id, turnId, options = {}) {
     const row = this.store.get(id), state = this.data(row), turn = state.turn;
     if (turnId && turn?.id !== turnId) throw unavailable("Stop for a turn that is no longer running");
-    if (turn?.stopped) return { status: "stopping" };
+    const persistStopped = options?.persistStopped !== false;
+    if (turn?.stopped && (!persistStopped || state.recovery.stopped)) return { status: "stopping" };
     this.scheduler.cancelRetry(id, { notify: false });
-    state.recovery = { ...state.recovery, stopped: true };
+    if (persistStopped) state.recovery = { ...state.recovery, stopped: true };
     state.stopVersion++;
     if (turn) turn.stopped = true;
     this.save(state);
