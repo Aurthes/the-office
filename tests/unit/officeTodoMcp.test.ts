@@ -36,7 +36,7 @@ it("exposes nullable Owner metadata independently on create/edit/list without ch
   const { tools } = createRequire(import.meta.url)("../../server/office-todo-mcp.js");
   for (const name of ["todo_create", "todo_edit", "todo_list"]) {
     const schema = tools.find((tool: { name: string }) => tool.name === name).inputSchema;
-    expect(schema.properties.ownerId.type).toEqual(["string", "null"]);
+    expect(schema.properties.ownerId).toMatchObject({ type: "string", nullable: true });
     expect(schema.properties.assigneeId).toBeTruthy(); expect(schema.required).not.toContain("ownerId");
   }
   expect(tools.find((tool: { name: string }) => tool.name === "todo_delegate").inputSchema.properties).not.toHaveProperty("ownerId");
@@ -340,12 +340,12 @@ it("makes scheduler CRUD discoverable and usable from two actual department cont
     const schema = discovered.tools.find((t: { name: string }) => t.name === "schedule_create").inputSchema;
     expect(schema.properties.invocations).toMatchObject({ type: "array", uniqueItems: true });
     for (const name of ["schedule_create", "schedule_update"]) {
-      const description = discovered.tools.find((t: {name:string})=>t.name===name).description;
-      expect(description).toContain("If D <= 5 minutes");
-      expect(description).toContain("If D > 5 minutes");
-      expect(description).toContain("exactly 15 seconds is allowed");
+      const tool = discovered.tools.find((t: { name: string }) => t.name === name);
+      expect(tool.description).toContain("either invocations OR firstRunAt+intervalMinutes, never both");
+      expect(tool.description).toContain("now+D/2");
+      expect(tool.inputSchema).not.toHaveProperty("oneOf");
     }
-    expect(schema.required).not.toContain("intervalMinutes"); expect(schema.oneOf).toHaveLength(2);
+    expect(schema.required).not.toContain("intervalMinutes");
     await expect(call("schedule_create", { ...input, actorId: "unknown", requestId: actor+"-unknown" })).rejects.toThrow();
   }
   expect(scheduler.list().tasks).toHaveLength(2);
@@ -392,7 +392,7 @@ it("exposes numeric priority for create/edit only with a bounded nullable contra
   const { tools } = createRequire(import.meta.url)("../../server/office-todo-mcp.js");
   for (const name of ["todo_create", "todo_edit"]) {
     const tool = tools.find((t: { name: string }) => t.name === name);
-    expect(tool.inputSchema.properties.priority).toMatchObject({ type: ["integer", "null"], minimum: 1, maximum: 999 });
+    expect(tool.inputSchema.properties.priority).toMatchObject({ type: "integer", nullable: true, minimum: 1, maximum: 999 });
   }
   expect(tools.find((t: { name: string }) => t.name === "todo_start").inputSchema.properties).not.toHaveProperty("priority");
 });
@@ -435,7 +435,7 @@ it("describes the direct assignment route and exposes the existing recorded revi
   expect(submit.inputSchema.properties.report.description).toContain("Follow-ups contain only new facts");
   for (const name of ["todo_create", "todo_edit"]) {
     const schema = tools.find((tool: { name: string }) => tool.name === name).inputSchema;
-    expect(schema.properties.phases.items.properties.acceptanceManagerId.type).toEqual(["string", "null"]);
+    expect(schema.properties.phases.items.properties.acceptanceManagerId).toMatchObject({ type: "string", nullable: true });
   }
 });
 
@@ -519,5 +519,97 @@ describe("stale gateway token rejection on MCP startup", () => {
     const offlineList = await offlineSend("tools/list");
     expect(offlineList.error).toBeUndefined();
     expect(((offlineList.result as { tools?: unknown[] })?.tools || []).length).toBeGreaterThanOrEqual(33);
+  });
+});
+
+describe("compact Gemini-compatible MCP schemas and backend filtering", () => {
+  it("keeps tools/list payloads within byte budgets and eliminates Gemini-stripped JSON Schema keywords", () => {
+    const { tools, toolsForBackend } = createRequire(import.meta.url)("../../server/office-todo-mcp.js");
+    const agyTools = toolsForBackend("antigravity");
+    const allBytes = Buffer.byteLength(JSON.stringify({ tools }));
+    const agyBytes = Buffer.byteLength(JSON.stringify({ tools: agyTools }));
+    expect(tools).toHaveLength(33);
+    expect(agyTools).toHaveLength(29);
+    expect(allBytes).toBeLessThanOrEqual(24_000);
+    expect(agyBytes).toBeLessThanOrEqual(21_000);
+
+    const issues: string[] = [];
+    const walk = (node: unknown, loc: string) => {
+      if (!node || typeof node !== "object") return;
+      if (Array.isArray(node)) { node.forEach((v, i) => walk(v, `${loc}[${i}]`)); return; }
+      const record = node as Record<string, unknown>;
+      for (const bad of ["const", "oneOf", "anyOf", "not"]) if (Object.hasOwn(record, bad)) issues.push(`${loc}.${bad}`);
+      if (Array.isArray(record.type)) issues.push(`${loc}.type=${JSON.stringify(record.type)}`);
+      if (record.type === "null") issues.push(`${loc}.type="null"`);
+      if (record.enum && !record.type) issues.push(`${loc}.enum without type`);
+      for (const [k, v] of Object.entries(record)) walk(v, `${loc}.${k}`);
+    };
+    walk(tools, "tools");
+    expect(issues).toEqual([]);
+
+    const send = tools.find((tool: { name: string }) => tool.name === "session_send");
+    expect(send.description).not.toMatch(/native Codex queue/i);
+
+    for (const name of ["schedule_create", "schedule_update"]) {
+      const tool = tools.find((entry: { name: string }) => entry.name === name);
+      expect(tool.inputSchema.oneOf).toBeUndefined();
+      expect(tool.inputSchema.required).not.toContain("intervalMinutes");
+      expect(tool.inputSchema.properties.invocations.uniqueItems).toBe(true);
+      expect(tool.description).toContain("either invocations OR firstRunAt+intervalMinutes, never both");
+      expect(tool.description).toContain("now+D/2");
+    }
+  });
+
+  it("hides Codex-only session_refresh* tools on Antigravity while keeping all 33 tools on Codex/default", async () => {
+    const { tools, toolsForBackend, handle } = createRequire(import.meta.url)("../../server/office-todo-mcp.js");
+    const hidden = ["session_refresh", "session_refresh_from", "session_refresh_status", "session_refresh_checkpoint"];
+    expect(toolsForBackend(undefined).map((t: { name: string }) => t.name)).toEqual(tools.map((t: { name: string }) => t.name));
+    expect(toolsForBackend("codex")).toHaveLength(33);
+    const agyNames = toolsForBackend("antigravity").map((t: { name: string }) => t.name);
+    expect(agyNames).toHaveLength(29);
+    for (const name of hidden) expect(agyNames).not.toContain(name);
+
+    const listedAgy = await handle({ method: "tools/list" }, { backend: "antigravity", verify: null });
+    expect(listedAgy.tools).toHaveLength(29);
+    for (const name of hidden) {
+      await expect(handle({ id: 1, method: "tools/call", params: { name, arguments: { actorId: "alice" } } }, { backend: "antigravity", call: async () => ({}) })).rejects.toThrow("Unknown Office task tool");
+    }
+    const listedCodex = await handle({ method: "tools/list" }, { backend: "codex", verify: null });
+    expect(listedCodex.tools).toHaveLength(33);
+
+    // Verify OFFICE_MCP_BACKEND=antigravity over actual stdio MCP process.
+    const f = await fixture(() => {});
+    const child = spawn(process.execPath, ["server/office-todo-mcp.js"], {
+      env: { ...process.env, OFFICE_TASK_GATEWAY_URL: f.url, OFFICE_TASK_GATEWAY_TOKEN: "test-only", OFFICE_MCP_BACKEND: "antigravity" },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    cleanup.push(() => { if (child.exitCode === null) child.kill(); });
+    const lines = createInterface({ input: child.stdout });
+    const pending = new Map<number, (frame: { result?: { tools?: Array<{ name: string }> } }) => void>();
+    lines.on("line", line => { const frame = JSON.parse(line); pending.get(frame.id)?.(frame); pending.delete(frame.id); });
+    const response = new Promise<{ result?: { tools?: Array<{ name: string }> } }>(resolve => pending.set(1, resolve));
+    child.stdin.write(JSON.stringify({ id: 1, method: "tools/list", params: {} }) + "\n");
+    const listed = (await response).result?.tools || [];
+    expect(listed).toHaveLength(29);
+    for (const name of hidden) expect(listed.some(t => t.name === name)).toBe(false);
+    expect(Buffer.byteLength(JSON.stringify({ tools: listed }))).toBeLessThanOrEqual(21_000);
+  });
+
+  it("still accepts null arguments on nullable fields at runtime", async () => {
+    const directory = mkdtempSync(path.join(os.tmpdir(), "office-mcp-nulls-"));
+    cleanup.push(() => rmSync(directory, { recursive: true, force: true }));
+    const { OfficeTodos } = createRequire(import.meta.url)("../../server/office-todos.js");
+    const todos = new OfficeTodos(directory, { agents: () => [{ id: "alice", name: "Alice" }], projects: () => [] });
+    const f = await fixture((ws, frame) => {
+      try { const action = frame.method.slice(5); reply(ws, frame, ["create", "get", "list"].includes(action) ? todos[action](frame.params) : todos.change(frame.params, action)); }
+      catch (error) { ws.send(JSON.stringify({ type: "res", id: frame.id, ok: false, error: { message: String(error) } })); }
+    });
+    const call = await mcp(f.url);
+    const created = (await call("todo_create", { actorId: "alice", ownerId: null, departmentId: null, priority: null, title: "Nullable", requestId: "null-create", phases: [{ title: "Step", assigneeId: null, acceptanceManagerId: null }] })).todo;
+    expect(created.ownerId).toBeNull();
+    expect(created.priority).toBeNull();
+    const edited = (await call("todo_edit", { actorId: "alice", id: created.id, revision: created.revision, ownerId: null, priority: null })).todo;
+    expect(edited.ownerId).toBeNull();
+    expect(edited.priority).toBeNull();
   });
 });

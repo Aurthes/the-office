@@ -175,7 +175,7 @@ it("rejects invalid saved/default references and preserves Head eligibility, dep
   await expect(f.store.setRecruitmentDefault({ projectId: "missing", templateId: null, requestId: "invalid-project" })).rejects.toThrow(/project/);
   const created = await f.recruit({ projectId: f.other.id, templateId: null });
   expect(f.store.get(created.threadId).projectId).toBe(f.project.id);
-  expect(tools.find((tool: { name: string }) => tool.name === "todo_recruit").inputSchema.properties.templateId.type).toEqual(["string", "null"]);
+  expect(tools.find((tool: { name: string }) => tool.name === "todo_recruit").inputSchema.properties.templateId).toMatchObject({ type: "string", nullable: true });
   expect(tools.some((tool: { name: string }) => tool.name.includes("template") && tool.name !== "todo_recruit")).toBe(false);
   const disk = readFileSync(path.join(f.directory, "office.json"), "utf8");
   expect(disk).not.toContain("codexThreadId");

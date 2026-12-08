@@ -112,7 +112,7 @@ describe("department responsibilities in the actual company context", () => {
     const catalog = await handle({ method: "tools/list" }), tool = catalog.tools.find((t: { name: string }) => t.name === "todo_organization");
     expect(tool.inputSchema.required).toEqual(["actorId"]);
     expect(tool.inputSchema.properties.allDepartments.type).toBe("boolean");
-    expect(tool.inputSchema.properties.departmentId.type).toEqual(["string", "null"]);
+    expect(tool.inputSchema.properties.departmentId).toMatchObject({ type: "string", nullable: true });
     expect(tool.annotations.readOnlyHint).toBe(true); expect(catalog.tools.filter((entry: { name: string }) => entry.name === "todo_organization")).toHaveLength(1);
     expect(WORKFLOW).toContain("Open Workspace Head"); expect(WORKFLOW).toContain("explicit instruction");
     expect(WORKFLOW).toContain("Direct user instructions authorize the addressed agent");
