@@ -464,3 +464,60 @@ it("reads and maintains real per-employee Agent State through the existing authe
 it('reads current company tools via its distinct read-only MCP bridge without mixing departments',async()=>{
  const root=mkdtempSync(path.join(os.tmpdir(),'company-tools-mcp-'));cleanup.push(()=>rmSync(root,{recursive:true,force:true}));const{OfficeCompany}=createRequire(import.meta.url)('../../server/office-company');const entry={kind:'tool',name:'Company core',summary:'Offline',instructions:'ranking-report',source:'inline',version:'1',status:'active'};const file=path.join(root,'settings.json');writeFileSync(file,JSON.stringify({office:{'ws://localhost:18790':{companyTools:{core:entry},departmentAssets:{dept:{wrapper:{...entry,name:'Local wrapper'}}}}}}));const store={list:()=>[{id:'alice',name:'Alice',projectId:'dept'}],projects:()=>[{id:'dept',name:'Team'}],get:()=>({id:'alice'})};const company=new OfficeCompany(store,{settingsFile:file});const f=await fixture((ws,frame)=>{expect(frame.method).toBe('todo.company_tools');reply(ws,frame,company.companyTools(frame.params));});const call=await mcp(f.url);expect((await call('todo_company_tools',{actorId:'alice'})).entries.map((x:{id:string})=>x.id)).toEqual(['core']);expect((await call('todo_company_tools',{actorId:'alice',assetId:'core'})).entry.instructions).toBe('ranking-report');const{tools}=createRequire(import.meta.url)('../../server/office-todo-mcp.js');const tool=tools.find((t:{name:string})=>t.name==='todo_company_tools');expect(tool.annotations.readOnlyHint).toBe(true);expect(tool.inputSchema.properties).not.toHaveProperty('departmentId');
 });
+
+describe("stale gateway token rejection on MCP startup", () => {
+  async function rpcChild(url: string) {
+    const child = spawn(process.execPath, ["server/office-todo-mcp.js"], {
+      env: { ...process.env, OFFICE_TASK_GATEWAY_URL: url, OFFICE_TASK_GATEWAY_TOKEN: "stale-token" },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    cleanup.push(() => { if (child.exitCode === null) child.kill(); });
+    let serial = 0;
+    const pending = new Map<number, (frame: { result?: unknown; error?: { code: number; message: string } }) => void>();
+    const lines = createInterface({ input: child.stdout });
+    lines.on("line", line => {
+      const frame = JSON.parse(line);
+      pending.get(frame.id)?.(frame);
+      pending.delete(frame.id);
+    });
+    return (method: string, params: object = {}) => {
+      const id = ++serial;
+      const response = new Promise<{ result?: unknown; error?: { code: number; message: string } }>(resolve => pending.set(id, resolve));
+      child.stdin.write(JSON.stringify({ id, method, params }) + "\n");
+      return response;
+    };
+  }
+
+  it("rejects initialize and tools/list when Gateway explicitly rejects the token so stale persisted ACP MCP servers advertise zero tools", async () => {
+    const f = await fixture(() => {}, { failAuth: true });
+    const send = await rpcChild(f.url);
+    const init = await send("initialize", { protocolVersion: "2024-11-05" });
+    expect(init.error?.message).toBe("Denied");
+    const list = await send("tools/list");
+    expect(list.error?.message).toBe("Denied");
+  });
+
+  it("succeeds initialize and tools/list when Gateway accepts auth and tolerates transient ECONNREFUSED during startup", async () => {
+    const f = await fixture(() => {});
+    const okSend = await rpcChild(f.url);
+    const okInit = await okSend("initialize", { protocolVersion: "2024-11-05" });
+    expect(okInit.error).toBeUndefined();
+    expect((okInit.result as { serverInfo?: { name?: string } })?.serverInfo?.name).toBe("office_tasks");
+    const okList = await okSend("tools/list");
+    expect(okList.error).toBeUndefined();
+    expect(((okList.result as { tools?: unknown[] })?.tools || []).length).toBeGreaterThanOrEqual(33);
+    expect(f.counts.auth).toBe(1);
+
+    // Unreachable loopback port (ECONNREFUSED) is not an explicit auth rejection.
+    const probe = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    await once(probe, "listening");
+    const unusedPort = (probe.address() as { port: number }).port;
+    await new Promise<void>(resolve => probe.close(() => resolve()));
+    const offlineSend = await rpcChild(`ws://127.0.0.1:${unusedPort}`);
+    const offlineInit = await offlineSend("initialize", { protocolVersion: "2024-11-05" });
+    expect(offlineInit.error).toBeUndefined();
+    const offlineList = await offlineSend("tools/list");
+    expect(offlineList.error).toBeUndefined();
+    expect(((offlineList.result as { tools?: unknown[] })?.tools || []).length).toBeGreaterThanOrEqual(33);
+  });
+});

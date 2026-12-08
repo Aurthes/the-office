@@ -129,6 +129,8 @@ function createGatewayClient({ address = process.env.OFFICE_TASK_GATEWAY_URL, to
     if (current.closed) return;
     current.closed = true;
     if (connection === current) connection = null;
+    for (const waiter of current.authWaiters) { clearTimeout(waiter.timer); waiter.reject(error); }
+    current.authWaiters.clear();
     for (const request of current.pending.values()) { clearTimeout(request.timer); request.reject(error); }
     current.pending.clear(); current.ws.terminate();
   }
@@ -141,14 +143,20 @@ function createGatewayClient({ address = process.env.OFFICE_TASK_GATEWAY_URL, to
     request.sent = true; send(current, request.frame);
   }
   function connect() {
-    const current = { ws: new WebSocket(address), pending: new Map(), ready: false, closed: false };
+    const current = { ws: new WebSocket(address), pending: new Map(), authWaiters: new Set(), ready: false, closed: false };
     current.ws.on("open", () => send(current, { type: "req", id: "auth", method: "connect", params: { auth: { token } } }));
     current.ws.on("message", raw => {
       let frame; try { frame = JSON.parse(String(raw)); } catch { return; }
       if (current.closed || frame.type !== "res") return;
       if (frame.id === "auth" && !current.ready) {
-        if (!frame.ok) return retire(current, new Error(frame.error?.message || "Office request failed"));
+        if (!frame.ok) {
+          const error = new Error(frame.error?.message || "Office request failed");
+          error.authRejected = true;
+          return retire(current, error);
+        }
         current.ready = true;
+        for (const waiter of current.authWaiters) { clearTimeout(waiter.timer); waiter.resolve(); }
+        current.authWaiters.clear();
         for (const request of current.pending.values()) dispatch(current, request);
         return;
       }
@@ -163,6 +171,19 @@ function createGatewayClient({ address = process.env.OFFICE_TASK_GATEWAY_URL, to
     return current;
   }
   return {
+    verify(verifyTimeoutMs = 2000) {
+      return new Promise((resolve, reject) => {
+        if (closed || !address || !token) return resolve();
+        const current = connection || (connection = connect());
+        if (current.ready) return resolve();
+        const waiter = { resolve, reject, timer: null };
+        waiter.timer = setTimeout(() => {
+          current.authWaiters.delete(waiter);
+          reject(new Error("Office task auth verification timed out"));
+        }, verifyTimeoutMs);
+        current.authWaiters.add(waiter);
+      });
+    },
     call(method, params) {
       return new Promise((resolve, reject) => {
         if (closed || !address || !token) return reject(new Error("Office task service is unavailable"));
@@ -177,6 +198,10 @@ function createGatewayClient({ address = process.env.OFFICE_TASK_GATEWAY_URL, to
 }
 let bridge;
 function gateway(method, params) { return (bridge ||= createGatewayClient()).call(method, params); }
+async function verifyGatewayAuth() {
+  try { await (bridge ||= createGatewayClient()).verify(); }
+  catch (error) { if (error?.authRejected) throw error; }
+}
 // Same authenticated Gateway, separate bounded observation connection: a meter
 // timeout must never retire a business request. Tool results do not await it.
 let measurementBridge;
@@ -219,10 +244,14 @@ function gatewayMethod(name) {
   return name === "library_access" ? "library.access" : name === "important_notify" ? "office.notify" : name.startsWith("schedule_") ? `schedule.${name.slice(9)}` : name === "delivery_status" ? "session.delivery" : name === "session_send" ? "session.send" : name === "question_context" ? "question.context" : name.startsWith("session_refresh") ? ({ session_refresh: "session.refresh", session_refresh_from: "session.refresh.from", session_refresh_status: "session.refresh.status", session_refresh_checkpoint: "session.refresh.checkpoint" })[name] : name === "agent_state_get" ? "agent.state.get" : name === "agent_state_save" ? "agent.state.save" : `todo.${name.slice(5)}`;
 }
 const gatewayMethods = new Set(tools.map(tool => gatewayMethod(tool.name)));
-async function handle(frame, { call = gateway, meter = measurements, projectionEnabled = meter.projectionEnabled === true } = {}) {
-  if (frame.method === "initialize") return { protocolVersion: frame.params?.protocolVersion || "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "office_tasks", version: "1" } };
+async function handle(frame, { call = gateway, verify = call === gateway ? verifyGatewayAuth : null, meter = measurements, projectionEnabled = meter.projectionEnabled === true } = {}) {
+  if (frame.method === "initialize") {
+    if (verify) await verify();
+    return { protocolVersion: frame.params?.protocolVersion || "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "office_tasks", version: "1" } };
+  }
   if (frame.method === "ping") return {};
   if (frame.method === "tools/list") {
+    if (verify) await verify();
     if (meter.enabled) { try {
       const catalog = JSON.stringify({ tools }), parts = { todo: 0, question: 0, other: 0 };
       for (const tool of tools) parts[component(tool.name)] += bytes(JSON.stringify(tool));
