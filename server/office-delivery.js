@@ -25,6 +25,7 @@ class OfficeDelivery {
     this.data = fs.existsSync(this.file) ? JSON.parse(fs.readFileSync(this.file, "utf8")) : { version: 1, messages: {}, batches: {} };
     if (this.data.version !== 1) throw new Error("Unsupported Office delivery inbox");
     this.inflight = new Map();
+    this.refreshPreparing = new Map();
     this.closed = false;
     // Sending never becomes pending merely because the process restarted.
     for (const batch of Object.values(this.data.batches)) if (batch.state === "sending") batch.state = "uncertain";
@@ -247,6 +248,11 @@ class OfficeDelivery {
     if (this.current(source)?.state !== "pending" || this.dispatchReady?.(recipient) === false) return;
     if (this.dispatchAllowed && !this.dispatchAllowed(recipient, source.id)) {
       this.recordWait(recipient, [source], "explicit-hold", ["refresh-or-stop"]); return;
+    }
+    if (this.beforeSubmit) {
+      const proceed = await this.beforeSubmit(recipient, source, () => this.current(source));
+      if (!proceed) return;
+      if (this.current(source)?.state !== "pending" || this.dispatchReady?.(recipient) === false) return;
     }
     const members = [structuredClone(source)];
     const id = "delivery-" + crypto.randomUUID();

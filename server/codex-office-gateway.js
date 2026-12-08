@@ -16,6 +16,7 @@ const { CodexBufferRefresh } = require("./codex-buffer-refresh");
 const { validateBufferInputs, bufferHistoryItems } = require("./codex-buffer-inputs");
 const { CodexMaintenanceRefresh } = require("./codex-maintenance-refresh");
 const { CodexSessionRefresh } = require("./codex-session-refresh");
+const { createTaskHandoffRefresh } = require("./codex-task-handoff-refresh");
 const { refreshFacts } = require("./codex-session-refresh-facts");
 const { version: conversationVersion } = require("./codex-conversations");
 const { OFFICE_CHAT_TOOLS } = require("./codex-session-composer");
@@ -529,16 +530,16 @@ delivery = new OfficeDelivery({ directory,
   changed: id => broadcast("office.delivery", { recipientId: id }),
 });
 delegation.deliveryCoordinator = delivery;
-refresh = new CodexSessionRefresh({ store, native, controls, states: agentStates, admissionState: id => runtime.admissionState(id),
+refresh = new CodexSessionRefresh({ store, native, controls, runtime, states: agentStates, admissionState: id => runtime.admissionState(id),
   facts: (id, trigger, mode) => refreshFacts({ store, controls, userSends, delivery, delegation, schedules, voice, workspace: terminal, todos, reservation, stopping: () => stopping }, id, trigger, mode),
   context: { tools: OFFICE_CHAT_TOOLS,
-    preserveState: (id, saved, incomingTaskId) => preserveTaskState({ todos, states: agentStates, store, controls }, id, saved, incomingTaskId),
+    preserveState: (id, saved, incomingTaskId) => preserveTaskState({ todos, states: agentStates, store, controls, runtime }, id, saved, incomingTaskId),
     taskRelated: (row, id) => Boolean(row && (row.ownerId === id || row.assigneeId === id || row.phases.some(p => p.assigneeId === id || p.acceptanceManagerId === id) || (row.delegations || []).some(h => h.managerId === id || h.workerId === id))),
     taskIds: id => [...todos.rows.values()].filter(row => row.ownerId === id || row.assigneeId === id || row.phases.some(p => p.assigneeId === id || p.acceptanceManagerId === id) || (row.delegations || []).some(h => h.managerId === id || h.workerId === id)).map(row => row.id),
     packet: (row, saved, company, tasks) => store.contextPacket(row, {
     tasks, company, agentState: { status: "available", ...saved }, questionContext: { answering: [], context: null, knownQuestions: [] },
   }) },
-  committed: (id, epoch) => { controls.refreshed(id, epoch); predictions.cache.delete(id); broadcast("session.historyReset", { threadId: id, historyEpoch: epoch }); stream.changed(id); },
+  committed: (id, epoch) => { if (runtime.providerOf(id) === "codex") controls.refreshed(id, epoch); runtime.forId(id).refreshed?.(id, epoch); predictions.cache.delete(id); broadcast("session.historyReset", { threadId: id, historyEpoch: epoch }); stream.changed(id); },
   changed: (id, operation) => { runtime.checkDrains(); broadcast("session.refresh", { threadId: id, operation }); changed(); setImmediate(() => delivery.notify(id)); },
 });
 maintenanceRefresh = new CodexMaintenanceRefresh({ refresh, replyContext, account, schedules });
@@ -567,13 +568,21 @@ delivery.dispatchReady = id => runtime.readyForInput(id) && (!runtime.capabiliti
 delivery.dispatchAllowed = (id, originalId) => runtime.capabilities(id).queue && !runtime.state(id).stopped &&
   (bufferRefresh.active.get(id)?.deliveryUID ? originalId === bufferRefresh.active.get(id).deliveryUID : !refresh.held(id)) &&
   (!store.get(id).refreshNextRequest || store.get(id).refreshNextRequest.id === originalId && !store.get(id).refreshNextRequest.dispatchRequestId);
+const taskHandoffRefresh = createTaskHandoffRefresh({
+  store, todos, refresh, delivery,
+  waiting: (id, source, result) => delivery.recordWait(id, [source], "task-admission", result.reasons?.length ? result.reasons : [result.reason || result.status]),
+});
+delivery.beforeSubmit = (id, source, current) => taskHandoffRefresh.delivery(id, source, source.message, current);
 delivery.claimRefreshTrigger = (id, originalId, dispatchId) => refresh.claimTrigger(id, originalId, dispatchId);
 delivery.settleRefreshTrigger = (id, requestId) => refresh.settleTrigger(id, requestId);
 
 const userSessionSend = createUserSessionSend({ store, runtime, refresh, automaticRefresh: async () => ({ status: "skipped", reason: "Use the explicit normal-turn refresh-from decision" }), userUsage, buffer: bufferRefresh });
 
+const refreshMethods = new Set([
+  "session.refresh.maintenance", "session.refresh.status", "session.refresh.checkpoint", "session.refresh",
+]);
 const nativeConversationMethods = new Set([
-  "session.refresh.maintenance", "session.refresh.from", "session.refresh.status", "session.refresh.checkpoint", "session.refresh",
+  "session.refresh.from",
   "session.fork",
   "session.sends.list", "session.sends.read", "session.sends.reconcile", "session.sends.resend", "session.sends.dismiss", "session.sends.discard",
   "session.edit.prepare", "session.edit.commit", "session.composer.options", "session.compact", "session.mcp",
@@ -894,6 +903,9 @@ const officeMcpHttp = createOfficeMcpHttpHandler({
     const sessionId = params.threadId || params.actorId;
     if (sessionId && nativeConversationMethods.has(method) &&
       runtime.capabilities(sessionId).nativeConversationTools === false) throw unavailable("This action");
+    if (sessionId && refreshMethods.has(method) &&
+      runtime.capabilities(sessionId).refresh !== true &&
+      runtime.capabilities(sessionId).nativeConversationTools === false) throw unavailable("This action");
     if (method === "session.voice.start") requireCapability(params.threadId, "voice");
     if (params.threadId && !(method === "session.send" && (params.actorId || bufferRefresh.held(params.threadId))) && ["session.send", "session.sends.resend", "session.edit.prepare", "session.edit.commit", "session.compact", "session.continue", "session.settings.update", "session.voice.start", "session.terminal.start", "session.rename", "session.reassign", "session.archive", "session.fork", "session.new"].includes(method)) refresh.assertAvailable(params.threadId);
     const result = await methods[method](params, { localAgent: true });
@@ -973,6 +985,9 @@ wss.on("connection", (ws, req) => {
         }
         const sessionId = params.threadId || params.actorId;
         if (sessionId && nativeConversationMethods.has(frame.method) &&
+          runtime.capabilities(sessionId).nativeConversationTools === false) throw unavailable("This action");
+        if (sessionId && refreshMethods.has(frame.method) &&
+          runtime.capabilities(sessionId).refresh !== true &&
           runtime.capabilities(sessionId).nativeConversationTools === false) throw unavailable("This action");
         if (frame.method === "session.voice.start") requireCapability(params.threadId, "voice");
         if (params.threadId && !(frame.method === "session.send" && (params.actorId || bufferRefresh.held(params.threadId))) && ["session.send", "session.sends.resend", "session.edit.prepare", "session.edit.commit", "session.compact", "session.continue", "session.settings.update", "session.voice.start", "session.terminal.start", "session.rename", "session.reassign", "session.archive", "session.fork", "session.new"].includes(frame.method)) refresh.assertAvailable(params.threadId);

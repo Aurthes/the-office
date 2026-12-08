@@ -33,7 +33,7 @@ import type { MessageSearchTarget } from "./MessageSearchResults";
 export type SessionInspection = {
   id: string; name: string; workspace: string; project: string; projectId?: string | null;
   status: "running" | "idle" | "unknown";
-  controlsAvailable?: boolean; settingsTarget?: SettingsTarget; runtimeLabel?: string; capabilities?: { nativeConversationTools?: boolean; queue?: boolean; subagents?: boolean }; model?: string | null; runtime?: string; terminalAvailable?: boolean;
+  controlsAvailable?: boolean; settingsTarget?: SettingsTarget; runtimeLabel?: string; capabilities?: { nativeConversationTools?: boolean; refresh?: boolean; queue?: boolean; subagents?: boolean }; model?: string | null; runtime?: string; terminalAvailable?: boolean;
 };
 function CharacterLoading() {
   const t = useUiText();
@@ -419,6 +419,7 @@ export function ExistingSessionPanel({ client, threadId, active = true, onReturn
 
   const runtimeLabel = data?.runtimeLabel ?? (data?.runtime === "office" ? "Codex" : undefined);
   const nativeTools = data?.capabilities?.nativeConversationTools !== false;
+  const canRefresh = data?.capabilities?.refresh === true || nativeTools;
   const subagentDiscovery = data?.id === threadId && (data.capabilities?.subagents ?? nativeTools);
   const sessionName = agentName || data?.name || "";
   const rename = async (name: string) => {
@@ -457,7 +458,7 @@ export function ExistingSessionPanel({ client, threadId, active = true, onReturn
           <summary aria-label={t("Session information")} className="session-actions-trigger"><MoreHorizontal size={18} aria-hidden="true" /></summary>
           <div className="session-actions-popover">
             <div className="session-actions-list">
-            {nativeTools ? <button type="button" className="session-action" onClick={event => { event.currentTarget.closest("details")?.removeAttribute("open"); setRefreshOpen(true); }}>{t("Refresh session / Previous conversations")}</button> : null}
+            {canRefresh ? <button type="button" className="session-action" onClick={event => { event.currentTarget.closest("details")?.removeAttribute("open"); setRefreshOpen(true); }}>{t("Refresh session / Previous conversations")}</button> : null}
             <AgentInterfaceActions preset={interfacePreset} onOpenBoard={onOpenTeaserBoard} onOpenTaskProgress={openTaskProgress} placement="menu" />
             {onSaveInterfacePreset ? <AgentInterfacePresetEditor key={`${threadId}:${interfacePreset}`} preset={interfacePreset} onSave={onSaveInterfacePreset} /> : null}
             {onSaveCharacter ? <>
@@ -537,7 +538,7 @@ export function ExistingSessionPanel({ client, threadId, active = true, onReturn
     {workspaceOpen ? <SessionListDivider pane="workspace" /> : null}
     {workspaceOpen ? <SessionWorkspace commandRequest={commandRequest} viewRequest={workspaceView} stateRequest={stateRequest} onAgentStateSaved={() => { if (owner.current === threadId && refreshReturn.current === threadId) { refreshReturn.current = null; setRefreshOpen(true); } }} libraryRequest={libraryRequest} key={`${gateway}:${threadId}`} noteAgents={noteAgents} gateway={gateway} connected={connected} library={<SessionLibrary threadId={threadId} organization={organization} gateway={gateway} />} toolbox={<SessionToolbox gateway={gateway} threadId={threadId} organization={organization} />} taskProgress={taskProgress} progressRequest={progressRequest} active={active && !shownMessageTarget} client={client} threadId={threadId} asset={previewAsset} terminalAvailable={data?.terminalAvailable ?? false} nativeViews={nativeTools}
       assets={[...new Map(messages.flatMap(message => message.assets || []).map(asset => [asset.url, asset])).values()].slice(-40)}
-      onSelectAsset={setPreviewAsset} onRefreshSession={nativeTools ? () => setRefreshOpen(true) : undefined} onClose={() => { pendingCommand.current?.cancel(); refreshReturn.current = null; setWorkspaceOpen(false); setWorkspaceView(null); }} /> : null}
+      onSelectAsset={setPreviewAsset} onRefreshSession={canRefresh ? () => setRefreshOpen(true) : undefined} onClose={() => { pendingCommand.current?.cancel(); refreshReturn.current = null; setWorkspaceOpen(false); setWorkspaceView(null); }} /> : null}
     </div>
     </div>
     {refreshOpen ? <SessionRefresh onOpenAgentState={openRefreshState} key={threadId} client={client} threadId={threadId} intent={nextIntent} onIntent={intent => setNextTopic(intent ? { ownerId: threadId, intent } : null)} onClose={() => setRefreshOpen(false)} /> : null}

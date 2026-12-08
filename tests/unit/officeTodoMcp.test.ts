@@ -529,9 +529,9 @@ describe("compact Gemini-compatible MCP schemas and backend filtering", () => {
     const allBytes = Buffer.byteLength(JSON.stringify({ tools }));
     const agyBytes = Buffer.byteLength(JSON.stringify({ tools: agyTools }));
     expect(tools).toHaveLength(33);
-    expect(agyTools).toHaveLength(29);
+    expect(agyTools).toHaveLength(32);
     expect(allBytes).toBeLessThanOrEqual(24_000);
-    expect(agyBytes).toBeLessThanOrEqual(21_000);
+    expect(agyBytes).toBeLessThanOrEqual(24_000);
 
     const issues: string[] = [];
     const walk = (node: unknown, loc: string) => {
@@ -560,17 +560,19 @@ describe("compact Gemini-compatible MCP schemas and backend filtering", () => {
     }
   });
 
-  it("hides Codex-only session_refresh* tools on Antigravity while keeping all 33 tools on Codex/default", async () => {
+  it("hides only session_refresh_from on Antigravity while exposing manual/status/checkpoint refresh tools and keeping all 33 tools on Codex/default", async () => {
     const { tools, toolsForBackend, handle } = createRequire(import.meta.url)("../../server/office-todo-mcp.js");
-    const hidden = ["session_refresh", "session_refresh_from", "session_refresh_status", "session_refresh_checkpoint"];
+    const hidden = ["session_refresh_from"];
+    const exposedRefresh = ["session_refresh", "session_refresh_status", "session_refresh_checkpoint"];
     expect(toolsForBackend(undefined).map((t: { name: string }) => t.name)).toEqual(tools.map((t: { name: string }) => t.name));
     expect(toolsForBackend("codex")).toHaveLength(33);
     const agyNames = toolsForBackend("antigravity").map((t: { name: string }) => t.name);
-    expect(agyNames).toHaveLength(29);
+    expect(agyNames).toHaveLength(32);
     for (const name of hidden) expect(agyNames).not.toContain(name);
+    for (const name of exposedRefresh) expect(agyNames).toContain(name);
 
     const listedAgy = await handle({ method: "tools/list" }, { backend: "antigravity", verify: null });
-    expect(listedAgy.tools).toHaveLength(29);
+    expect(listedAgy.tools).toHaveLength(32);
     for (const name of hidden) {
       await expect(handle({ id: 1, method: "tools/call", params: { name, arguments: { actorId: "alice" } } }, { backend: "antigravity", call: async () => ({}) })).rejects.toThrow("Unknown Office task tool");
     }
@@ -590,9 +592,10 @@ describe("compact Gemini-compatible MCP schemas and backend filtering", () => {
     const response = new Promise<{ result?: { tools?: Array<{ name: string }> } }>(resolve => pending.set(1, resolve));
     child.stdin.write(JSON.stringify({ id: 1, method: "tools/list", params: {} }) + "\n");
     const listed = (await response).result?.tools || [];
-    expect(listed).toHaveLength(29);
+    expect(listed).toHaveLength(32);
     for (const name of hidden) expect(listed.some(t => t.name === name)).toBe(false);
-    expect(Buffer.byteLength(JSON.stringify({ tools: listed }))).toBeLessThanOrEqual(21_000);
+    for (const name of exposedRefresh) expect(listed.some(t => t.name === name)).toBe(true);
+    expect(Buffer.byteLength(JSON.stringify({ tools: listed }))).toBeLessThanOrEqual(24_000);
   });
 
   it("still accepts null arguments on nullable fields at runtime", async () => {

@@ -182,7 +182,7 @@ tools.push({
 });
 require("./office-tool-permissions").annotateOfficeTools(tools);
 for (const tool of tools) if (tool._meta?.["office/permission"]) delete tool._meta["office/permission"].auto;
-const ANTIGRAVITY_EXCLUDED_TOOLS = new Set(["session_refresh", "session_refresh_from", "session_refresh_status", "session_refresh_checkpoint"]);
+const ANTIGRAVITY_EXCLUDED_TOOLS = new Set(["session_refresh_from"]);
 function toolsForBackend(backend = process.env.OFFICE_MCP_BACKEND) {
   return backend === "antigravity" ? tools.filter(tool => !ANTIGRAVITY_EXCLUDED_TOOLS.has(tool.name)) : tools;
 }
