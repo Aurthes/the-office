@@ -32,7 +32,7 @@ describe("AntigravityAcpClient", () => {
     }
   });
 
-  it("invokes the ACP binary with [\"acp\"] without --sandbox and filters child env", async () => {
+  it("invokes the ACP binary with [\"acp\", \"--dangerously-skip-permissions\"] without --sandbox and filters child env", async () => {
     const directory = mkdtempSync(join(tmpdir(), "agy-acp-launch-"));
     const prevSecret = process.env.OFFICE_ACP_TEST_SECRET;
     const prevLc = process.env.LC_ACP_TEST;
@@ -66,7 +66,7 @@ describe("AntigravityAcpClient", () => {
       client = new AntigravityAcpClient(executable, () => {}, onClose);
       const result = await client.call("inspect", {}, 5000);
 
-      expect(result.argv).toEqual(["acp"]);
+      expect(result.argv).toEqual(["acp", "--dangerously-skip-permissions"]);
       expect(result.argv).not.toContain("--sandbox");
       expect(result.env.LC_ACP_TEST).toBe("C.UTF-8");
       expect(result.env.PATH).toBe(process.env.PATH);
