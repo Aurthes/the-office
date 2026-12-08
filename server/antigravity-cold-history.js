@@ -4,6 +4,19 @@ const { readFileSync, realpathSync } = require("node:fs");
 const path = require("node:path");
 const { unavailableContext } = require("./office-runtime-handoff");
 const { sessionStatus } = require("./office-session-recovery");
+const { describeSessionAssets } = require("./codex-session-assets");
+
+function withColdAssets(item, baseDir) {
+  if (typeof item?.content !== "string" || (!item.content.includes("](") && !item.content.includes("# Files mentioned by the user:"))) {
+    return item;
+  }
+  const described = describeSessionAssets(item.content, [], { baseDir });
+  if (!described.length) return item;
+  const existing = Array.isArray(item.assets) ? item.assets : [];
+  if (!existing.length) return { ...item, assets: described };
+  const seen = new Set(existing.map(asset => asset.source));
+  return { ...item, assets: [...existing, ...described.filter(asset => !seen.has(asset.source))].slice(0, 40) };
+}
 
 async function coldAntigravityHistory(directory, id, binding) {
   const key = binding.agyBinding || id;
@@ -17,7 +30,9 @@ async function coldAntigravityHistory(directory, id, binding) {
   if (resolved !== file) throw unavailableContext();
   const state = JSON.parse(await fs.readFile(file, "utf8"));
   if (!Array.isArray(state.items) || state.items.some(item => item.status === "inProgress" || ["sending", "unknown"].includes(item.delivery))) throw unavailableContext();
-  return state.items.filter(item => ["user", "assistant"].includes(item.role) && item.phase !== "commentary" && item.status === "completed");
+  return state.items
+    .filter(item => ["user", "assistant"].includes(item.role) && item.phase !== "commentary" && item.status === "completed")
+    .map(item => withColdAssets(item, binding?.workspace));
 }
 function coldAntigravityState(directory, id, binding) {
   const key = binding.agyBinding || id;

@@ -6,7 +6,7 @@ const os = require("node:os");
 const crypto = require("node:crypto");
 const { TextDecoder } = require("node:util");
 const { resolveUpload, MAX_ATTACHMENTS } = require("./codex-session-uploads");
-const { referenceForPath } = require("./codex-session-assets");
+const { referenceForPath, describeSessionAssets } = require("./codex-session-assets");
 const { AntigravityAcpClient, OFFICE_CLOSED_REQUEST } = require("./antigravity-acp-client");
 const { readAntigravityQuota } = require("./antigravity-quota");
 const { unavailable } = require("./office-session-runtime");
@@ -55,6 +55,27 @@ async function attachmentBlocks(id, references, capabilities) {
   });
   return { blocks, assets };
 }
+function attachMessageAssets(item, baseDir) {
+  if (!item || !["user", "assistant"].includes(item.role) || item.phase === "commentary" || typeof item.content !== "string") {
+    return item ? { ...item } : item;
+  }
+  const hasLinks = item.content.includes("](") || item.content.includes("# Files mentioned by the user:");
+  if (!hasLinks) return { ...item };
+  const described = describeSessionAssets(item.content, [], { baseDir });
+  if (!described.length) return { ...item };
+  const existing = Array.isArray(item.assets) ? item.assets : [];
+  if (!existing.length) return { ...item, assets: described };
+  const seen = new Set(existing.map(asset => asset.source));
+  const merged = [...existing];
+  for (const asset of described) {
+    if (!seen.has(asset.source)) {
+      seen.add(asset.source);
+      merged.push(asset);
+    }
+  }
+  return { ...item, assets: merged.slice(0, 40) };
+}
+
 function readSelect(result, id) {
   const config = result?.configOptions?.find(option => option.id === id && option.type === "select");
   const options = config?.options?.flatMap(option => Array.isArray(option.options) ? option.options : [option]);
@@ -422,12 +443,15 @@ class AntigravitySessionRuntime {
   // A fresh ACP connection has no original-ID lookup.
   receipt() { return null; }
 
+  decorateItems(row, items) {
+    return this.replyContext.decorate(row.id, items).map(item => attachMessageAssets(item, row?.workspace));
+  }
   messageContext({ threadId, itemId, turnId }) {
     const row = this.store.data.sessions.find(session => session.id === threadId);
     const item = row && this.data(row).items.find(entry => entry.turnId === turnId && entry.id === `${turnId}:${itemId}`);
     if (!item) throw unavailable("This message");
     return { threadId, name: row.name, archived: Boolean(row.archived), messageId: item.id,
-      messages: this.replyContext.decorate(threadId, [item]), olderOffset: null, newerOffset: null };
+      messages: this.decorateItems(row, [item]), olderOffset: null, newerOffset: null };
   }
   async client() {
     if (!this.available()) throw unavailable("Antigravity on this host");
@@ -473,7 +497,7 @@ class AntigravitySessionRuntime {
     if (!Number.isSafeInteger(end) || end < 0 || end > state.items.length || (p.historyEpoch && state.epoch !== p.historyEpoch)) throw new Error("Invalid Antigravity history cursor");
     let start = end, bytes = 0;
     while (start && end - start < size && bytes < 120_000) bytes += Buffer.byteLength(JSON.stringify(state.items[--start]));
-    return { threadId: row.id, historyEpoch: state.epoch, messages: this.replyContext.decorate(id, state.items.slice(start, end)),
+    return { threadId: row.id, historyEpoch: state.epoch, messages: this.decorateItems(row, state.items.slice(start, end)),
       nextCursor: start ? String(start) : null, historyEnd: start ? undefined : "start" };
   }
   workActivity(state) {
@@ -498,7 +522,7 @@ class AntigravitySessionRuntime {
       workActivity: this.workActivity(state),
       turnStatus: state.turnStatus, error: state.error, stopped: Boolean(state.recovery.stopped),
       ...recoverySnapshot({ turnStatus: state.turnStatus, retry: this.scheduler.getRetry(id), recovery: state.recovery, maxAttempts: this.scheduler.maxAttempts }),
-      items: this.replyContext.decorate(id, items).map(item => ({ ...item })), approvals: [...state.approvals.values()].slice(0, 2).map(({ ui }) => ui),
+      items: this.decorateItems(row, items), approvals: [...state.approvals.values()].slice(0, 2).map(({ ui }) => ui),
       approvalCount: state.approvals.size, features: { ...features,
         ...this.readDictationStatus(),
         dictationHTTP: true,
