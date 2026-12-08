@@ -398,6 +398,14 @@ describe("dictation capability recovery", () => {
     push(true); await waitFor(() => expect(screen.getByRole("button", { name: "Dictation" })).toBeEnabled());
     return { call, push };
   }
+  it("shows unavailable dictation reason only on the disabled button tooltip, not persistently below the chat box", async () => {
+    const h = await liveComposer("unavailable-hover-only");
+    h.push(false);
+    const mic = screen.getByRole("button", { name: "Dictation" });
+    expect(mic).toBeDisabled();
+    expect(mic).toHaveAttribute("title", "Sign in with ChatGPT to use dictation.");
+    expect(screen.queryByText("Sign in with ChatGPT to use dictation.")).not.toBeInTheDocument();
+  });
   it("greys the microphone and retained retry for missing auth, then recovers after streamed sign-in", async () => {
     const fetcher = vi.fn().mockResolvedValueOnce(Response.json({ error: "Sign in with ChatGPT to use dictation. Recording kept.", dictation: { dictation: false } }, { status: 503 })).mockResolvedValueOnce(Response.json({ text: "recovered transcript" }));
     vi.stubGlobal("fetch", fetcher); const h = await liveComposer("capability-retry");
