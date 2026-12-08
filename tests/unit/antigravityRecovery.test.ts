@@ -223,6 +223,151 @@ describe("Antigravity shared recovery parity", () => {
     expect(f.prompts).toHaveLength(1);
   });
 
+  it("classifies standalone AGY 4xx/5xx and gRPC model API warnings as failed turns and auto-retries retryable errors without false positives", async () => {
+    const makeTurn = (text: string) => ({ chunks: new Map([["m1", { content: text }]]) });
+
+    // Retryable model API failures -> phase: "failed"
+    expect(classifyAntigravityWarning(makeTurn("\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n"))).toEqual({
+      phase: "failed",
+      code: "not_found",
+      message: "⚠ NOT_FOUND (code 404): Requested entity was not found.",
+    });
+    expect(classifyAntigravityWarning(makeTurn("⚠ INTERNAL (code 500): Internal error encountered."))).toEqual({
+      phase: "failed",
+      code: "internal",
+      message: "⚠ INTERNAL (code 500): Internal error encountered.",
+    });
+    expect(classifyAntigravityWarning(makeTurn("⚠ UNAVAILABLE (code 503): The service is currently unavailable."))).toEqual({
+      phase: "failed",
+      code: "unavailable",
+      message: "⚠ UNAVAILABLE (code 503): The service is currently unavailable.",
+    });
+    expect(classifyAntigravityWarning(makeTurn("⚠ DEADLINE_EXCEEDED (code 504): Deadline exceeded."))).toEqual({
+      phase: "failed",
+      code: "deadline_exceeded",
+      message: "⚠ DEADLINE_EXCEEDED (code 504): Deadline exceeded.",
+    });
+    expect(classifyAntigravityWarning(makeTurn("⚠ BAD_GATEWAY (code 502): Bad Gateway"))).toEqual({
+      phase: "failed",
+      code: "bad_gateway",
+      message: "⚠ BAD_GATEWAY (code 502): Bad Gateway",
+    });
+    expect(classifyAntigravityWarning(makeTurn("⚠ SERVICE_UNAVAILABLE (code 503): Upstream temporarily unavailable."))).toEqual({
+      phase: "failed",
+      code: "service_unavailable",
+      message: "⚠ SERVICE_UNAVAILABLE (code 503): Upstream temporarily unavailable.",
+    });
+    expect(classifyAntigravityWarning(makeTurn("⚠ HTTP 502: Bad Gateway"))).toEqual({
+      phase: "failed",
+      code: "http_502",
+      message: "⚠ HTTP 502: Bad Gateway",
+    });
+    expect(classifyAntigravityWarning(makeTurn("⚠ API error (code 503): Backend overloaded."))).toEqual({
+      phase: "failed",
+      code: "http_503",
+      message: "⚠ API error (code 503): Backend overloaded.",
+    });
+
+    // Non-retryable gRPC/HTTP 403/429 API warnings fit existing schema phases
+    expect(classifyAntigravityWarning(makeTurn("⚠ RESOURCE_EXHAUSTED (code 429): Resource has been exhausted."))).toEqual({
+      phase: "rate_limited",
+      code: "resource_exhausted",
+      message: "⚠ RESOURCE_EXHAUSTED (code 429): Resource has been exhausted.",
+    });
+    expect(classifyAntigravityWarning(makeTurn("⚠ PERMISSION_DENIED (code 403): Caller does not have permission."))).toEqual({
+      phase: "action_required",
+      code: "permission_denied",
+      message: "⚠ PERMISSION_DENIED (code 403): Caller does not have permission.",
+    });
+
+    // False-positive protection: prose, code blocks, and multi-paragraph markdown mentioning ⚠ + 404/NOT_FOUND must return null
+    expect(classifyAntigravityWarning(makeTurn("In production logs, AGY emitted:\n⚠ NOT_FOUND (code 404): Requested entity was not found."))).toBeNull();
+    expect(classifyAntigravityWarning(makeTurn("⚠ NOT_FOUND (code 404): Requested entity was not found.\n\nHere is how Office retries it."))).toBeNull();
+    expect(classifyAntigravityWarning(makeTurn("```text\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n```"))).toBeNull();
+    expect(classifyAntigravityWarning(makeTurn("⚠ Watch out: the endpoint returns 404 when the entity is missing."))).toBeNull();
+    expect(classifyAntigravityWarning(makeTurn("⚠ Note: NOT_FOUND (code 404) can occur if the cache key is stale."))).toBeNull();
+    expect(classifyAntigravityWarning(makeTurn("⚠ NOT_FOUND (code 404) is expected in this negative unit test."))).toBeNull();
+    expect(classifyAntigravityWarning(makeTurn("⚠ Not found: I could not locate foo.ts in this repository."))).toBeNull();
+    expect(classifyAntigravityWarning(makeTurn("⚠ Internal note: do not merge before CI passes."))).toBeNull();
+    expect(classifyAntigravityWarning(makeTurn("⚠ HTTP 404 is expected when polling before creation."))).toBeNull();
+
+    // End-to-end runtime check: 404 warning with stopReason "end_turn" fails the turn (not completed) and triggers OfficeAutoRetryScheduler
+    vi.useFakeTimers();
+    const warningText = "\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n";
+    let callCount = 0;
+    const f = setupRuntime({
+      promptImpl: async (_params, runtime, wire) => {
+        callCount++;
+        if (callCount === 1) {
+          runtime.frame({
+            method: "session/update",
+            params: { sessionId: "native-agy", update: { sessionUpdate: "agent_message_chunk", messageId: "w404", content: { type: "text", text: warningText } } },
+          }, wire);
+          return { stopReason: "end_turn" };
+        }
+        runtime.frame({
+          method: "session/update",
+          params: { sessionId: "native-agy", update: { sessionUpdate: "agent_message_chunk", messageId: "ok1", content: { type: "text", text: "Recovered and finished." } } },
+        }, wire);
+        return { stopReason: "end_turn" };
+      },
+    });
+
+    await f.runtime.send(f.row.id, "Run task", "not-found-req-1", [], { userSend: {} });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(f.runtime.state(f.row.id)).toMatchObject({
+      status: "running",
+      turnStatus: "failed",
+      completedResult: null,
+      stopped: false,
+      retrying: true,
+    });
+    expect(f.runtime.snapshot(f.row.id, 0)).toMatchObject({
+      activeTurnId: null,
+      turnStatus: "failed",
+      stopped: false,
+      retryStopped: false,
+      retryAt: Date.now() + 15000,
+      retrying: false,
+      retryAttempt: 1,
+      retryMaxAttempts: 3,
+      retryExhausted: false,
+      error: warningText.trim(),
+      modelRecovery: {
+        layer: "model",
+        phase: "failed",
+        code: "not_found",
+        message: warningText.trim(),
+        source: "acp-warning",
+        willRetry: false,
+        attempt: null,
+        maxAttempts: null,
+        nextRetryAt: null,
+      },
+    });
+
+    // Auto-retry fires after 15s and completes cleanly
+    await vi.advanceTimersByTimeAsync(15000);
+    expect(f.prompts).toHaveLength(2);
+    expect((f.prompts[1].prompt as Array<{ text: string }>)[0].text).toContain("Continue where you left off.");
+    expect(f.runtime.state(f.row.id)).toMatchObject({
+      status: "idle",
+      turnStatus: "completed",
+      stopped: false,
+      retrying: false,
+    });
+    expect(f.runtime.snapshot(f.row.id, 0)).toMatchObject({
+      activeTurnId: null,
+      turnStatus: "completed",
+      retryAt: null,
+      retryAttempt: 0,
+      retryExhausted: false,
+      error: null,
+      modelRecovery: null,
+    });
+  });
+
   it("auto-retries persisted interrupted turns via restore()/recover() with 15s x 3 budget persisted across restarts", async () => {
     vi.useFakeTimers();
     let shouldFail = true;

@@ -110,6 +110,9 @@ function defaultAccessMode(row, choices = []) {
 
 const AGY_AUTH_WARNING_RE = /\b(sign\s*in|log\s*in|logged\s*out|authentication\s+(required|failed|expired)|not\s+authenticated|unauthenticated|unauthorized|session\s+expired|invalid\s+credentials|re-?authenticate)\b/i;
 const AGY_QUOTA_WARNING_RE = /\b(individual\s+quota|quota\s+(reached|exceeded|limit|exhausted)|rate\s*limit(\s+reached|\s+exceeded|\s+hit)?|too\s+many\s+requests|(at|reached|exceeded)\s+capacity|capacity\s+(reached|exceeded|limit)|usage\s+limit(\s+reached|\s+exceeded)?|upgrade\s+your\s+subscription)\b/i;
+const AGY_GRPC_STATUS_WARNING_RE = /^(NOT_FOUND|INTERNAL|UNAVAILABLE|DEADLINE_EXCEEDED|RESOURCE_EXHAUSTED|BAD_GATEWAY|SERVICE_UNAVAILABLE|GATEWAY_TIMEOUT|INVALID_ARGUMENT|FAILED_PRECONDITION|ABORTED|UNKNOWN|UNIMPLEMENTED|DATA_LOSS|BAD_REQUEST|TOO_MANY_REQUESTS|PERMISSION_DENIED|FORBIDDEN|UNAUTHENTICATED|UNAUTHORIZED|CONFLICT|OUT_OF_RANGE|INTERNAL_SERVER_ERROR)(?:\s*\(\s*(?:(?:code|status|http(?:\s+status)?)\s*[:=]?\s*)?([45]\d{2})\s*\))?\s*(?::(?:\s|$)|$)/;
+const AGY_CUSTOM_STATUS_CODE_WARNING_RE = /^([A-Z][A-Z0-9_]{2,})\s*\(\s*(?:code|status|http(?:\s+status)?)\s*[:=]?\s*([45]\d{2})\s*\)\s*(?::(?:\s|$)|$)/;
+const AGY_HTTP_ERROR_WARNING_RE = /^(?:(?:(?:API|model|upstream|server|request|provider|gateway)\s+)?(?:error|failed|failure)\s*\(\s*(?:code|status|http(?:\s+status)?)\s*[:=]?\s*([45]\d{2})\s*\)|HTTP(?:\s+(?:error|status))?\s+([45]\d{2}))\s*(?::(?:\s|$)|$)/i;
 
 const normalizeTokenUsage = raw => {
   if (!raw || typeof raw !== "object") return null;
@@ -253,6 +256,35 @@ function buildElicitationContent(fields, answers) {
   return content;
 }
 
+function classifyAntigravityApiWarning(body, trimmed) {
+  let statusName = null;
+  let httpCode = null;
+  const grpcMatch = AGY_GRPC_STATUS_WARNING_RE.exec(body) || AGY_CUSTOM_STATUS_CODE_WARNING_RE.exec(body);
+  if (grpcMatch) {
+    statusName = grpcMatch[1];
+    httpCode = grpcMatch[2] ? Number(grpcMatch[2]) : null;
+  } else {
+    const httpMatch = AGY_HTTP_ERROR_WARNING_RE.exec(body);
+    if (!httpMatch) return null;
+    httpCode = Number(httpMatch[1] || httpMatch[2]);
+  }
+  if (httpCode === 401 || statusName === "UNAUTHENTICATED" || statusName === "UNAUTHORIZED") {
+    return { phase: "action_required", code: "auth_required", message: trimmed };
+  }
+  if (httpCode === 403 || statusName === "PERMISSION_DENIED" || statusName === "FORBIDDEN") {
+    return { phase: "action_required", code: "permission_denied", message: trimmed };
+  }
+  if (httpCode === 429 || statusName === "RESOURCE_EXHAUSTED" || statusName === "TOO_MANY_REQUESTS") {
+    return {
+      phase: "rate_limited",
+      code: statusName === "RESOURCE_EXHAUSTED" ? "resource_exhausted" : "rate_limited",
+      message: trimmed,
+    };
+  }
+  const code = statusName ? statusName.toLowerCase() : `http_${httpCode}`;
+  return { phase: "failed", code, message: trimmed };
+}
+
 function classifyAntigravityWarning(turn) {
   const chunks = [...(turn?.chunks?.values?.() || [])].filter(item => typeof item?.content === "string" && item.content.trim());
   const finalChunk = chunks.at(-1);
@@ -270,7 +302,7 @@ function classifyAntigravityWarning(turn) {
       : /capacity/i.test(body) ? "capacity_exceeded" : "quota_exceeded";
     return { phase: "rate_limited", code, message: trimmed };
   }
-  return null;
+  return classifyAntigravityApiWarning(body, trimmed);
 }
 
 class AntigravitySessionRuntime {
