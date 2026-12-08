@@ -201,16 +201,9 @@ try {
     const helpers = () => execFileSync("/bin/ps", ["-axo", "pid=,ppid=,command="], { encoding: "utf8" }).split("\n")
       .map(row => row.trim().match(/^(\d+)\s+(\d+)\s+(.+)$/)).filter(row => row && Number(row[2]) === gateway.child.pid && row[3].includes("server-terminal-pty.py"));
 
-    const first = await browserTerminal(context, studioUrl);
-    const start = first.page.getByRole("button", { name: "Start terminal", exact: true });
-    await expect(start).toBeEnabled();
     assert.equal(await subscribe(), null);
     await assert.rejects(viaStudio.call("session.terminal.start", { threadId }), /Confirm/);
-    first.page.once("dialog", dialog => dialog.dismiss());
-    await start.click();
-    assert.equal(await subscribe(), null);
-    first.page.once("dialog", dialog => dialog.accept());
-    await start.click();
+    const first = await browserTerminal(context, studioUrl);
     await expect(first.page.getByRole("button", { name: "Close terminal", exact: true })).toBeEnabled();
     await sendCmd(first.page, `stty -echo; OFFICE_LOCAL_CANARY=${stamp}; echo "$OFFICE_LOCAL_CANARY" >> .t367-executions; printf "\\nT367_BEGIN:%s:%s\\n" "$$" "$OFFICE_LOCAL_CANARY"`);
     const before = await waitFor("first shell marker", async () => {

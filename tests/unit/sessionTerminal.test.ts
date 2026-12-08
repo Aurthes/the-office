@@ -295,8 +295,36 @@ it("reopens an already visible exited terminal for a new click and never replays
   expect(call.mock.calls.filter(([m]) => m === 'session.terminal.write')).toHaveLength(1);
 });
 
-it.each(["running", "empty", "cancelled"] as const)("Run from an assistant fence uses the workspace terminal exactly once (%s)", async mode => {
-  const confirm = vi.spyOn(window, "confirm").mockReturnValue(mode !== "cancelled");
+it("auto-starts localShell once on an empty opening without confirm, leaves stop closed, and restarts on reopen", async () => {
+  const confirm = vi.spyOn(window, "confirm");
+  let snapshot: { handle: string; running: boolean; exitCode: number | null; offset: number; dataBase64: string } | null = null;
+  const statuses = new Set<(status: "connected" | "disconnected") => void>();
+  const call = vi.fn(async (method: string) => {
+    if (method === "session.terminal.start") snapshot = { handle: `mac-${call.mock.calls.length}`, running: true, exitCode: null, offset: 0, dataBase64: "" };
+    if (method === "session.terminal.stop" && snapshot) snapshot = { ...snapshot, running: false, exitCode: 0 };
+    return snapshot;
+  });
+  const client: SessionClient = { call, onStatus: handler => { statuses.add(handler); return () => { statuses.delete(handler); }; } };
+  const panel = (active: boolean) => createElement(SessionTerminal, { client, threadId: "mac-probe", active, localShell: true });
+  const view = render(panel(true));
+  await act(async () => {});
+  expect(confirm).not.toHaveBeenCalled();
+  expect(screen.getByRole("button", { name: "Close terminal" })).toBeEnabled();
+  const starts = () => call.mock.calls.filter(([method]) => method === "session.terminal.start");
+  expect(starts()).toEqual([["session.terminal.start", { threadId: "mac-probe", handle: undefined, confirmLocalShell: true }]]);
+  fireEvent.click(screen.getByRole("button", { name: "Close terminal" }));
+  await act(async () => {});
+  expect(screen.getByRole("button", { name: "Start terminal" })).toBeEnabled();
+  await act(async () => { statuses.forEach(handler => handler("connected")); });
+  expect(starts()).toHaveLength(1);
+  view.rerender(panel(false)); view.rerender(panel(true));
+  await act(async () => {});
+  expect(starts()).toHaveLength(2);
+  expect(confirm).not.toHaveBeenCalled();
+});
+
+it.each(["running", "empty"] as const)("Run from an assistant fence uses the workspace terminal exactly once (%s)", async mode => {
+  const confirm = vi.spyOn(window, "confirm");
   let shell = mode === "running" ? { handle: "owned", running: true, exitCode: null, offset: 0, dataBase64: "" } : null;
   const content = "```sh\nprintf '你好'\n```";
   const call = vi.fn(async (method: string) => {
@@ -317,13 +345,8 @@ it.each(["running", "empty", "cancelled"] as const)("Run from an assistant fence
   fireEvent.click(button);
   expect(onOpenWorkspace).toHaveBeenCalledOnce();
   await waitFor(() => expect(screen.getByRole('tab', { name: 'Terminal' })).toHaveAttribute('aria-selected', 'true'));
-  if (mode !== "running") await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
-  else expect(confirm).not.toHaveBeenCalled();
-  if (mode === "cancelled") {
-    expect(call.mock.calls.filter(([m]) => ["session.terminal.start", "session.terminal.write"].includes(m))).toHaveLength(0);
-    return;
-  }
   await waitFor(() => expect(call.mock.calls.filter(([m]) => m === 'session.terminal.write')).toHaveLength(1));
+  expect(confirm).not.toHaveBeenCalled();
   const params = (call.mock.calls.find(([m]) => m === 'session.terminal.write') as unknown as [string, { threadId: string; handle: string; dataBase64: string }])[1];
   expect(params.threadId).toBe('A'); expect(params.handle).toBe(mode === "running" ? "owned" : "new-shell");
   expect(new TextDecoder().decode(Uint8Array.from(atob(params.dataBase64), c => c.charCodeAt(0)))).toBe("printf '你好'\r");

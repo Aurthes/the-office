@@ -81,7 +81,7 @@ export function SessionTerminal({ client, threadId, active = true, label, localS
           if (disposed || !activeRef.current) return;
           // A response from an earlier opening cannot decide whether this one starts.
           if (generation !== opening.current.generation) { retry = true; return; }
-          const autoStart = !localShell && opening.current.pending && !acting;
+          const autoStart = opening.current.pending && !acting;
           if (snapshot?.running || !acting) opening.current.pending = false;
           const bytes = snapshot ? decode(snapshot.dataBase64) : new Uint8Array(), start = (snapshot?.offset ?? 0) - bytes.length;
           if (!snapshot || !current || snapshot.handle !== current.handle || snapshot.offset < current.offset || start > current.offset) {
@@ -92,7 +92,7 @@ export function SessionTerminal({ client, threadId, active = true, label, localS
           setState(snapshot); setError(""); setConnected(true); ready = true; resize(); consume.current?.();
           if (!snapshot?.running && !acting) {
             const request = command.current;
-            if (localShell && request?.threadId === threadId && request.isPending()) await performAction("start", request);
+            if (request?.threadId === threadId && request.isPending()) await performAction("start");
             else if (autoStart) await performAction("start");
           }
         } catch (cause) {
@@ -101,13 +101,9 @@ export function SessionTerminal({ client, threadId, active = true, label, localS
         }
         finally { syncing = false; if (retry) { retry = false; void synchronize(); } }
       };
-      const performAction = async (method: "start" | "stop", request?: TerminalCommandRequest) => {
+      const performAction = async (method: "start" | "stop") => {
         if (acting || disposed || !activeRef.current) return;
         const confirmLocalShell = localShell && method === "start";
-        if (confirmLocalShell && !window.confirm(t("Open a shell as the Office Mac user? It has your Mac account permissions and runs outside the model sandbox."))) {
-          request?.cancel();
-          return;
-        }
         acting = true; setBusy(true); setError("");
         try {
           await client.call(`session.terminal.${method}`, { threadId, handle: current?.handle, ...(confirmLocalShell ? { confirmLocalShell } : {}) });
@@ -174,7 +170,7 @@ export function SessionTerminal({ client, threadId, active = true, label, localS
       setReloadRequired(true);
     });
     return () => { disposed = true; command.current?.cancel(); consume.current = null; write.current = null; resync.current = null; action.current = null; focus.current = null; cleanup(); };
-  }, [client, threadId, autoFocus, localShell, t]);
+  }, [client, threadId, autoFocus, localShell]);
   return <div className="session-terminal flex min-h-0 flex-1 flex-col" onKeyDown={event => event.stopPropagation()}>
     <div className="session-workspace-toolbar">
       <span className="mr-auto text-xs text-white/50">{label ?? (localShell ? t("Mac terminal") : "Codex")} · {state?.running ? t("Running") : state ? t("Exited · {code}", { code: state.exitCode ?? "?" }) : t("No terminal")}</span>
