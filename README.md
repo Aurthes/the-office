@@ -29,6 +29,7 @@ The demo uses sample conversations and simulated replies.
 ## Help and development
 
 - [Install, troubleshoot or build the Mac app](docs/macos-install.md)
+- [Backend architecture: provider suites](docs/backend-architecture.md)
 - [Run from source and connect Codex](docs/office-owned-state.md#setup)
 - [Connect optional services](docs/operations.md) · [Remote access](docs/web-access.md)
 - [Demo source](demo/README.md) · [Security](SECURITY.md)
@@ -70,7 +71,9 @@ The private `delivery-inbox.json` in the Office runtime directory persists messa
 
 ### Office runtime selection
 
-Set `CLAW3D_OFFICE_RUNTIME` on the Office Gateway to `codex` (default) or `antigravity` as the initial selection. Selecting a backend in Office saves the choice; later Gateway restarts restore that saved choice ahead of the environment default. Only the selected backend is started, with no fallback to the other executable. Existing chats retain their backend ownership, native identity, history, and model preferences. After an explicit backend switch, a later deliberate input can hand off an idle chat to the selected backend using a bounded excerpt; unfinished or unconfirmed execution is never automatically resent. Office keeps the composer visible while reconnecting and disables sending until the runtime is ready.
+In Office, a **backend** represents an entire **provider suite** (not necessarily a single binary or protocol)—for example, the OpenAI/Codex suite or the Google/Antigravity suite. A provider with one unified entrypoint wraps that entrypoint; a provider whose capabilities span multiple official components (such as `agy acp` as the agent backbone plus Gemini API adapters for dictation or media) is packaged together under that provider's suite without mixing providers. See [Backend architecture: provider suites](docs/backend-architecture.md) for the full definition, rationale, and capability matrix.
+
+Set `CLAW3D_OFFICE_RUNTIME` on the Office Gateway to `codex` (default) or `antigravity` as the initial selection. Selecting a backend in Office saves the choice; later Gateway restarts restore that saved choice ahead of the environment default. Only the selected backend suite is started, with no fallback or cross-provider mixing. Existing chats retain their backend ownership, native identity, history, and model preferences. After an explicit backend switch, a later deliberate input can hand off an idle chat to the selected backend using a bounded excerpt; unfinished or unconfirmed execution is never automatically resent. Office keeps the composer visible while reconnecting and disables sending until the runtime is ready.
 
 For Antigravity, sign in to the Antigravity CLI as the Gateway host user and set `CLAW3D_OFFICE_AGY_BIN` to its absolute executable path. Office keeps the Antigravity transcript and native continuation ID under `antigravity` in the Office runtime directory.
 
