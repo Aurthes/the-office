@@ -377,3 +377,121 @@ it("does not treat a completed voice segment as a final task answer",()=>{
 it('filters explicit delegated voice in the common live/history display while retaining ordinary final and tool results',()=>{
  render(React.createElement(SessionTranscript,{messages:[{id:'delegated',source:'voice-delegation',role:'user',content:'Hidden voice input'},{id:'spoken',source:'voice',role:'assistant',content:'Hidden speech'},{id:'typed',role:'user',content:'Explain <realtime_delegation> as a label'},{id:'final',role:'assistant',phase:'final_answer',content:'Final deliverable'},{id:'tool',role:'tool',content:'Tool result'}]}));expect(screen.queryByText('Hidden voice input')).toBeNull();expect(screen.queryByText('Hidden speech')).toBeNull();expect(screen.getByText('Final deliverable')).toBeTruthy();expect(screen.getByText(/Explain/)).toBeTruthy();expect(screen.getByLabelText('Work process')).toBeTruthy();
 });
+
+it("surfaces still-inProgress tools in the bottom live WorkProcess below interim progress text and settles cleanly on completion", async () => {
+  const user = { id: "u1", turnId: "t1", role: "user", content: "Run the remote build" };
+  const doneTool = { id: "tool-1", turnId: "t1", role: "tool", content: "cat config.json", status: "completed", workSummary: { key: "Reading files", target: "config.json" } };
+  const runningTool = { id: "tool-2", turnId: "t1", role: "tool", content: "python3 build.py --target all\nCompiling...", status: "inProgress", workSummary: { key: "Running a script", target: "build.py" } };
+  const interim = { id: "msg-1", turnId: "t1", role: "assistant", content: "Remote build started; waiting for completion." };
+
+  const view = render(React.createElement(SessionTranscript, {
+    messages: [user, doneTool, runningTool, interim],
+    activeTurnId: "t1",
+    workActivity: { turnId: "t1", key: "Running a script", target: "build.py" },
+  }));
+
+  expect([...view.container.children].map(node => node.getAttribute("data-message-id") || node.getAttribute("aria-label")))
+    .toEqual(["u1", "Work process", "msg-1", "Work process"]);
+  expect(view.container.textContent).not.toContain("Work process · 0 items");
+
+  const groups = screen.getAllByLabelText("Work process") as HTMLDetailsElement[];
+  expect(within(groups[0]).getByText("Work process · 1 items")).toBeVisible();
+  expect(within(groups[0]).getByRole("status")).toHaveTextContent("Read files · config.json");
+  expect(within(groups[1]).getByText("Work process · 1 items")).toBeVisible();
+  expect(within(groups[1]).getByRole("status")).toHaveTextContent("Running a script · build.py");
+
+  // Expanding the live bottom WorkProcess reveals the active tool and its details.
+  fireEvent.click(within(groups[1]).getByText("Work process · 1 items"));
+  fireEvent.click(await within(groups[1]).findByText("Tool calls · 1 items"));
+  const liveTools = within(within(groups[1]).getByLabelText("Tool calls"));
+  expect(await liveTools.findByText("Running a script · build.py")).toBeVisible();
+  expect(liveTools.getByText("· In progress")).toBeVisible();
+  fireEvent.click(liveTools.getByText("Running a script · build.py"));
+  await waitFor(() => expect(liveTools.getByText(/python3 build\.py --target all/)).toBeVisible());
+
+  // Expanding the upper WorkProcess confirms completed tool is kept there without duplicating the active tool.
+  fireEvent.click(within(groups[0]).getByText("Work process · 1 items"));
+  fireEvent.click(await within(groups[0]).findByText("Tool calls · 1 items"));
+  expect(await within(groups[0]).findByText("Read files · config.json")).toBeVisible();
+  expect(within(groups[0]).queryByText(/build\.py/)).toBeNull();
+
+  // Once build.py completes and the turn ends, both tools settle chronologically above the interim message with no duplicate or empty box.
+  const finishedTool = { ...runningTool, status: "completed" };
+  const finalReply = { id: "msg-2", turnId: "t1", role: "assistant", content: "Build passed." };
+  view.rerender(React.createElement(SessionTranscript, {
+    messages: [user, doneTool, finishedTool, interim, finalReply],
+    activeTurnId: null,
+  }));
+
+  expect([...view.container.children].map(node => node.getAttribute("data-message-id") || node.getAttribute("aria-label")))
+    .toEqual(["u1", "Work process", "msg-1", "msg-2"]);
+  const settled = screen.getAllByLabelText("Work process") as HTMLDetailsElement[];
+  expect(settled).toHaveLength(1);
+  expect(within(settled[0]).getByText("Work process · 2 items")).toBeVisible();
+  expect(within(settled[0]).getByRole("status")).toHaveTextContent("Ran scripts · build.py");
+});
+
+it("omits an empty upper WorkProcess when the only pre-message tool is still running, merges later active tools, and avoids '0 items' before the first tool", async () => {
+  const user = { id: "u1", turnId: "t2", role: "user", content: "Start build" };
+  const view = render(React.createElement(SessionTranscript, {
+    messages: [user],
+    activeTurnId: "t2",
+    workActivity: { turnId: "t2", key: "Working on the response" },
+  }));
+  // Before any tool arrives, keep a clean working indicator rather than "Work process · 0 items".
+  const initialWork = screen.getByLabelText("Work process") as HTMLDetailsElement;
+  expect(initialWork.textContent).toContain("Work process");
+  expect(initialWork.textContent).not.toContain("0 items");
+  expect(within(initialWork).getByRole("status")).toHaveTextContent("Working on the response");
+
+  // Only one inProgress tool before interim assistant message -> no empty upper WorkProcess box.
+  const runningTool = { id: "tool-a", turnId: "t2", role: "tool", content: "build.py", status: "inProgress", workSummary: { key: "Running a script", target: "build.py" } };
+  const interim = { id: "msg-a", turnId: "t2", role: "assistant", content: "Build is underway." };
+  view.rerender(React.createElement(SessionTranscript, {
+    messages: [user, runningTool, interim],
+    activeTurnId: "t2",
+    workActivity: { turnId: "t2", key: "Running a script", target: "build.py" },
+  }));
+  expect([...view.container.children].map(node => node.getAttribute("data-message-id") || node.getAttribute("aria-label")))
+    .toEqual(["u1", "msg-a", "Work process"]);
+  expect(screen.getByText("Work process · 1 items")).toBeVisible();
+
+  // A second tool emitted after the interim message joins the same bottom live WorkProcess in chronological order.
+  const secondTool = { id: "tool-b", turnId: "t2", role: "tool", content: "tail -f build.log", status: "inProgress", workSummary: { key: "Running a command", target: "build.log" } };
+  view.rerender(React.createElement(SessionTranscript, {
+    messages: [user, runningTool, interim, secondTool],
+    activeTurnId: "t2",
+    workActivity: { turnId: "t2", key: "Running a command", target: "build.log", parallel: 2 },
+  }));
+  expect([...view.container.children].map(node => node.getAttribute("data-message-id") || node.getAttribute("aria-label")))
+    .toEqual(["u1", "msg-a", "Work process"]);
+  fireEvent.click(screen.getByText("Work process · 2 items"));
+  fireEvent.click(await screen.findByText("Tool calls · 2 items"));
+  const mergedTools = within(screen.getByLabelText("Tool calls"));
+  expect(await mergedTools.findByText("Running a script · build.py")).toBeVisible();
+  const renderedSummaries = mergedTools.getAllByText(/Running a /).map(node => node.textContent);
+  expect(renderedSummaries).toEqual(["Running a script · build.py", "Running a command · build.log"]);
+});
+
+it("surfaces post-steer inProgress tools below post-steer interim text without moving pre-steer tools across the steer boundary", async () => {
+  const messages = [
+    { id: "u1", turnId: "t3", role: "user", content: "Initial request" },
+    { id: "pre-tool", turnId: "t3", role: "tool", content: "pre-steer cmd", status: "inProgress" },
+    { id: "steer", turnId: "t3", role: "user", content: "Also run build" },
+    { id: "post-tool", turnId: "t3", role: "tool", content: "post-steer build.py", status: "inProgress", workSummary: { key: "Running a script", target: "build.py" } },
+    { id: "post-interim", turnId: "t3", role: "assistant", content: "Started post-steer build." },
+  ];
+  const view = render(React.createElement(SessionTranscript, { messages, activeTurnId: "t3" }));
+  expect([...view.container.children].map(node => node.getAttribute("data-message-id") || node.getAttribute("aria-label")))
+    .toEqual(["u1", "Work process", "steer", "post-interim", "Work process"]);
+  const groups = screen.getAllByLabelText("Work process") as HTMLDetailsElement[];
+
+  fireEvent.click(within(groups[0]).getByText("Work process · 1 items"));
+  fireEvent.click(await within(groups[0]).findByText("Tool calls · 1 items"));
+  expect(await within(groups[0]).findByText("pre-steer cmd")).toBeVisible();
+
+  fireEvent.click(within(groups[1]).getByText("Work process · 1 items"));
+  fireEvent.click(await within(groups[1]).findByText("Tool calls · 1 items"));
+  expect(await within(groups[1]).findByText("Running a script · build.py")).toBeVisible();
+  expect(within(groups[1]).queryByText("pre-steer cmd")).toBeNull();
+});

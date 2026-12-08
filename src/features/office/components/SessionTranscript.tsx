@@ -145,9 +145,9 @@ function WorkProcess({ items, defaultOpen, highlightedMessageId, onOpenQuestion,
     else blocks.push({ tools: [message] });
   }
   return <details open={open} onToggle={event => setOpen(event.currentTarget.open)} className="rounded-lg border border-white/10 bg-white/[0.025] px-3 py-2" aria-label={t("Work process")}>
-    <summary className="cursor-pointer text-xs text-white/50"><span>{t("Work process · {count} items", { count: items.length })}</span>{recoveryStatus || line ? <span role="status" className={`mt-1 block break-words [overflow-wrap:anywhere] ${recoveryStatus ? "text-amber-200" : "text-white/75"}`}>{recoveryStatus || line}</span> : null}</summary>
+    <summary className="cursor-pointer text-xs text-white/50"><span>{items.length ? t("Work process · {count} items", { count: items.length }) : t("Work process")}</span>{recoveryStatus || line ? <span role="status" className={`mt-1 block break-words [overflow-wrap:anywhere] ${recoveryStatus ? "text-amber-200" : "text-white/75"}`}>{recoveryStatus || line}</span> : null}</summary>
     {/* Hidden work logs can contain hundreds of Markdown blocks and images. */}
-    {open ? <div className="mt-2 space-y-2 border-l border-white/15 pl-3">{blocks.map(block => "tools" in block ? <ToolCalls key={block.tools[0].id} items={block.tools} /> : <div key={block.message.id} data-message-id={block.message.id} data-search-match={block.message.id === highlightedMessageId || undefined} tabIndex={block.message.id === highlightedMessageId ? -1 : undefined}>
+    {open && blocks.length ? <div className="mt-2 space-y-2 border-l border-white/15 pl-3">{blocks.map(block => "tools" in block ? <ToolCalls key={block.tools[0].id} items={block.tools} /> : <div key={block.message.id} data-message-id={block.message.id} data-search-match={block.message.id === highlightedMessageId || undefined} tabIndex={block.message.id === highlightedMessageId ? -1 : undefined}>
       {block.showOrigin ? <>{block.separator ? <hr className="my-3 border-white/15" /> : null}<ReplyHeading context={block.message.replyContext} onOpenSource={onOpenQuestion} /></> : null}
       <MessageBody onRunShell={onRunShell} message={block.message} truncatedLabel={t("This message is long. View the rest in the desktop app.")} />
       <MessageTime timestamp={block.message.timestamp} />
@@ -175,9 +175,45 @@ export const SessionTranscript = memo(function SessionTranscript({ messages, run
     } else blocks.push({ message });
   }
   // A turn may begin before its first public item. Do not reuse an earlier
-  // completed group, including an earlier work run before a steer.
-  const tail = blocks.at(-1);
-  if (activeTurnId && !answeredTurns.has(activeTurnId) && !(tail && "group" in tail && tail.group.turnId === activeTurnId)) blocks.push({ group: { id: `active:${activeTurnId}`, turnId: activeTurnId, items: [] } });
+  // completed group, including an earlier work run before a steer. Still-active
+  // tools in the current steer segment surface in the bottom live WorkProcess
+  // box so interim assistant progress messages do not hide them behind a 0-item box.
+  if (activeTurnId && !answeredTurns.has(activeTurnId)) {
+    let segmentStart = 0;
+    for (let i = blocks.length - 1; i >= 0; i--) {
+      const block = blocks[i];
+      if ("message" in block && block.message.role === "user" && (!block.message.turnId || block.message.turnId === activeTurnId)) {
+        segmentStart = i + 1;
+        break;
+      }
+    }
+    const tail = blocks.at(-1);
+    const tailIsActiveGroup = Boolean(tail && "group" in tail && tail.group.turnId === activeTurnId);
+    const searchEnd = tailIsActiveGroup ? blocks.length - 1 : blocks.length;
+    const surfaced: LiveSessionItem[] = [];
+    for (let i = segmentStart; i < searchEnd; i++) {
+      const block = blocks[i];
+      if (!("group" in block) || block.group.turnId !== activeTurnId) continue;
+      const remaining: LiveSessionItem[] = [];
+      for (const item of block.group.items) {
+        if (item.role === "tool" && item.status === "inProgress") surfaced.push(item);
+        else remaining.push(item);
+      }
+      block.group.items = remaining;
+    }
+    if (surfaced.length) {
+      for (let i = searchEnd - 1; i >= segmentStart; i--) {
+        const block = blocks[i];
+        if ("group" in block && !block.group.items.length) blocks.splice(i, 1);
+      }
+    }
+    const updatedTail = blocks.at(-1);
+    if (updatedTail && "group" in updatedTail && updatedTail.group.turnId === activeTurnId) {
+      if (surfaced.length) updatedTail.group.items = [...surfaced, ...updatedTail.group.items];
+    } else {
+      blocks.push({ group: { id: `active:${activeTurnId}`, turnId: activeTurnId, items: surfaced } });
+    }
+  }
   return <>{blocks.map(block => {
     if ("group" in block) {
       const working = block === blocks.at(-1) && block.group.turnId === activeTurnId && !answeredTurns.has(block.group.turnId);
