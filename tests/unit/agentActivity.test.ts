@@ -54,6 +54,29 @@ describe("game-like agent activity", () => {
     c.fillText.mockClear(); paintCrewNameplate(canvas, { ...agent, needsInput: true }, false, "More coffee!");
     expect(c.fillText.mock.calls.map(call => call[0])).toEqual(["Alice", "!"]);
   });
+  it("marks retrying sessions with a distinct amber indicator instead of the green working gear", () => {
+    expect(getAgentActivity({ status: "working", retrying: true, needsReview: true })).toEqual({ kind: "retrying", marker: "↻", color: "#fbbf24", label: "Retrying" });
+    expect(getAgentActivity({ status: "idle", retrying: true })).toMatchObject({ kind: "retrying", marker: "↻", color: "#fbbf24", label: "Retrying" });
+    expect(getAgentActivity({ status: "working", retrying: true, needsInput: true })).toMatchObject({ kind: "waiting", marker: "!", color: "#facc15" });
+    expect(getAgentActivity({ status: "error", retrying: true })).toMatchObject({ kind: "error", marker: "!", color: "#fb7185", label: "Error" });
+    expect(getAgentActivity({ status: "error", turnStatus: "interrupted", retrying: true })).toMatchObject({ kind: "error", marker: "!", color: "#fb7185", label: "Interrupted" });
+
+    const fillStyles: string[] = [];
+    const c = {
+      clearRect: vi.fn(), fillRect: vi.fn(), fillText: vi.fn(), beginPath: vi.fn(), roundRect: vi.fn(),
+      fill: vi.fn(), stroke: vi.fn(), moveTo: vi.fn(), lineTo: vi.fn(), save: vi.fn(), restore: vi.fn(),
+      translate: vi.fn(), rotate: vi.fn(), textAlign: "left", textBaseline: "alphabetic",
+      set fillStyle(value: string) { fillStyles.push(value); },
+      get fillStyle() { return fillStyles.at(-1) || ""; },
+    };
+    const canvas = { getContext: () => c, width: 0, height: 0 } as unknown as HTMLCanvasElement;
+    paintCrewNameplate(canvas, { name: "Alice", color: "#123456", status: "working", retrying: true, title: "Worker" }, true, "More coffee!", Math.PI);
+    expect(c.roundRect).not.toHaveBeenCalled();
+    expect(c.rotate).not.toHaveBeenCalled();
+    expect(c.fillText.mock.calls.map(call => call[0])).toEqual(["Alice", "↻", "Worker · Retrying"]);
+    expect(fillStyles).toContain("#fbbf24");
+    expect(fillStyles).not.toContain("#6ee7b7");
+  });
   it("cycles dots and short ambient chatter without any backend calls or progress claims", () => {
     const values = new Set(Array.from({ length: 100 }, (_, i) => workChatter("crew-5", i * 500)));
     expect(values.has(".")).toBe(true); expect(values.has("..")).toBe(true); expect(values.has("...")).toBe(true);

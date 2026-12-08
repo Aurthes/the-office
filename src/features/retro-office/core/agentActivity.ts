@@ -2,6 +2,7 @@ import type { OfficeAgent } from "./types";
 
 const ACTIVITIES = {
   working: { kind: "working", marker: "⚙︎", color: "#6ee7b7", label: "Working" },
+  retrying: { kind: "retrying", marker: "↻", color: "#fbbf24", label: "Retrying" },
   waiting: { kind: "waiting", marker: "!", color: "#facc15", label: "Needs your input" },
   review: { kind: "review", marker: "?", color: "#facc15", label: "New result to review" },
   error: { kind: "error", marker: "!", color: "#fb7185", label: "Error" },
@@ -12,9 +13,10 @@ export type AgentActivity = typeof ACTIVITIES[keyof typeof ACTIVITIES];
 
 // A new run supersedes an old unread result. Errors and input requests must
 // remain visible even when the native turn is still nominally running.
-export function getAgentActivity(agent: Pick<OfficeAgent, "status" | "turnStatus" | "needsInput" | "needsReview">): AgentActivity {
+export function getAgentActivity(agent: Pick<OfficeAgent, "status" | "turnStatus" | "needsInput" | "needsReview" | "retrying">): AgentActivity {
   if (agent.status === "error") return agent.turnStatus === "interrupted" ? ACTIVITIES.interrupted : ACTIVITIES.error;
   if (agent.needsInput) return ACTIVITIES.waiting;
+  if (agent.retrying) return ACTIVITIES.retrying;
   if (agent.status === "working") return ACTIVITIES.working;
   if (agent.needsReview) return ACTIVITIES.review;
   return ACTIVITIES.idle;

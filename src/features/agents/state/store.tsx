@@ -49,6 +49,7 @@ export type AgentState = AgentStoreSeed & {
   awaitingUserInput: boolean;
   hasUnseenActivity: boolean;
   needsInput?: boolean;
+  retrying?: boolean;
   turnStatus?: string | null;
   hasPendingSchedule?: boolean;
   completedResult?: { key: string; unread: boolean } | null;

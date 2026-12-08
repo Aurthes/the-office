@@ -49,6 +49,23 @@ describe("one-read company snapshot", () => {
     await expect(loadCompanySnapshot({ client: { call }, gatewayUrl: "ws://office", loadSettings: async () => null })).rejects.toThrow("temporarily offline");
     expect(call).toHaveBeenCalledTimes(1);
   });
+  it("propagates retrying from office.snapshot and clears it when status is unknown", async () => {
+    const call = vi.fn(async () => ({
+      mainKey: "main",
+      agents: [
+        { id: "retry-1", name: "Retryer", role: "Office", status: "running", retrying: true, updatedAt: 10 },
+        { id: "unknown-1", name: "Restarted", role: "Office", status: "unknown", retrying: true, updatedAt: 5 },
+      ],
+      projects: [],
+      creationAvailable: true,
+    }));
+    const result = await loadCompanySnapshot({ client: { call }, gatewayUrl: "ws://office", loadSettings: async () => null });
+    expect(result.snapshot.agents[0]).toMatchObject({ id: "retry-1", status: "running", retrying: true });
+    expect(result.snapshot.agents[1]).toMatchObject({ id: "unknown-1", status: "idle", retrying: false });
+    let state = agentStoreReducer(initialAgentStoreState, { type: "hydrateAgents", agents: result.hydration.seeds });
+    state = agentStoreReducer(state, { type: "updateAgent", agentId: "retry-1", patch: { status: "running", retrying: true } });
+    expect(state.agents.find(item => item.agentId === "retry-1")).toMatchObject({ status: "running", retrying: true });
+  });
   it("still shows native sessions when optional appearance settings are unavailable", async () => {
     const call = vi.fn(async () => ({ mainKey: "main", agents: [{ id: "original", name: "Person", role: "Project", status: "idle", updatedAt: 0 }], projects: [], creationAvailable: true }));
     const result = await loadCompanySnapshot({ client: { call }, gatewayUrl: "ws://office", loadSettings: async () => { throw new Error("HTTP temporarily offline"); } });

@@ -92,7 +92,7 @@ export function DuckCharacterPanel({ info, profile, status, model, onSave, mode,
     <div className="duck-character-details">
       <div className="duck-character-eyebrow">{t(editing ? "APPEARANCE" : "CREW MEMBER")}</div>
       <h3>{info.name}</h3>
-      <div className="duck-character-status"><span data-working={status === "running"} />{t(status === "running" ? "Working" : status === "error" ? "Error" : status === "needsInput" ? "Needs your input" : "Idle")}</div>
+      <div className="duck-character-status"><span data-working={status === "running"} data-retrying={status === "retrying"} style={status === "retrying" ? { background: "#fbbf24" } : undefined} />{t(status === "retrying" ? "Retrying" : status === "running" ? "Working" : status === "error" ? "Error" : status === "needsInput" ? "Needs your input" : "Idle")}</div>
       {editing ? <>
         <button type="button" className="duck-character-shuffle" disabled={saving} onClick={() => { setDraft({ ...FIREFIGHTER_DUCK_APPEARANCE }); setView("body"); }}><Flame size={14} />{t("Firefighter kit")}</button>
         <button type="button" className="duck-character-shuffle" disabled={saving} onClick={() => setDraft(createDuckAppearanceFromSeed(randomUUID()))}><Shuffle size={14} />{t("Randomize character")}</button>

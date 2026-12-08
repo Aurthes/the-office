@@ -8,6 +8,7 @@ import { getAgentActivity } from "@/features/retro-office/core/agentActivity";
 afterEach(cleanup);
 it.each([
   [{ status: "working" as const }, "Working"],
+  [{ status: "working" as const, retrying: true }, "Retrying"],
   [{ status: "idle" as const }, "Idle"],
   [{ status: "idle" as const, needsInput: true }, "Needs your input"],
   [{ status: "idle" as const, needsReview: true }, "New result to review"],
@@ -39,4 +40,10 @@ it("clears attention markers after review and prioritizes a new run over an old 
   expect(screen.queryByRole("img", { name: "New result to review" })).toBeNull();
   view.rerender(React.createElement(AgentActivityIndicator, { activity: getAgentActivity({ status: "working", needsReview: true }) }));
   expect(screen.getByRole("img", { name: "Working" })).toHaveTextContent("⚙︎");
+  expect(screen.getByRole("img", { name: "Working" }).querySelector("span")).toHaveClass("motion-safe:animate-spin");
+  view.rerender(React.createElement(AgentActivityIndicator, { activity: getAgentActivity({ status: "working", retrying: true }) }));
+  const retrying = screen.getByRole("img", { name: "Retrying" });
+  expect(retrying).toHaveTextContent("↻");
+  expect(retrying).toHaveStyle({ color: "#fbbf24" });
+  expect(retrying.querySelector("span")).not.toHaveClass("motion-safe:animate-spin");
 });

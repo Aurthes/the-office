@@ -435,6 +435,7 @@ const mapAgentToOffice = (agent: AgentState): OfficeAgent => {
     name: agent.name || "Unknown",
     subtitle: agent.role ?? null,
     status: isWorking ? "working" : "idle",
+    retrying: Boolean(agent.retrying),
     lastActivityAt: Math.max(agent.lastActivityAt ?? 0, agent.lastAssistantMessageAt ?? 0),
     color: stringToColor(agent.agentId),
     item: getDeterministicItem(agent.agentId),
@@ -1504,7 +1505,7 @@ export function OfficeScreen({
             dispatch({ type: "updateAgent", agentId: agent.id, patch: {
               sessionCreated: true, sessionSettingsSynced: true,
               lastActivityAt: Math.max(Number.isFinite(agent.updatedAt) ? agent.updatedAt : 0, stateRef.current.agents.find(item => item.agentId === agent.id)?.lastActivityAt ?? 0),
-              completedResult: agent.completedResult ?? null, needsInput: Boolean(agent.needsInput), turnStatus: agent.turnStatus ?? null, hasPendingSchedule: Boolean(agent.hasPendingSchedule),
+              completedResult: agent.completedResult ?? null, needsInput: Boolean(agent.needsInput), retrying: Boolean(agent.retrying), turnStatus: agent.turnStatus ?? null, hasPendingSchedule: Boolean(agent.hasPendingSchedule),
               ...(["running", "idle", "error"].includes(agent.status) ? { status: agent.status as "running" | "idle" | "error", runId: null } : {}),
             } });
           }
@@ -3179,6 +3180,7 @@ export function OfficeScreen({
         constructionWorker: fieldwork.workers.has(agent.id), siteTask: results.get(agent.id)?.status === "running" ? fieldwork.tasks[agent.id] : null,
         needsReview: agent.status === "idle" && Boolean(results.get(agent.id)?.completedResult?.unread && readById[agent.id] !== results.get(agent.id)?.completedResult?.key),
         needsInput: Boolean(results.get(agent.id)?.needsInput),
+        retrying: Boolean(results.get(agent.id)?.retrying),
         turnStatus: results.get(agent.id)?.turnStatus,
         hasPendingSchedule: Boolean(results.get(agent.id)?.hasPendingSchedule),
       } : agent)];
@@ -3946,7 +3948,7 @@ export function OfficeScreen({
                   }}
                   projects={companyRoster?.projects} organization={organization}
                   agentName={agent.name} onSessionRenamed={name => dispatch({ type: "updateAgent", agentId: agent.agentId, patch: { name, sessionDisplayName: name } })}
-                  avatarProfile={agent.avatarProfile} agentStatus={agent.needsInput ? "needsInput" : agent.status} agentModel={agent.model}
+                  avatarProfile={agent.avatarProfile} agentStatus={agent.status === "error" ? "error" : agent.needsInput ? "needsInput" : agent.retrying ? "retrying" : agent.status} agentModel={agent.model}
                   onSaveCharacter={async profile => {
                     const key = gatewayUrl.trim();
                     if (!key) throw new Error(t("Connection unavailable. Please reconnect before saving."));

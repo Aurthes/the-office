@@ -8,7 +8,7 @@ export type CompanySnapshot = {
   runtimeProviders?: RuntimeProviderOption[];
   defaultId?: string; mainKey: string; projects: CompanyRoster["projects"]; creationAvailable: boolean;
   agents: Array<CompanyRoster["members"][number] & {
-    name: string; role: string; status: string; turnStatus?: string | null; model?: string | null; modelProvider?: string | null; effort?: string | null;
+    name: string; role: string; status: string; retrying?: boolean; turnStatus?: string | null; model?: string | null; modelProvider?: string | null; effort?: string | null;
     completedResult?: { key: string; unread: boolean } | null; needsInput?: boolean; hasPendingSchedule?: boolean;
     updatedAt: number; identity?: { name?: string; emoji?: string };
     recruitment?: { managerId: string };
@@ -29,7 +29,7 @@ export async function loadCompanySnapshot({ client, gatewayUrl, loadSettings }: 
   // After an owner restart, "unknown" must clear the browser's previous run.
   // A later confirmed running snapshot will turn the working marker back on.
   const snapshot = { ...received, agents: received.agents.map(agent =>
-    agent.status === "unknown" ? { ...agent, status: "idle" } : agent) };
+    agent.status === "unknown" ? { ...agent, status: "idle", retrying: false } : agent) };
   const mainKey = snapshot.mainKey || "main";
   const hydration = deriveHydrateAgentFleetResult({
     gatewayUrl, settings,

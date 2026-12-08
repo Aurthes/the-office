@@ -14,6 +14,22 @@ afterEach(() => { cleanup(); localStorage.clear(); });
 const info = { id: "original", name: "Scout", project: "Ship", workspace: "/project", status: "idle" as const };
 const preview = () => JSON.parse(screen.getByTestId("character-preview").getAttribute("data-appearance")!);
 
+it("renders Retrying with an amber indicator instead of Working during auto-retry countdown", () => {
+  const view = render(React.createElement(DuckCharacterPanel, {
+    info,
+    status: "retrying",
+    onSave: vi.fn(async () => {}),
+    mode: "view",
+    onModeChange: vi.fn(),
+  }));
+  expect(screen.getByText("Retrying")).toBeVisible();
+  expect(screen.queryByText("Working")).toBeNull();
+  const dot = view.container.querySelector(".duck-character-status > span") as HTMLElement;
+  expect(dot).toHaveAttribute("data-working", "false");
+  expect(dot).toHaveAttribute("data-retrying", "true");
+  expect(dot).toHaveStyle({ background: "#fbbf24" });
+});
+
 it("selects and saves the complete firefighter kit through the normal character editor", async () => {
   const onSave = vi.fn(async () => {});
   render(React.createElement(Editor, { onSave }));

@@ -326,7 +326,7 @@ function Crew({ agents, layout, focus, onOpen, lookupRef, chatAgentId, companion
         agentsRef={agentsRef} agentLookupRef={lookupRef} initialPosition={initialPositions[agent.id]}
         onHover={setHovered} onUnhover={unhover} onClick={onOpen} />
       {agent.constructionWorker ? <FieldCamp agentId={agent.id} lookup={lookupRef} layout={layout} visibleDeck={visibleDeck} /> : null}
-      <CrewLabel visibleDeck={visibleDeck} deck={seat.deck} agent={agent} lookupRef={lookupRef} placement={nameplatePlacement} onOpen={onOpen} expanded={hovered === agent.id || focus === seat.projectId || !!agent.needsInput || !!agent.needsReview} />
+      <CrewLabel visibleDeck={visibleDeck} deck={seat.deck} agent={agent} lookupRef={lookupRef} placement={nameplatePlacement} onOpen={onOpen} expanded={hovered === agent.id || focus === seat.projectId || !!agent.needsInput || !!agent.needsReview || !!agent.retrying} />
     </group>;
   })}</>;
 }
@@ -337,16 +337,16 @@ function CrewLabel({ agent, lookupRef, placement, expanded, onOpen, deck, visibl
   const vectors = useMemo(() => ({ anchor: new THREE.Vector3(), up: new THREE.Vector3(), projected: new THREE.Vector3(), bottom: new THREE.Vector3() }), []);
   const t = useUiText();
   const activity = getAgentActivity(agent);
-  const { name, color, status, needsInput, needsReview, title } = agent;
+  const { name, color, status, turnStatus, needsInput, needsReview, retrying, title } = agent;
   const { bodyHeight, headwear, eyeHeight } = normalizeDuckAppearance(agent.avatarProfile?.duck);
   const lastBubble = useRef("");
   const lastPaint = useRef(-1);
   const textureRef = useRef<THREE.CanvasTexture | null>(null);
   const texture = useMemo(() => {
     const canvas = document.createElement("canvas");
-    paintCrewNameplate(canvas, { name, color, status, needsInput, needsReview, title }, expanded, activity.kind === "working" ? "" : activity.marker, 0, t);
+    paintCrewNameplate(canvas, { name, color, status, turnStatus, needsInput, needsReview, retrying, title }, expanded, activity.kind === "working" ? "" : activity.marker, 0, t);
     const result = new THREE.CanvasTexture(canvas); result.colorSpace = THREE.SRGBColorSpace; return result;
-  }, [name, color, status, needsInput, needsReview, title, activity, expanded, t]);
+  }, [name, color, status, turnStatus, needsInput, needsReview, retrying, title, activity, expanded, t]);
   useEffect(() => { textureRef.current = texture; lastBubble.current = ""; return () => texture.dispose(); }, [texture]);
   useFrame(state => {
     const value = lookupRef.current.get(agent.id); if (!ref.current) return;
@@ -696,7 +696,14 @@ export function RingShipOffice(props: Props) {
       {selected?.kind === "ai" ? <button type="button" onClick={openAiCenter} className="pointer-events-auto mt-2 flex min-h-10 items-center gap-2 rounded-lg border border-[#86e6de]/40 px-3 text-xs text-[#b7eee0] hover:bg-white/10">{t("Open AI Center")} <BrainCircuit size={13} /></button> : null}
       {selected?.kind === "break" ? <button type="button" onClick={openTeasers} className="pointer-events-auto mt-2 flex min-h-10 items-center gap-2 rounded-lg border border-[#d3ad78]/40 px-3 text-xs text-[#e8c899] hover:bg-white/10">{t("Open teaser board")}</button> : null}
       {navigationPreview && selected?.kind === "monitor" ? <button type="button" onClick={() => { closeObject(); navigate({ type: "open" }); }} className="pointer-events-auto mt-2 min-h-10 rounded-lg border border-[#9dc7d3]/40 px-3 text-xs text-[#c6e0e9]">{t("Open star chart")}</button> : null}
-      <div className="mt-1 text-[9px] text-[#829da9]">{t("{working} working · {idle} idle · Drag to rotate · Scroll to zoom · Use the central lift to change decks", { working: agents.filter(a => a.status === "working").length, idle: agents.filter(a => a.status === "idle").length })}</div>
+      <div className="mt-1 text-[9px] text-[#829da9]">{(() => {
+        const working = agents.filter(a => getAgentActivity(a).kind === "working").length;
+        const retrying = agents.filter(a => getAgentActivity(a).kind === "retrying").length;
+        const idle = agents.filter(a => a.status === "idle").length;
+        return retrying > 0
+          ? t("{working} working · {retrying} retrying · {idle} idle · Drag to rotate · Scroll to zoom · Use the central lift to change decks", { working, retrying, idle })
+          : t("{working} working · {idle} idle · Drag to rotate · Scroll to zoom · Use the central lift to change decks", { working, idle });
+      })()}</div>
     </div>
     </fieldset>
     <div className="ship-bottom-right">

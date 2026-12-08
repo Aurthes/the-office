@@ -12,6 +12,7 @@ export type OfficeAgent = {
   lastActivityAt?: number;
   needsReview?: boolean;
   needsInput?: boolean;
+  retrying?: boolean;
   turnStatus?: string | null;
   hasPendingSchedule?: boolean;
   status: "working" | "idle" | "error";

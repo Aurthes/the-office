@@ -30,4 +30,8 @@ it("translates cabin signage and activity labels while preserving project and cr
   fillText.mockClear();
   paintCrewNameplate(document.createElement("canvas"), { name: "Working", color: "#123456", status: "idle" }, true, "", 0, chinese);
   expect(fillText.mock.calls.map(([text]) => text)).toEqual(["Working", "空闲"]);
+  fillText.mockClear();
+  paintCrewNameplate(document.createElement("canvas"), { name: "Scout", color: "#123456", status: "working", retrying: true }, true, "", 0, chinese);
+  expect(fillText.mock.calls.map(([text]) => text)).toEqual(["Scout", "↻", "自动重试中"]);
+  expect(chinese("{working} working · {retrying} retrying · {idle} idle · Drag to rotate · Scroll to zoom · Use the central lift to change decks", { working: 1, retrying: 2, idle: 3 })).toBe("1 个工作中 · 2 个自动重试中 · 3 个空闲 · 拖动旋转 · 滚轮缩放 · 点击中央轴换层");
 });
