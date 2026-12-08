@@ -209,4 +209,107 @@ describe("OfficeAutoRetryScheduler", () => {
     expect(f.getRecovery().attempts).toBe(3);
     expect(f.errors).toHaveLength(3);
   });
+
+  it("clears handledTurns on transient isBlocked deferral so the same turn can retry once unblocked", async () => {
+    let blocked = false;
+    const f = createFixture({ isBlocked: () => blocked });
+    expect(f.scheduler.scheduleRetry("s1", { id: "turn-1", status: "interrupted" })).toBe(true);
+
+    // Transient blocker appears before the 15s timer fires
+    blocked = true;
+    await vi.advanceTimersByTimeAsync(15000);
+    expect(f.dispatches).toHaveLength(0);
+    expect(f.getRecovery().attempts).toBe(0);
+    expect(f.scheduler.getRetry("s1")).toBeNull();
+
+    // Once unblocked, re-arming the same interrupted turn succeeds and dispatches once
+    blocked = false;
+    expect(f.scheduler.scheduleRetry("s1", { id: "turn-1", status: "interrupted" })).toBe(true);
+    await vi.advanceTimersByTimeAsync(15000);
+    expect(f.dispatches).toHaveLength(1);
+    expect(f.dispatches[0]).toMatchObject({ id: "s1", turnId: "turn-1", message: "Continue where you left off." });
+    expect(f.getRecovery().attempts).toBe(1);
+
+    // After dispatch, the same turnId cannot be double-dispatched
+    f.setLatest({ id: "turn-1", status: "interrupted", active: false });
+    expect(f.scheduler.scheduleRetry("s1", { id: "turn-1", status: "interrupted" })).toBe(false);
+  });
+
+  it("clears handledTurns on transient canRetry === false deferral without losing recovery or clobbering newer retries", async () => {
+    let allowRetry = false;
+    const f = createFixture({ canRetry: vi.fn(async () => allowRetry) });
+    expect(f.scheduler.scheduleRetry("s1", { id: "turn-1", status: "failed" })).toBe(true);
+
+    // Timer fires while canRetry transiently returns false (e.g. agy not ready / busy / pendingQuestions)
+    await vi.advanceTimersByTimeAsync(15000);
+    expect(f.dispatches).toHaveLength(0);
+    expect(f.getRecovery().attempts).toBe(0);
+    expect(f.scheduler.getRetry("s1")).toBeNull();
+
+    // Once canRetry turns true, re-arming the same turn succeeds and dispatches
+    allowRetry = true;
+    expect(f.scheduler.scheduleRetry("s1", { id: "turn-1", status: "failed" })).toBe(true);
+    await vi.advanceTimersByTimeAsync(15000);
+    expect(f.dispatches).toHaveLength(1);
+    expect(f.getRecovery().attempts).toBe(1);
+
+    // If a superseded async canRetry resolves false after a newer turn is scheduled, it must not clear the newer turn
+    let resolveStaleCanRetry!: (ok: boolean) => void;
+    let calls = 0;
+    const f2 = createFixture({
+      canRetry: () => ++calls === 1
+        ? new Promise<boolean>(resolve => { resolveStaleCanRetry = resolve; })
+        : Promise.resolve(true),
+    });
+    expect(f2.scheduler.scheduleRetry("s1", { id: "turn-1", status: "failed" })).toBe(true);
+    await vi.advanceTimersByTimeAsync(15000);
+    f2.scheduler.cancelRetry("s1");
+    f2.setLatest({ id: "turn-2", status: "failed", active: false });
+    expect(f2.scheduler.scheduleRetry("s1", { id: "turn-2", status: "failed" })).toBe(true);
+    resolveStaleCanRetry(false);
+    await vi.advanceTimersByTimeAsync(0);
+    // Newer turn-2 must still be deduplicated and armed
+    expect(f2.scheduler.scheduleRetry("s1", { id: "turn-2", status: "failed" })).toBe(false);
+    await vi.advanceTimersByTimeAsync(15000);
+    expect(f2.dispatches).toHaveLength(1);
+    expect(f2.dispatches[0].turnId).toBe("turn-2");
+  });
+
+  it("defers safely if maintenanceHeld or isBlocked flips during async canRetry, while never double-dispatching stopped, active, exhausted, or non-retryable turns", async () => {
+    let blocked = false;
+    let resolveCanRetry!: (ok: boolean) => void;
+    const f = createFixture({
+      isBlocked: () => blocked,
+      canRetry: () => new Promise<boolean>(resolve => { resolveCanRetry = resolve; }),
+    });
+    expect(f.scheduler.scheduleRetry("s1", { id: "turn-1", status: "failed" })).toBe(true);
+    await vi.advanceTimersByTimeAsync(15000);
+    blocked = true;
+    resolveCanRetry(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.dispatches).toHaveLength(0);
+    expect(f.getRecovery().attempts).toBe(0);
+    blocked = false;
+    expect(f.scheduler.scheduleRetry("s1", { id: "turn-1", status: "failed" })).toBe(true);
+    f.scheduler.cancelRetry("s1");
+
+    // Non-transient states keep turn blocked from re-dispatch
+    for (const scenario of [
+      { name: "active", setup: (fx: ReturnType<typeof createFixture>) => fx.setLatest({ id: "turn-1", status: "inProgress", active: true }) },
+      { name: "stopped", setup: (fx: ReturnType<typeof createFixture>) => fx.setRecovery({ stopped: true }) },
+      { name: "exhausted", setup: (fx: ReturnType<typeof createFixture>) => fx.setRecovery({ attempts: MAX_AUTO_RETRIES }) },
+      { name: "non-retryable", setup: (fx: ReturnType<typeof createFixture>) => fx.setRecovery({ modelIssue: { phase: "rate_limited", willRetry: false } }) },
+    ]) {
+      let fxBlocked = true;
+      const fx = createFixture({ isBlocked: () => fxBlocked });
+      fxBlocked = false;
+      expect(fx.scheduler.scheduleRetry("s1", { id: "turn-1", status: "failed" }), scenario.name).toBe(true);
+      scenario.setup(fx);
+      fxBlocked = true;
+      await vi.advanceTimersByTimeAsync(15000);
+      expect(fx.dispatches, scenario.name).toHaveLength(0);
+      fxBlocked = false;
+      expect(fx.scheduler.scheduleRetry("s1", { id: "turn-1", status: "failed" }), scenario.name).toBe(false);
+    }
+  });
 });

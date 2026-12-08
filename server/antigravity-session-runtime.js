@@ -466,6 +466,7 @@ class AntigravitySessionRuntime {
       clientInfo: { name: "The Office", version: "1" } }).then(result => {
       if (result.protocolVersion !== 1) throw new Error("Unsupported Antigravity ACP protocol version");
       this.agentCapabilities = result.agentCapabilities || {};
+      if (!this.closed && this.wire === client && !client.failure) this.recoverAll();
       return { client, capabilities: this.agentCapabilities };
     }).catch(error => { client.close(); throw error; });
     return this.connection;
@@ -924,9 +925,10 @@ class AntigravitySessionRuntime {
   scheduleRecovery(id) { void this.recover(id); }
   cancelRecovery(id) { this.scheduler.cancelRetry(id); }
   recoverAll() {
+    if (this.closed || typeof this.store?.list !== "function") return;
     for (const row of this.store.list()) {
       if (row.runtimeProvider === "antigravity" || this.sessions.has(row.id)) {
-        void this.recover(row.id);
+        void this.recover(row.id).catch(() => {});
       }
     }
   }

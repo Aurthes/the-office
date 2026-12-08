@@ -108,25 +108,46 @@ class OfficeAutoRetryScheduler {
       if (this.closed || this.retries.get(id) !== retry) return;
       retry.dispatching = true;
       this.onChanged(id);
+      const releaseHandled = () => {
+        if (this.handledTurns.get(id) === retry.turnId) this.handledTurns.delete(id);
+      };
       void Promise.resolve().then(async () => {
         if (this.closed || this.retries.get(id) !== retry) return;
         if (this.maintenanceHeld(id)) {
-          this.handledTurns.delete(id);
+          releaseHandled();
           return;
         }
-        if (this.isBlocked(id)) return;
         const current = this.readRecovery(id) || {};
         const currentAttempts = Number.isSafeInteger(current.attempts) && current.attempts >= 0 ? current.attempts : 0;
         if (current.stopped || currentAttempts >= this.maxAttempts || isNonRetryableModelIssue(current.modelIssue)) return;
         const latest = this.getLatestTurn(id);
         if (latest && (latest.active || (latest.id && latest.id !== retry.turnId) || !isRecoverableTurnStatus(latest.status))) return;
-        if (this.canRetry && !(await this.canRetry(id))) return;
+        if (this.isBlocked(id)) {
+          releaseHandled();
+          return;
+        }
+        if (this.canRetry) {
+          const allowed = await this.canRetry(id);
+          if (this.closed || this.retries.get(id) !== retry) return;
+          if (!allowed) {
+            releaseHandled();
+            return;
+          }
+        }
         if (this.closed || this.retries.get(id) !== retry) return;
+        if (this.maintenanceHeld(id)) {
+          releaseHandled();
+          return;
+        }
         const afterCheck = this.readRecovery(id) || {};
         const afterAttempts = Number.isSafeInteger(afterCheck.attempts) && afterCheck.attempts >= 0 ? afterCheck.attempts : 0;
         if (afterCheck.stopped || afterAttempts >= this.maxAttempts || isNonRetryableModelIssue(afterCheck.modelIssue)) return;
         const rechecked = this.getLatestTurn(id);
         if (rechecked && (rechecked.active || (rechecked.id && rechecked.id !== retry.turnId) || !isRecoverableTurnStatus(rechecked.status))) return;
+        if (this.isBlocked(id)) {
+          releaseHandled();
+          return;
+        }
         // Count before dispatch so a restart cannot reset the budget.
         this.saveRecovery(id, { attempts: afterAttempts + 1 });
         return await this.dispatch(id, {
@@ -144,7 +165,7 @@ class OfficeAutoRetryScheduler {
         if (this.retries.get(id) !== retry) return;
         this.cancelRetry(id);
         if (retry.failed && !this.closed) {
-          this.handledTurns.delete(id);
+          releaseHandled();
           const latest = this.getLatestTurn(id);
           if (latest && !latest.active) {
             this.scheduleRetry(id, { id: latest.id || retry.turnId, status: latest.status });

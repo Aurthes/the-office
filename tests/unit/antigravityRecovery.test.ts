@@ -338,4 +338,109 @@ describe("Antigravity shared recovery parity", () => {
       turnStatus: "interrupted",
     });
   });
+
+  it("does not drop auto-retry when canRetry transiently returns false and resumes once ready via recoverAll()", async () => {
+    vi.useFakeTimers();
+    let busy = false;
+    let promptGate!: { resolve: (r: { stopReason: string }) => void; reject: (e: Error) => void };
+    let promptCalls = 0;
+    const f = setupRuntime({
+      promptImpl: () => {
+        promptCalls++;
+        if (promptCalls === 1) return new Promise((resolve, reject) => { promptGate = { resolve, reject }; });
+        return Promise.resolve({ stopReason: "end_turn" });
+      },
+    });
+    f.runtime.canRetry = async () => !busy;
+
+    await f.runtime.send(f.row.id, "Do work", "transient-canretry-1", [], { userSend: {} });
+    await vi.advanceTimersByTimeAsync(0);
+    const disconnectError = new Error("Antigravity runtime disconnected");
+    f.wire.failure = disconnectError;
+    promptGate.reject(disconnectError);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(f.runtime.snapshot(f.row.id, 0)).toMatchObject({ turnStatus: "interrupted", retryAttempt: 1 });
+    // Timer fires while agy is still disconnected (!ready()) -> deferred without consuming attempt
+    await vi.advanceTimersByTimeAsync(15000);
+    expect(f.prompts).toHaveLength(1);
+    expect(JSON.parse(readFileSync(f.persistedPath, "utf8")).recovery.attempts).toBe(0);
+    expect(f.runtime.snapshot(f.row.id, 0).retryAt).toBeNull();
+
+    // Wire recovers, but transient busy gate blocks canRetry on the next attempt too
+    f.wire.failure = null;
+    busy = true;
+    f.runtime.recoverAll();
+    expect(f.runtime.snapshot(f.row.id, 0).retryAt).toBe(Date.now() + 15000);
+    await vi.advanceTimersByTimeAsync(15000);
+    expect(f.prompts).toHaveLength(1);
+    expect(JSON.parse(readFileSync(f.persistedPath, "utf8")).recovery.attempts).toBe(0);
+
+    // Transient busy gate clears -> recoverAll() re-arms and dispatches Continue
+    busy = false;
+    f.runtime.recoverAll();
+    expect(f.runtime.snapshot(f.row.id, 0).retryAt).toBe(Date.now() + 15000);
+    await vi.advanceTimersByTimeAsync(15000);
+    expect(f.prompts).toHaveLength(2);
+    expect((f.prompts[1].prompt as Array<{ text: string }>)[0].text).toContain("Continue where you left off.");
+    expect(f.runtime.snapshot(f.row.id, 0)).toMatchObject({ turnStatus: "completed", retryAttempt: 0, error: null });
+  });
+
+  it("triggers recoverAll() automatically when Antigravity ACP reconnects via client() after a deferred retry", async () => {
+    const directory = realpathSync(mkdtempSync(join(tmpdir(), "agy-reconnect-recover-")));
+    closers.push(() => rmSync(directory, { recursive: true, force: true }));
+    mkdirSync(join(directory, "antigravity"), { recursive: true });
+    const promptsLog = join(directory, "prompts.log");
+    const executable = join(directory, "fake-agy");
+    writeFileSync(executable, `#!/usr/bin/env node
+const fs = require("node:fs");
+const readline = require("node:readline");
+readline.createInterface({ input: process.stdin }).on("line", line => {
+  if (!line.trim()) return;
+  const frame = JSON.parse(line);
+  const reply = result => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: frame.id, result }) + "\\n");
+  if (frame.method === "initialize") return reply({ protocolVersion: 1, agentCapabilities: { sessionCapabilities: { resume: true } } });
+  if (frame.method === "session/resume") return reply({ sessionId: frame.params.sessionId, configOptions: [] });
+  if (frame.method === "session/prompt") {
+    fs.appendFileSync(${JSON.stringify(promptsLog)}, JSON.stringify(frame.params.prompt) + "\\n");
+    return reply({ stopReason: "end_turn" });
+  }
+  reply({});
+});
+`, { mode: 0o700 });
+
+    const row = { id: "chat-reconnect", workspace: directory, agyBinding: "binding-reconnect", runtimeProvider: "antigravity" };
+    writeFileSync(join(directory, `antigravity/${row.agyBinding}.json`), JSON.stringify({
+      nativeId: "native-reconnect",
+      epoch: "epoch-1",
+      lastTurnId: "interrupted-turn-1",
+      turnStatus: "interrupted",
+      stopped: false,
+      recovery: { attempts: 0, stopped: false, modelIssue: null },
+      items: [{ id: "interrupted-turn-1:user", turnId: "interrupted-turn-1", role: "user", content: "Original work", status: "failed", delivery: "unknown", version: 1 }],
+    }));
+
+    const runtime = new AntigravitySessionRuntime({
+      command: executable,
+      directory,
+      retryDelayMs: 25,
+      publish: vi.fn(),
+      store: { get: () => row, list: () => [row], contextPacket: () => ({ contextText: "", questionText: "" }) },
+      replyContext: { decorate: (_id: string, items: unknown[]) => items, prepare: vi.fn(), record: vi.fn() },
+      taskScope: () => ({}),
+      mcpForSession: () => ({ server: { name: "office" }, close: () => {} }),
+    });
+    closers.push(() => runtime.close());
+
+    // 1. Arm recovery while ACP is disconnected -> 25ms timer fires with !ready(), defers and clears handledTurns
+    await runtime.recover(row.id);
+    expect(runtime.snapshot(row.id, 0).retryAt).not.toBeNull();
+    await vi.waitFor(() => expect(runtime.snapshot(row.id, 0).retryAt).toBeNull(), { timeout: 1000 });
+    expect(runtime.snapshot(row.id, 0).retryAttempt).toBe(0);
+
+    // 2. Reconnect ACP via start() / client() -> initialize triggers recoverAll(), re-arms and completes Continue
+    await runtime.start();
+    await vi.waitFor(() => expect(runtime.snapshot(row.id, 0)).toMatchObject({ turnStatus: "completed", error: null }), { timeout: 1000 });
+    expect(readFileSync(promptsLog, "utf8")).toContain("Continue where you left off.");
+  }, 2000);
 });
