@@ -110,6 +110,15 @@ function defaultAccessMode(row, choices = []) {
 const AGY_AUTH_WARNING_RE = /\b(sign\s*in|log\s*in|logged\s*out|authentication\s+(required|failed|expired)|not\s+authenticated|unauthenticated|unauthorized|session\s+expired|invalid\s+credentials|re-?authenticate)\b/i;
 const AGY_QUOTA_WARNING_RE = /\b(individual\s+quota|quota\s+(reached|exceeded|limit|exhausted)|rate\s*limit(\s+reached|\s+exceeded|\s+hit)?|too\s+many\s+requests|(at|reached|exceeded)\s+capacity|capacity\s+(reached|exceeded|limit)|usage\s+limit(\s+reached|\s+exceeded)?|upgrade\s+your\s+subscription)\b/i;
 
+const normalizeTokenUsage = raw => {
+  if (!raw || typeof raw !== "object") return null;
+  const inputTokens = raw.last?.inputTokens;
+  if (!Number.isFinite(inputTokens) || inputTokens < 0) return null;
+  const outputTokens = Number.isFinite(raw.last?.outputTokens) && raw.last.outputTokens >= 0 ? Math.round(raw.last.outputTokens) : 0;
+  const limit = Number.isFinite(raw.modelContextWindow) && raw.modelContextWindow > 0 ? Math.round(raw.modelContextWindow) : null;
+  return { last: { inputTokens: Math.round(inputTokens), outputTokens }, modelContextWindow: limit };
+};
+
 function classifyAntigravityWarning(turn) {
   const chunks = [...(turn?.chunks?.values?.() || [])].filter(item => typeof item?.content === "string" && item.content.trim());
   const finalChunk = chunks.at(-1);
@@ -213,7 +222,8 @@ class AntigravitySessionRuntime {
       contextHash: typeof stored.contextHash === "string" ? stored.contextHash : null,
       contextNativeId: typeof stored.contextNativeId === "string" ? stored.contextNativeId : null,
       questionHash: typeof stored.questionHash === "string" ? stored.questionHash : null,
-      questionNativeId: typeof stored.questionNativeId === "string" ? stored.questionNativeId : null };
+      questionNativeId: typeof stored.questionNativeId === "string" ? stored.questionNativeId : null,
+      tokenUsage: normalizeTokenUsage(stored.tokenUsage) };
     for (const item of items) {
       if (item.status === "inProgress") item.status = "failed";
       if (item.delivery === "sending") item.delivery = "unknown";
@@ -244,6 +254,7 @@ class AntigravitySessionRuntime {
       contextNativeId: state.contextNativeId || null,
       questionHash: state.questionHash || null,
       questionNativeId: state.questionNativeId || null,
+      tokenUsage: state.tokenUsage || null,
       subagentActivities: [...state.subagentActivities.values()] }), { mode: 0o600, flush: true });
     fs.renameSync(next, state.file);
   }
@@ -251,6 +262,52 @@ class AntigravitySessionRuntime {
     state.version++;
     this.publish({ type: "sessionChanged", threadId: row.id });
     if (roster) this.publish({ type: "rosterChanged" });
+  }
+  recordUsageUpdate(row, state, update) {
+    if (!update || typeof update !== "object") return;
+    const used = Number.isFinite(update.used) && update.used >= 0 ? Math.round(update.used) : null;
+    if (used === null) return;
+    const size = Number.isFinite(update.size) && update.size > 0
+      ? Math.round(update.size)
+      : (state.tokenUsage?.modelContextWindow ?? null);
+    // Avoid flashing 0% on a resumed session that already has known context occupancy.
+    if (used === 0 && (state.tokenUsage?.last?.inputTokens ?? 0) > 0) {
+      if (size !== null && size !== state.tokenUsage.modelContextWindow) {
+        state.tokenUsage = { ...state.tokenUsage, modelContextWindow: size };
+        if (!state.turn) {
+          try { this.save(state); } catch {}
+        }
+        this.update(row, state);
+      }
+      return;
+    }
+    const next = {
+      last: { inputTokens: used, outputTokens: state.tokenUsage?.last?.outputTokens ?? 0 },
+      modelContextWindow: size,
+    };
+    if (state.turn && used > 0) state.turn.usageUpdated = true;
+    if (JSON.stringify(next) === JSON.stringify(state.tokenUsage)) return;
+    state.tokenUsage = next;
+    if (!state.turn) {
+      try { this.save(state); } catch {}
+    }
+    this.update(row, state);
+  }
+  recordPromptUsage(state, turn, usage) {
+    if (!usage || typeof usage !== "object") return;
+    const outputTokens = Number.isFinite(usage.outputTokens) && usage.outputTokens >= 0
+      ? Math.round(usage.outputTokens)
+      : (state.tokenUsage?.last?.outputTokens ?? 0);
+    const limit = state.tokenUsage?.modelContextWindow ?? null;
+    if (turn?.usageUpdated && state.tokenUsage) {
+      state.tokenUsage = { last: { inputTokens: state.tokenUsage.last.inputTokens, outputTokens }, modelContextWindow: limit };
+      return;
+    }
+    const fallbackUsed = Number.isFinite(usage.totalTokens) && usage.totalTokens >= 0
+      ? Math.round(usage.totalTokens)
+      : (Number.isFinite(usage.inputTokens) && usage.inputTokens >= 0 ? Math.round(usage.inputTokens) : null);
+    if (fallbackUsed === null) return;
+    state.tokenUsage = { last: { inputTokens: fallbackUsed, outputTokens }, modelContextWindow: limit };
   }
   enabled() { return this.available(); }
   async start() { await this.client(); }
@@ -524,6 +581,7 @@ class AntigravitySessionRuntime {
       activeTurnId: state.turn?.id ?? null, activeTurnStartedAt: state.turn?.startedAt ?? null,
       workActivity: this.workActivity(state),
       turnStatus: state.turnStatus, error: state.error, stopped: Boolean(state.recovery.stopped),
+      tokenUsage: state.tokenUsage || null,
       ...recoverySnapshot({ turnStatus: state.turnStatus, retry: this.scheduler.getRetry(id), recovery: state.recovery, maxAttempts: this.scheduler.maxAttempts }),
       items: this.decorateItems(row, items), approvals: [...state.approvals.values()].slice(0, 2).map(({ ui }) => ui),
       approvalCount: state.approvals.size, features: { ...features,
@@ -761,6 +819,7 @@ class AntigravitySessionRuntime {
         { sessionId: state.nativeId, prompt: [{ type: "text", text: text.join("\n\n") }, ...operation.blocks] }, 0);
       if (!stopReasons.has(response.stopReason)) throw new Error("Antigravity returned no recognized prompt outcome");
       result = response;
+      if (response.usage) this.recordPromptUsage(state, turn, response.usage);
       if (result.stopReason !== "cancelled" && !classifyAntigravityWarning(turn)) {
         const committed = this.commitPromptHashes(state, turn, operation.order, nativeId, {
           ...(sendInstructions ? { instructionsHash } : {}),
@@ -984,6 +1043,12 @@ class AntigravitySessionRuntime {
     if (update.sessionUpdate === "config_option_update") {
       if (this.joined.get(state.key) === source && state.nativeId === params.sessionId &&
         Array.isArray(update.configOptions)) this.applyReadback(row, state, update);
+      return;
+    }
+    if (update.sessionUpdate === "usage_update") {
+      if (this.joined.get(state.key) === source && state.nativeId === params.sessionId) {
+        this.recordUsageUpdate(row, state, update);
+      }
       return;
     }
     if (!turn) return;
