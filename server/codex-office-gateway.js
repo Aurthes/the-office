@@ -33,7 +33,7 @@ const { createOfficeDictation } = require("./office-model-services");
 const { createOfficeVoicePreviews } = require("./office-voice-previews");
 const { CodexSessionPredictions } = require("./codex-session-predictions");
 const { readAiCenter } = require("./ai-center");
-const { fixedInventory } = require("./office-management-measurements");
+const { fixedInventory, createMcpReporter } = require("./office-management-measurements");
 const { OfficeTokenUsage, userUsage } = require("./office-token-usage");
 const { consumeOpenAiResetCredit } = require("./ai-center-openai");
 const { questionReplyMessage } = require("./codex-session-questions");
@@ -45,6 +45,7 @@ const { OfficeCompany, WORKFLOW, TASK_WORKFLOW } = require("./office-company");
 const { OfficeDelegation, taskNotification, directMessage } = require("./office-delegation");
 const { OfficeReplyContext, taskReplyContext, sourceOf } = require("./office-reply-context");
 const { gatewayMethods } = require("./office-todo-mcp");
+const { createOfficeMcpHttpHandler } = require("./office-mcp-http");
 const { libraryAccess } = require("./office-library-access");
 
 function startOfficeGateway({ createRuntime, antigravityMcpServers } = {}) {
@@ -52,6 +53,7 @@ let selectedBackend = selectedOfficeBackend(process.env.CLAW3D_OFFICE_RUNTIME);
 const token = process.env.CLAW3D_GATEWAY_TOKEN;
 if (!token) throw new Error("CLAW3D_GATEWAY_TOKEN is required");
 const listenPort = Number(process.env.CODEX_ADAPTER_PORT || 18790);
+let boundPort = listenPort;
 const mcpAddress = `ws://127.0.0.1:${listenPort}`;
 const mcpActors = new Map();
 const codexToolToken = crypto.randomBytes(32).toString("base64url");
@@ -60,9 +62,15 @@ const codexEnvironment = Object.fromEntries(Object.entries(process.env).filter((
 function mcpForSession(id) {
   const credential = crypto.randomBytes(32).toString("base64url");
   mcpActors.set(credential, id);
-  return { server: { name: "office_tasks", command: process.execPath, args: [path.join(__dirname, "office-todo-mcp.js")],
-    env: [{ name: "OFFICE_TASK_GATEWAY_URL", value: mcpAddress }, { name: "OFFICE_TASK_GATEWAY_TOKEN", value: credential }] },
-    close: () => mcpActors.delete(credential) };
+  return {
+    server: {
+      type: "http",
+      name: "office_tasks",
+      url: `http://127.0.0.1:${boundPort}/mcp`,
+      headers: [{ name: "Authorization", value: `Bearer ${credential}` }],
+    },
+    close: () => mcpActors.delete(credential),
+  };
 }
 const { OfficeDelivery } = require("./office-delivery");
 const { OfficeUserSends } = require("./office-user-sends");
@@ -841,8 +849,38 @@ dictate = createOfficeDictation({ token, onUsage: value => tokenUsage.recordDict
     stream.refresh();
   },
 });
+const mcpHttpMeter = createMcpReporter(batch => Promise.resolve(tokenUsage.management.fromMcp(batch)));
+const officeMcpHttp = createOfficeMcpHttpHandler({
+  resolveActor: credential => mcpActors.get(credential),
+  meter: mcpHttpMeter,
+  backend: "antigravity",
+  dispatch: async (_actor, credential, method, rawParams) => {
+    if (!Object.hasOwn(methods, method)) throw new Error("This feature is not available in Office");
+    const actor = mcpActors.get(credential);
+    const input = rawParams || {};
+    if (!actor || !gatewayMethods.has(method) || (input.actorId !== undefined && input.actorId !== actor) ||
+      !runtime.state(actor).activeTurnId || runtime.state(actor).stopped) {
+      throw new Error("This request is outside the active Office tool scope");
+    }
+    const params = { ...input, actorId: actor };
+    const sessionId = params.threadId || params.actorId;
+    if (sessionId && nativeConversationMethods.has(method) &&
+      runtime.capabilities(sessionId).nativeConversationTools === false) throw unavailable("This action");
+    if (method === "session.voice.start") requireCapability(params.threadId, "voice");
+    if (params.threadId && !(method === "session.send" && (params.actorId || bufferRefresh.held(params.threadId))) && ["session.send", "session.sends.resend", "session.edit.prepare", "session.edit.commit", "session.compact", "session.continue", "session.settings.update", "session.voice.start", "session.terminal.start", "session.rename", "session.reassign", "session.archive", "session.fork", "session.new"].includes(method)) refresh.assertAvailable(params.threadId);
+    const result = await methods[method](params, { localAgent: true });
+    if (rawParams?.threadId) stream.changed(rawParams.threadId);
+    return result;
+  },
+});
 const server = http.createServer((req, res) => {
-  if (req.method === "POST" && req.url?.split("?")[0] === "/dictation") {
+  const pathname = req.url?.split("?")[0];
+  if (pathname === "/mcp") return void officeMcpHttp(req, res);
+  if (pathname?.startsWith("/.well-known/")) {
+    res.writeHead(404, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify({ error: "Not Found" }));
+  }
+  if (req.method === "POST" && pathname === "/dictation") {
     if (dictate) return void dictate(req, res);
     res.writeHead(409, { "Content-Type": "application/json" });
     return res.end(JSON.stringify({ error: "Dictation is unavailable for this Office backend. Recording kept." }));
@@ -912,7 +950,7 @@ wss.on("connection", (ws, req) => {
 const checkpoint = setInterval(() => { try { todos.checkpoint(); } catch (error) { console.error("Could not save task timer:", error.message); } }, 15000); checkpoint.unref();
 const tick = setInterval(() => broadcast("tick", { ts: Date.now() }), 30000); tick.unref();
 async function close(code = 0) {
-  if (stopping) return; stopping = true; delivery?.close(); clearInterval(tick); clearInterval(checkpoint); todos?.close(); await notifications.close(); clearTimeout(rosterTimer); const dictationClosed = Promise.all([dictate?.close(), voicePreviews?.close()]); schedules.close(); controls.close();
+  if (stopping) return; stopping = true; mcpActors.clear(); delivery?.close(); clearInterval(tick); clearInterval(checkpoint); todos?.close(); await notifications.close(); clearTimeout(rosterTimer); const dictationClosed = Promise.all([dictate?.close(), voicePreviews?.close(), mcpHttpMeter.flush().catch(() => {})]); schedules.close(); controls.close();
   for (const ws of wss.clients) { stream.disconnected(ws); ws.close(1001, "Office stopping"); }
   wss.close(); server.close(); await dictationClosed; await tokenUsage.close(); await terminal.close(); await runtime.close(); process.exitCode = code;
 }
@@ -923,6 +961,7 @@ runtime.start().then(() => {
     console.warn("Could not restore Office runtime:", error.message);
   });
   server.listen(listenPort, "127.0.0.1", () => {
+    boundPort = server.address()?.port || listenPort;
     schedules.start();
     void restoredSessionStates.then(() => { if (!stopping && !reservation.held) return delegation.flush(); }).catch(error => console.warn("Office Inbox restore:", error.message));
     if (native) console.log(`[office-codex] Configuration discovered: ${native.profile.rules.filter(r => r.status === "shared").length} shared rule files, ${native.profile.defaults.length} inherited defaults`);

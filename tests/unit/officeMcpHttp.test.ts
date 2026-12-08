@@ -1,0 +1,446 @@
+// @vitest-environment node
+import { EventEmitter } from "node:events";
+import fs from "node:fs";
+import http from "node:http";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { spawn } from "node:child_process";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+const require = createRequire(import.meta.url);
+const {
+  createOfficeMcpHttpHandler,
+  isLoopbackAddress,
+  parseBearerToken,
+} = require("../../server/office-mcp-http");
+const { createGatewayClient } = require("../../server/office-todo-mcp");
+const gatewayScript = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../server/codex-office-gateway.js");
+
+const cleanupDirs: string[] = [];
+const cleanupServers: http.Server[] = [];
+
+afterEach(async () => {
+  while (cleanupServers.length) {
+    const srv = cleanupServers.pop()!;
+    await new Promise<void>(resolve => srv.close(() => resolve()));
+  }
+  while (cleanupDirs.length) {
+    fs.rmSync(cleanupDirs.pop()!, { recursive: true, force: true });
+  }
+});
+
+function invokeMockHandler(
+  handler: (req: unknown, res: unknown) => Promise<void>,
+  {
+    method = "POST",
+    remoteAddress = "127.0.0.1",
+    headers = {} as Record<string, string>,
+    body = "",
+  } = {},
+) {
+  const req = Object.assign(new EventEmitter(), {
+    method,
+    url: "/mcp",
+    headers,
+    socket: { remoteAddress },
+    resume: vi.fn(),
+  });
+  let status = 0;
+  let responseHeaders: Record<string, string> = {};
+  let responseBody = "";
+  const res = {
+    writableEnded: false,
+    writeHead(code: number, hdrs: Record<string, string> = {}) {
+      status = code;
+      responseHeaders = hdrs;
+      return res;
+    },
+    end(chunk = "") {
+      responseBody += chunk;
+      res.writableEnded = true;
+    },
+  };
+  const promise = handler(req, res);
+  if (body) req.emit("data", Buffer.from(body, "utf8"));
+  req.emit("end");
+  return promise.then(() => ({ status, headers: responseHeaders, body: responseBody }));
+}
+
+describe("office-mcp-http unit contract", () => {
+  it("validates loopback addresses and Bearer headers strictly", () => {
+    expect(isLoopbackAddress("127.0.0.1")).toBe(true);
+    expect(isLoopbackAddress("::1")).toBe(true);
+    expect(isLoopbackAddress("::ffff:127.0.0.1")).toBe(true);
+    expect(isLoopbackAddress("10.0.0.2")).toBe(false);
+    expect(isLoopbackAddress(undefined)).toBe(false);
+
+    expect(parseBearerToken("Bearer abc_123-xyz")).toBe("abc_123-xyz");
+    expect(parseBearerToken("bearer token-1")).toBe("token-1");
+    expect(parseBearerToken("Basic dXNlcjpwYXNz")).toBeNull();
+    expect(parseBearerToken("Bearer a b")).toBeNull();
+    expect(parseBearerToken("")).toBeNull();
+    expect(parseBearerToken(undefined)).toBeNull();
+  });
+
+  it("rejects non-loopback sockets and cross-origin browser requests with 403", async () => {
+    const resolveActor = vi.fn(() => "actor-1");
+    const handler = createOfficeMcpHttpHandler({ resolveActor, dispatch: vi.fn() });
+
+    const nonLoopback = await invokeMockHandler(handler, {
+      remoteAddress: "192.168.1.50",
+      headers: { authorization: "Bearer valid-tok" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }),
+    });
+    expect(nonLoopback.status).toBe(403);
+    expect(resolveActor).not.toHaveBeenCalled();
+
+    const withOrigin = await invokeMockHandler(handler, {
+      remoteAddress: "127.0.0.1",
+      headers: { authorization: "Bearer valid-tok", origin: "http://evil.example" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }),
+    });
+    expect(withOrigin.status).toBe(403);
+    expect(resolveActor).not.toHaveBeenCalled();
+  });
+
+  it("rejects missing, malformed, unknown, or revoked tokens with 401 before dispatching", async () => {
+    const actors = new Map([["good-token", "actor-1"]]);
+    const handleFrame = vi.fn();
+    const handler = createOfficeMcpHttpHandler({
+      resolveActor: (token: string) => actors.get(token),
+      dispatch: vi.fn(),
+      handleFrame,
+    });
+
+    const badHeaders: Array<Record<string, string>> = [
+      {},
+      { authorization: "Basic Zm9v" },
+      { authorization: "Bearer stale-token" },
+    ];
+    for (const headers of badHeaders) {
+      const res = await invokeMockHandler(handler, {
+        headers,
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize" }),
+      });
+      expect(res.status).toBe(401);
+    }
+
+    actors.delete("good-token");
+    const revoked = await invokeMockHandler(handler, {
+      headers: { authorization: "Bearer good-token" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize" }),
+    });
+    expect(revoked.status).toBe(401);
+    expect(handleFrame).not.toHaveBeenCalled();
+  });
+
+  it("handles GET (405), DELETE (204), notifications (202), malformed JSON (400), and oversize body (413)", async () => {
+    const handler = createOfficeMcpHttpHandler({
+      resolveActor: (token: string) => (token === "tok" ? "actor-1" : null),
+      dispatch: vi.fn(),
+      maxBodyBytes: 128,
+    });
+    const auth = { authorization: "Bearer tok" };
+
+    const getRes = await invokeMockHandler(handler, { method: "GET", headers: auth });
+    expect(getRes.status).toBe(405);
+    expect(getRes.headers.Allow).toBe("POST, DELETE");
+
+    const delRes = await invokeMockHandler(handler, { method: "DELETE", headers: auth });
+    expect(delRes.status).toBe(204);
+    expect(delRes.body).toBe("");
+
+    const notifRes = await invokeMockHandler(handler, {
+      headers: auth,
+      body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized", params: {} }),
+    });
+    expect(notifRes.status).toBe(202);
+    expect(notifRes.body).toBe("");
+
+    const badJson = await invokeMockHandler(handler, { headers: auth, body: "{bad" });
+    expect(badJson.status).toBe(400);
+    expect(JSON.parse(badJson.body).error.code).toBe(-32700);
+
+    const badFrame = await invokeMockHandler(handler, { headers: auth, body: JSON.stringify([1, 2]) });
+    expect(badFrame.status).toBe(400);
+    expect(JSON.parse(badFrame.body).error.code).toBe(-32600);
+
+    const tooLarge = await invokeMockHandler(handler, { headers: auth, body: "x".repeat(256) });
+    expect(tooLarge.status).toBe(413);
+  });
+
+  it("passes backend: 'antigravity' and verify: null to office-todo-mcp handle and returns -32601 on unknown methods", async () => {
+    const observedOptions: unknown[] = [];
+    const dispatch = vi.fn(async (_actor: string, _cred: string, method: string) => {
+      if (method === "todo.list") return { todos: [], counts: {} };
+      throw new Error("unexpected method " + method);
+    });
+    const { handle } = require("../../server/office-todo-mcp");
+    const spyHandle = vi.fn((frame: unknown, opts: unknown) => {
+      observedOptions.push(opts);
+      return handle(frame, opts);
+    });
+    const handler = createOfficeMcpHttpHandler({
+      resolveActor: (token: string) => (token === "tok" ? "actor-1" : null),
+      dispatch,
+      handleFrame: spyHandle,
+    });
+    const auth = { authorization: "Bearer tok" };
+
+    // server/discover is probed by agy acp before initialize and expects JSON-RPC -32601 fallback
+    const discover = await invokeMockHandler(handler, {
+      headers: auth,
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "server/discover", params: {} }),
+    });
+    expect(discover.status).toBe(200);
+    expect(JSON.parse(discover.body)).toEqual({
+      jsonrpc: "2.0",
+      id: 1,
+      error: { code: -32601, message: "Method not found" },
+    });
+
+    const init = await invokeMockHandler(handler, {
+      headers: auth,
+      body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "initialize", params: { protocolVersion: "2025-11-25" } }),
+    });
+    expect(init.status).toBe(200);
+    expect(JSON.parse(init.body).result.serverInfo).toEqual({ name: "office_tasks", version: "1" });
+
+    const callRes = await invokeMockHandler(handler, {
+      headers: auth,
+      body: JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "todo_list", arguments: {} } }),
+    });
+    expect(callRes.status).toBe(200);
+    const parsedCall = JSON.parse(callRes.body);
+    expect(parsedCall.result.isError).toBeUndefined();
+    expect(JSON.parse(parsedCall.result.content[0].text)).toEqual({ todos: [], counts: {} });
+    expect(dispatch).toHaveBeenCalledWith("actor-1", "tok", "todo.list", {});
+    expect(observedOptions.every(opt => (opt as { verify: unknown; backend: string }).verify === null && (opt as { backend: string }).backend === "antigravity")).toBe(true);
+  });
+});
+
+async function freePort(): Promise<number> {
+  return await new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      server.close(() => resolve(typeof address === "object" && address ? address.port : 0));
+    });
+    server.on("error", reject);
+  });
+}
+
+async function waitFor<T>(fn: () => Promise<T | null | false | undefined> | T | null | false | undefined, timeoutMs = 8000): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  let lastError: unknown = null;
+  while (Date.now() < deadline) {
+    try {
+      const value = await fn();
+      if (value) return value;
+    } catch (error) {
+      lastError = error;
+    }
+    await new Promise(resolve => setTimeout(resolve, 40));
+  }
+  throw lastError instanceof Error ? lastError : new Error("Timed out waiting for condition");
+}
+
+const fakeAgyScript = `#!/usr/bin/env node
+const fs = require("node:fs");
+const path = require("node:path");
+const rl = require("node:readline").createInterface({ input: process.stdin });
+const logFile = path.join(process.env.HOME, "acp.jsonl");
+const pidFile = path.join(process.env.HOME, "acp.pid");
+const log = entry => fs.appendFileSync(logFile, JSON.stringify(entry) + "\\n");
+let serial = 0;
+const pending = [];
+const configOptions = [
+  { id: "model", type: "select", currentValue: "neon", options: [{ value: "neon", name: "Neon" }] },
+  { id: "thought_level", type: "select", currentValue: "high", options: [{ value: "high", name: "High" }] },
+  { id: "mode", type: "select", currentValue: "auto", options: [{ value: "default", name: "Default" }, { value: "auto", name: "Auto" }] },
+];
+fs.writeFileSync(pidFile, String(process.pid));
+process.on("SIGUSR1", () => {
+  const next = pending.shift();
+  if (next) console.log(JSON.stringify({ jsonrpc: "2.0", id: next.id, result: { stopReason: "end_turn" } }));
+});
+rl.on("line", line => {
+  const frame = JSON.parse(line);
+  log({ method: frame.method, id: frame.id, params: frame.params });
+  if (frame.id === undefined) return;
+  if (frame.method === "initialize") {
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: frame.id, result: {
+      protocolVersion: 1,
+      agentCapabilities: { sessionCapabilities: { close: true, resume: true }, promptCapabilities: { image: true, embeddedContext: true } },
+    } }));
+    return;
+  }
+  if (frame.method === "session/new") {
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: frame.id, result: { sessionId: "agy-" + (++serial), configOptions } }));
+    return;
+  }
+  if (frame.method === "session/prompt") {
+    pending.push({ id: frame.id });
+    return;
+  }
+  console.log(JSON.stringify({ jsonrpc: "2.0", id: frame.id, result: {} }));
+});
+`;
+
+describe("codex-office-gateway Streamable HTTP /mcp integration", () => {
+  it("exposes HTTP mcpServers to Antigravity sessions, enforces auth/actor/active-turn checks, and drops stale tokens with 401", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "office-mcp-http-gw-"));
+    cleanupDirs.push(root);
+    const home = path.join(root, "home");
+    const dataDir = path.join(root, "data");
+    const workspace = path.join(root, "workspace");
+    fs.mkdirSync(home, { recursive: true });
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.mkdirSync(workspace, { recursive: true });
+
+    const fakeAgy = path.join(root, "fake-agy");
+    fs.writeFileSync(fakeAgy, fakeAgyScript, { mode: 0o755 });
+    const port = await freePort();
+    const token = "gw-http-mcp-token";
+    const child = spawn(process.execPath, [gatewayScript], {
+      env: {
+        ...process.env,
+        HOME: home,
+        NODE_ENV: "test",
+        CLAW3D_DATA_DIR: dataDir,
+        OPENCLAW_STATE_DIR: path.join(root, "studio"),
+        CLAW3D_OFFICE_DATA_DIR: path.join(dataDir, "office-runtime"),
+        CLAW3D_OFFICE_CODEX_HOME: path.join(dataDir, "office-runtime/codex"),
+        CLAW3D_UPLOAD_DIR: path.join(root, "uploads"),
+        CLAW3D_OFFICE_RUNTIME: "antigravity",
+        CLAW3D_OFFICE_AGY_BIN: fakeAgy,
+        CLAW3D_GATEWAY_TOKEN: token,
+        CODEX_ADAPTER_PORT: String(port),
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const client = createGatewayClient({ address: `ws://127.0.0.1:${port}`, token, timeoutMs: 8000 });
+    const acpLog = path.join(home, "acp.jsonl");
+    const readAcp = () => fs.existsSync(acpLog)
+      ? fs.readFileSync(acpLog, "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line))
+      : [];
+
+    try {
+      await waitFor(async () => {
+        const res = await fetch(`http://127.0.0.1:${port}/`);
+        return res.ok ? await res.json() : null;
+      });
+
+      const created = await client.call("session.create", { name: "MCP Worker", workspace, requestId: "create-mcp-worker" });
+      const threadId = created.threadId;
+
+      // Start a turn so session/new runs and activeTurnId is live
+      await client.call("session.send", { threadId, message: "hello", requestId: "req-mcp-1" });
+
+      const sessionNew = await waitFor(() =>
+        readAcp().find(entry => entry.method === "session/new" && (entry.params?.mcpServers?.length || 0) > 0),
+      );
+      expect(sessionNew.params.mcpServers).toHaveLength(1);
+      const mcpConfig = sessionNew.params.mcpServers[0];
+      expect(mcpConfig.type).toBe("http");
+      expect(mcpConfig.name).toBe("office_tasks");
+      expect(mcpConfig.url).toBe(`http://127.0.0.1:${port}/mcp`);
+      expect(mcpConfig.command).toBeUndefined();
+      expect(mcpConfig.headers).toEqual([{ name: "Authorization", value: expect.stringMatching(/^Bearer \S+$/) }]);
+
+      const authHeader = mcpConfig.headers[0].value as string;
+      const mcpPost = (body: unknown, auth = authHeader) => fetch(mcpConfig.url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(auth ? { Authorization: auth } : {}),
+        },
+        body: JSON.stringify(body),
+      });
+
+      // 1. Stale/invalid token immediately gets HTTP 401
+      const staleRes = await mcpPost({ jsonrpc: "2.0", id: 1, method: "initialize" }, "Bearer stale-invalid-token");
+      expect(staleRes.status).toBe(401);
+
+      // 2. OAuth protected resource probes get 404 (not Gateway health JSON)
+      const wellKnown = await fetch(`http://127.0.0.1:${port}/.well-known/oauth-protected-resource/mcp`);
+      expect(wellKnown.status).toBe(404);
+
+      // 3. Valid MCP lifecycle: initialize -> notifications/initialized -> tools/list -> tools/call
+      const initRes = await mcpPost({ jsonrpc: "2.0", id: 2, method: "initialize", params: { protocolVersion: "2025-11-25" } });
+      expect(initRes.status).toBe(200);
+      const initJson = await initRes.json();
+      expect(initJson.result.serverInfo).toEqual({ name: "office_tasks", version: "1" });
+
+      const notifRes = await mcpPost({ jsonrpc: "2.0", method: "notifications/initialized", params: {} });
+      expect(notifRes.status).toBe(202);
+
+      const listRes = await mcpPost({ jsonrpc: "2.0", id: 3, method: "tools/list", params: {} });
+      expect(listRes.status).toBe(200);
+      const listJson = await listRes.json();
+      expect(listJson.result.tools.some((t: { name: string }) => t.name === "todo_list")).toBe(true);
+
+      // 4. In-process tools/call works while turn is active
+      const todoListRes = await mcpPost({
+        jsonrpc: "2.0",
+        id: 4,
+        method: "tools/call",
+        params: { name: "todo_list", arguments: {} },
+      });
+      expect(todoListRes.status).toBe(200);
+      const todoListJson = await todoListRes.json();
+      expect(todoListJson.result.isError).toBeUndefined();
+      expect(Array.isArray(JSON.parse(todoListJson.result.content[0].text).todos)).toBe(true);
+
+      // 5. library_access succeeds via in-process { localAgent: true } context
+      const libRes = await mcpPost({
+        jsonrpc: "2.0",
+        id: 5,
+        method: "tools/call",
+        params: { name: "library_access", arguments: { actorId: threadId, scope: "company", action: "list" } },
+      });
+      expect(libRes.status).toBe(200);
+      const libJson = await libRes.json();
+      expect(libJson.result.isError).toBeUndefined();
+      expect(JSON.parse(libJson.result.content[0].text).method).toBe("GET");
+
+      // 6. Actor spoofing is rejected by active Office tool scope enforcement
+      const spoofRes = await mcpPost({
+        jsonrpc: "2.0",
+        id: 6,
+        method: "tools/call",
+        params: { name: "todo_organization", arguments: { actorId: "some-other-agent" } },
+      });
+      expect(spoofRes.status).toBe(200);
+      const spoofJson = await spoofRes.json();
+      expect(spoofJson.result.isError).toBe(true);
+      expect(spoofJson.result.content[0].text).toMatch(/outside the active Office tool scope/);
+
+      // 7. Finish the active turn -> subsequent tool calls must be rejected (no activeTurnId)
+      const acpPid = Number(fs.readFileSync(path.join(home, "acp.pid"), "utf8").trim());
+      process.kill(acpPid, "SIGUSR1");
+      await waitFor(async () => {
+        const snap = await client.call("session.attach", { threadId });
+        return !snap.activeTurnId ? snap : null;
+      });
+
+      const idleCallRes = await mcpPost({
+        jsonrpc: "2.0",
+        id: 7,
+        method: "tools/call",
+        params: { name: "todo_list", arguments: {} },
+      });
+      expect(idleCallRes.status).toBe(200);
+      const idleCallJson = await idleCallRes.json();
+      expect(idleCallJson.result.isError).toBe(true);
+      expect(idleCallJson.result.content[0].text).toMatch(/outside the active Office tool scope/);
+    } finally {
+      client.close();
+      child.kill("SIGTERM");
+      await new Promise(resolve => child.once("close", resolve));
+    }
+  }, 15000);
+});
