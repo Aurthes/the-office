@@ -19,13 +19,26 @@ function requiredText(value, name, limit = 200) {
   return value.trim();
 }
 
+const HOT_ANSWERS_LIMIT = 200;
+const HOT_ANSWERS_BATCH = 64;
+const HOT_SOURCES_LIMIT = 128;
+const HOT_SOURCES_BATCH = 64;
+const HOT_INPUTS_LIMIT = 128;
+const HOT_PENDING_LIMIT = 128;
+
 // Questions are semantic objects, separate from message provenance and tasks.
 // The agent declares/selects them; neither the latest input nor a running task
 // identifies the question an answer addresses. Full messages stay in Codex.
 class OfficeReplyContext {
   constructor(directory, options = {}) {
-    this.directory = path.join(directory, "reply-context"); this.questionDirectory = path.join(directory, "questions");
-    this.options = options; this.cache = new Map(); this.questionCache = new Map();
+    this.directory = path.join(directory, "reply-context");
+    this.archiveDirectory = path.join(this.directory, "archive");
+    this.questionDirectory = path.join(directory, "questions");
+    this.options = options;
+    this.cache = new Map();
+    this.archiveCache = new Map();
+    this.archivePresence = new Map();
+    this.questionCache = new Map();
   }
   read(id) {
     if (!/^[a-zA-Z0-9_-]{1,200}$/.test(id)) throw new Error("Invalid conversation identity");
@@ -48,12 +61,87 @@ class OfficeReplyContext {
     }
     return this.cache.get(id);
   }
+  archiveFile(id) { return path.join(this.archiveDirectory, `${id}.ndjson`); }
+  hasArchive(id) {
+    if (!this.archivePresence.has(id)) this.archivePresence.set(id, fs.existsSync(this.archiveFile(id)));
+    return this.archivePresence.get(id);
+  }
+  readArchive(id) {
+    if (!this.archiveCache.has(id)) {
+      const archived = { answers: Object.create(null), sources: Object.create(null) };
+      const file = this.archiveFile(id);
+      if (fs.existsSync(file)) {
+        const raw = fs.readFileSync(file, "utf8");
+        for (const line of raw.split("\n")) {
+          if (!line) continue;
+          try {
+            const entry = JSON.parse(line);
+            if (entry?.a && typeof entry.a === "object") Object.assign(archived.answers, entry.a);
+            if (entry?.s && typeof entry.s === "object") Object.assign(archived.sources, entry.s);
+          } catch { /* Ignore a truncated trailing line from an interrupted append. */ }
+        }
+      }
+      this.archiveCache.set(id, archived);
+    }
+    return this.archiveCache.get(id);
+  }
+  appendArchive(id, overflow) {
+    const file = this.archiveFile(id);
+    fs.mkdirSync(this.archiveDirectory, { recursive: true, mode: 0o700 });
+    fs.appendFileSync(file, JSON.stringify(overflow) + "\n", { mode: 0o600 });
+    this.archivePresence.set(id, true);
+    if (this.archiveCache.has(id)) {
+      const cached = this.archiveCache.get(id);
+      if (overflow.a) Object.assign(cached.answers, overflow.a);
+      if (overflow.s) Object.assign(cached.sources, overflow.s);
+    }
+  }
+  compact(id, data) {
+    let archivedAnswers = null;
+    const answerKeys = Object.keys(data.answers);
+    const answerSpill = answerKeys.length > HOT_ANSWERS_LIMIT + HOT_ANSWERS_BATCH
+      ? answerKeys.slice(0, answerKeys.length - HOT_ANSWERS_LIMIT) : [];
+    if (answerSpill.length) {
+      archivedAnswers = {};
+      for (const key of answerSpill) archivedAnswers[key] = data.answers[key];
+    }
+    const activeInputIds = new Set(data.turnId ? (data.inputs[data.turnId] || []) : []);
+    const sourceKeys = Object.keys(data.sources);
+    let archivedSources = null;
+    let sourceSpill = [];
+    if (sourceKeys.length > HOT_SOURCES_LIMIT + HOT_SOURCES_BATCH) {
+      const removable = sourceKeys.filter(key => !activeInputIds.has(key));
+      if (removable.length > HOT_SOURCES_LIMIT) {
+        sourceSpill = removable.slice(0, removable.length - HOT_SOURCES_LIMIT);
+        archivedSources = {};
+        for (const key of sourceSpill) archivedSources[key] = data.sources[key];
+      }
+    }
+    if (archivedAnswers || archivedSources) {
+      this.appendArchive(id, { ...(archivedAnswers ? { a: archivedAnswers } : {}), ...(archivedSources ? { s: archivedSources } : {}) });
+      for (const key of answerSpill) delete data.answers[key];
+      for (const key of sourceSpill) delete data.sources[key];
+    }
+    const inputKeys = Object.keys(data.inputs);
+    if (inputKeys.length > HOT_INPUTS_LIMIT) {
+      const removable = inputKeys.filter(key => key !== data.turnId);
+      for (const key of removable.slice(0, Math.max(0, removable.length - HOT_INPUTS_LIMIT))) delete data.inputs[key];
+    }
+    const pendingKeys = Object.keys(data.pending);
+    if (pendingKeys.length > HOT_PENDING_LIMIT) {
+      for (const key of pendingKeys.slice(0, pendingKeys.length - HOT_PENDING_LIMIT)) delete data.pending[key];
+    }
+  }
   atomic(file, value) {
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
     const temporary = `${file}.tmp`;
     fs.writeFileSync(temporary, JSON.stringify(value), { mode: 0o600 }); fs.renameSync(temporary, file);
   }
-  save(id) { this.atomic(path.join(this.directory, `${id}.json`), this.read(id)); }
+  save(id) {
+    const data = this.read(id);
+    this.compact(id, data);
+    this.atomic(path.join(this.directory, `${id}.json`), data);
+  }
   getQuestion(id) {
     if (!/^q-[a-f0-9-]{36}$/.test(id || "")) throw new Error("Choose an existing question ID");
     if (!this.questionCache.has(id)) {
@@ -134,6 +222,9 @@ class OfficeReplyContext {
         const source = definition.source;
         for (const field of ["threadId", "turnId", "itemId"]) requiredText(source[field], "source " + field);
         let actual = source.threadId === id ? data.sources[`${source.turnId}:${source.itemId}`] : null;
+        if (!actual && source.threadId === id && this.hasArchive(id)) {
+          actual = this.readArchive(id).sources[`${source.turnId}:${source.itemId}`] || null;
+        }
         if (!actual && this.options.source) actual = await this.options.source(source);
         if (!actual || controlText(actual.excerpt || "")) throw new Error("Choose an original user message, not a control prompt");
         sources = uniqueSources([...sources, actual]);
@@ -202,7 +293,7 @@ class OfficeReplyContext {
     if (!item.turnId || !["user", "assistant"].includes(item.role)) return;
     const data = this.read(id);
     if (item.role === "user") {
-      if (Object.values(data.inputs).some(ids => ids.includes(item.id))) return;
+      if ((data.inputs[item.turnId] || []).includes(item.id)) return;
       const pending = clientId && data.pending[clientId];
       if (pending) delete data.pending[clientId];
       data.turnId = item.turnId; (data.inputs[item.turnId] ||= []).push(item.id);
@@ -222,13 +313,23 @@ class OfficeReplyContext {
       }
     } else {
       if (Object.hasOwn(data.answers, item.id)) return;
+      if (item.turnId !== data.turnId && this.hasArchive(id) && Object.hasOwn(this.readArchive(id).answers, item.id)) return;
       data.answers[item.id] = this.current(id, item.turnId) || { questions: [] };
     }
     this.save(id);
   }
   decorate(id, messages) {
     const data = this.read(id);
-    return messages.map(item => item.role === "assistant" && data.answers[item.id] ? { ...item, replyContext: data.answers[item.id] } : item);
+    let archive;
+    return messages.map(item => {
+      if (item.role !== "assistant") return item;
+      let replyContext = data.answers[item.id];
+      if (!replyContext && this.hasArchive(id)) {
+        archive ||= this.readArchive(id);
+        replyContext = archive.answers[item.id];
+      }
+      return replyContext ? { ...item, replyContext } : item;
+    });
   }
 }
 

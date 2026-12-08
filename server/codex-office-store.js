@@ -22,15 +22,29 @@ const ACCESS = {
 };
 const missingRollout = error => /no rollout found|thread .* not found/i.test(error.message);
 
+const SETTLED_REFRESH_LIMIT = 16;
+const ACTIVE_REFRESH_STATUSES = new Set(["preparing", "uncertain", "continuing"]);
+const DEFAULT_COALESCE_MS = 50;
+
 // Office records only its own grouping, stable session IDs and Codex thread IDs.
 // Codex manages conversation persistence through RPC; no SQLite/JSONL reads.
 class CodexOfficeStore {
-  constructor(directory, client, changed = () => {}, isBusy = () => false, { defaultRuntimeProvider } = {}) {
+  constructor(directory, client, changed = () => {}, isBusy = () => false, { defaultRuntimeProvider, coalesceMs = DEFAULT_COALESCE_MS } = {}) {
     this.defaultRuntimeProvider = defaultRuntimeProvider;
+    this.coalesceMs = coalesceMs;
+    this._flushTimer = null;
+    this._dirty = false;
+    this._onExit = () => { try { this.flush(); } catch { /* best-effort flush on exit */ } };
     fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
-    this.file = path.join(directory, "office.json"); this.client = client; this.changed = changed; this.inflight = new Map(); this.mutableOperations = new Map(); this.starting = new Set(); this.isBusy = isBusy; this.settingsWaiters = new Map(); this.nativeSettings = new Map();
+    this.file = path.join(directory, "office.json"); this.requestsFile = path.join(directory, "office-requests.json"); this.client = client; this.changed = changed; this.inflight = new Map(); this.mutableOperations = new Map(); this.starting = new Set(); this.isBusy = isBusy; this.settingsWaiters = new Map(); this.nativeSettings = new Map();
     this.data = fs.existsSync(this.file) ? JSON.parse(fs.readFileSync(this.file, "utf8")) : { projects: [], sessions: [], requests: {} };
     if (!Array.isArray(this.data.projects) || !Array.isArray(this.data.sessions) || !this.data.requests) throw new Error("Invalid Office state; refusing to overwrite it");
+    const legacyInlineRequests = Object.keys(this.data.requests).length > 0;
+    const sidecarRequests = fs.existsSync(this.requestsFile) ? JSON.parse(fs.readFileSync(this.requestsFile, "utf8")) : null;
+    if (sidecarRequests && typeof sidecarRequests === "object" && !Array.isArray(sidecarRequests)) {
+      this.data.requests = { ...this.data.requests, ...sidecarRequests };
+    }
+    this._requestsNeedMigration = legacyInlineRequests;
     for (const session of this.data.sessions) if (session.status === "running") session.status = "unknown";
   }
   conversationVersion(id) { return conversationVersion(this.get(id)); }
@@ -38,7 +52,61 @@ class CodexOfficeStore {
   nativeForTurn(row, turnId) { return forTurn(row, turnId); }
   assertMutable(id) { if (this.refreshFence?.(id)) throw Object.assign(new Error("Session refresh is preparing. Nothing was sent; keep your draft and try after it finishes."), { code: "SESSION_REFRESHING" }); }
   get ready() { return this.client?.ready === true; }
-  save({ durable = false } = {}) { const temporary = this.file + ".tmp"; fs.writeFileSync(temporary, JSON.stringify(this.data, null, 2) + "\n", { mode: 0o600, ...(durable ? { flush: true } : {}) }); fs.renameSync(temporary, this.file); try { this.changed(); } catch { /* A committed record is not undone by a failed UI notification. */ } }
+  saveRequests({ durable = false } = {}) {
+    const temporary = this.requestsFile + ".tmp";
+    fs.writeFileSync(temporary, JSON.stringify(this.data.requests), { mode: 0o600, ...(durable ? { flush: true } : {}) });
+    fs.renameSync(temporary, this.requestsFile);
+    this._requestsNeedMigration = false;
+  }
+  pruneSessionBloat() {
+    for (const row of this.data.sessions) {
+      if (!row.refreshOperations || typeof row.refreshOperations !== "object") continue;
+      const settled = [];
+      for (const [id, op] of Object.entries(row.refreshOperations)) {
+        if (!op || ACTIVE_REFRESH_STATUSES.has(op.status)) continue;
+        if (Object.hasOwn(op, "originContext")) delete op.originContext;
+        settled.push(id);
+      }
+      if (settled.length > SETTLED_REFRESH_LIMIT) {
+        for (const id of settled.slice(0, settled.length - SETTLED_REFRESH_LIMIT)) delete row.refreshOperations[id];
+      }
+    }
+  }
+  writeNow({ durable = false } = {}) {
+    if (this._flushTimer) { clearTimeout(this._flushTimer); this._flushTimer = null; process.removeListener("exit", this._onExit); }
+    this._dirty = false;
+    if (this._requestsNeedMigration) this.saveRequests({ durable });
+    this.pruneSessionBloat();
+    const temporary = this.file + ".tmp";
+    fs.writeFileSync(temporary, JSON.stringify({ ...this.data, requests: {} }), { mode: 0o600, ...(durable ? { flush: true } : {}) });
+    fs.renameSync(temporary, this.file);
+  }
+  save({ durable = false, defer = false } = {}) {
+    if (defer && !durable && this.coalesceMs > 0) {
+      this._dirty = true;
+      if (!this._flushTimer) {
+        process.once("exit", this._onExit);
+        this._flushTimer = setTimeout(() => {
+          this._flushTimer = null;
+          process.removeListener("exit", this._onExit);
+          if (!this._dirty) return;
+          try { if (fs.existsSync(path.dirname(this.file))) this.writeNow(); else this._dirty = false; }
+          catch (error) { if (error?.code !== "ENOENT") throw error; this._dirty = false; }
+        }, this.coalesceMs);
+        this._flushTimer.unref?.();
+      }
+    } else {
+      this.writeNow({ durable });
+    }
+    try { this.changed(); } catch { /* A committed record is not undone by a failed UI notification. */ }
+  }
+  flush({ durable = false } = {}) {
+    if (this._dirty || durable) this.writeNow({ durable });
+  }
+  close() {
+    this.flush();
+    if (this._flushTimer) { clearTimeout(this._flushTimer); this._flushTimer = null; process.removeListener("exit", this._onExit); }
+  }
   mutation(id, action) {
     this.assertMutable(id);
     const token = Symbol(), active = this.mutableOperations.get(id) || new Set(); this.mutableOperations.set(id, active); active.add(token);
@@ -61,10 +129,12 @@ class CodexOfficeStore {
   once(input, action) {
     const id = input.requestId;
     if (typeof id !== "string" || !id || id.length > 128 || ["__proto__", "constructor", "prototype"].includes(id)) throw new Error("An operation ID is required");
-    const hash = JSON.stringify(input), previous = this.data.requests[id];
-    if (previous) { if (previous.hash !== hash) throw new Error("Operation ID conflict"); if (previous.result) return Promise.resolve(previous.result); throw new Error("This operation was submitted; check the result before retrying"); }
-    this.data.requests[id] = { hash }; this.save();
-    return Promise.resolve().then(action).then(result => { this.data.requests[id].result = result; const keys = Object.keys(this.data.requests); for (const key of keys.slice(0, Math.max(0, keys.length - 128))) delete this.data.requests[key]; this.save(); return result; });
+    const rawInput = JSON.stringify(input);
+    const hash = "sha256:" + crypto.createHash("sha256").update(rawInput).digest("hex");
+    const previous = this.data.requests[id];
+    if (previous) { if (previous.hash !== hash && previous.hash !== rawInput) throw new Error("Operation ID conflict"); if (previous.result) return Promise.resolve(previous.result); throw new Error("This operation was submitted; check the result before retrying"); }
+    this.data.requests[id] = { hash }; this.saveRequests();
+    return Promise.resolve().then(action).then(result => { this.data.requests[id].result = result; const keys = Object.keys(this.data.requests); for (const key of keys.slice(0, Math.max(0, keys.length - 128))) delete this.data.requests[key]; this.saveRequests(); this.save(); return result; });
   }
   folders(input) {
     const values = input.rootPaths ?? (input.workspace ? [input.workspace] : null);
@@ -517,7 +587,7 @@ class CodexOfficeStore {
             row.status = status; row.turnStatus = turnStatus; row.lastTurnId = turn?.id || null; row.completionKey = completionKey; updated = true;
           }
         }
-        if (updated) this.save();
+        if (updated) this.save({ defer: true });
         return result;
       }
       catch (error) {
@@ -551,8 +621,8 @@ class CodexOfficeStore {
     if (!row || row.revertedTurnIds?.includes(p.turnId || p.turn?.id)) return null;
     if (["item/started", "item/completed"].includes(frame.method)) this.observeQueuedInput(row, p.item, p.turnId);
     if (frame.method === "thread/reverted") this.reverted(row.id);
-    if (frame.method === "turn/started") { row.codexRuntimeVersion = this.runtimeVersion?.() || row.codexRuntimeVersion; row.hasTurns = true; row.status = "running"; row.turnStatus = "inProgress"; row.lastTurnId = p.turn.id; row.completionKey = null; row.updatedAt = Date.now(); this.save(); }
-    if (frame.method === "turn/completed") { row.status = sessionStatus({ active: false, turnStatus: p.turn.status }); row.turnStatus = p.turn.status; row.lastTurnId = p.turn.id; row.updatedAt = Date.now(); row.completionKey = p.turn.status === "completed" ? p.turn.id : null; this.save({ durable: this.settleQueuedTurn(row, p.turn.id, p.turn.status) }); }
+    if (frame.method === "turn/started") { row.codexRuntimeVersion = this.runtimeVersion?.() || row.codexRuntimeVersion; row.hasTurns = true; row.status = "running"; row.turnStatus = "inProgress"; row.lastTurnId = p.turn.id; row.completionKey = null; row.updatedAt = Date.now(); this.save({ defer: true }); }
+    if (frame.method === "turn/completed") { row.status = sessionStatus({ active: false, turnStatus: p.turn.status }); row.turnStatus = p.turn.status; row.lastTurnId = p.turn.id; row.updatedAt = Date.now(); row.completionKey = p.turn.status === "completed" ? p.turn.id : null; const durable = this.settleQueuedTurn(row, p.turn.id, p.turn.status); this.save(durable ? { durable: true } : { defer: true }); }
     if (frame.method === "item/completed" && ["agentMessage", "userMessage"].includes(p.item?.type)) {
       const previous = row.pendingQuestions || [], pending = pendingAfterItem(previous, p.item);
       if (pending !== previous) { row.pendingQuestions = pending; this.save(); }
