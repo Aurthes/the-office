@@ -11,6 +11,7 @@ const { PURPOSES, userUsage, sampleUsageOf, isSample, purposeOf, purposeSummary,
 const { PRICING, estimateResponseCost, emptyCostSummary, addCost } = require("./office-token-pricing");
 const { dictationUsageOf, nativeMetadata } = require("./office-usage-adapters");
 const isDictation = row => row.source?.kind === "dictation";
+const DICTATION_PROVIDERS = ["openaiApi", "chatgptSubscription", "geminiApi"];
 const responseKeys = row => isDictation(row) ? [`dictation:${row.providerKind}:attempt:${row.attemptId}`, ...(row.providerRequestId ? [`dictation:${row.providerKind}:request:${row.providerRequestId}`] : [])] : [`codex:${row.responseId}`];
 const yieldLoop = () => new Promise(resolve => setImmediate(resolve));
 const VERSION = "0.166.0", FORMAT = 1, DAY = 86400000;
@@ -263,7 +264,7 @@ class OfficeTokenUsage {
             const usage = dictation ? dictationUsageOf(row) : sample ? enrichedSample || sampleUsageOf({ inputTokens: row.usage?.input, cachedInputTokens: row.usage?.cachedInput, outputTokens: row.usage?.output })
               : usageOf({ input_tokens: row.usage?.input, cached_input_tokens: row.usage?.cachedInput, cache_write_input_tokens: row.usage?.cacheWriteInput, output_tokens: row.usage?.output, reasoning_output_tokens: row.usage?.reasoningOutput, total_tokens: row.usage?.total });
             if ((!dictation && !id(row.responseId)) || (!id(row.officeAgentId) && !(row.officeAgentId === null && ["parentThread", "officeRuntimeHelper"].includes(row.ownershipBasis))) || !Number.isFinite(Date.parse(row.observedAt)) || utcDay(row.observedAt) !== day || row.source?.version !== VERSION || !usage
-              || (dictation ? !id(row.attemptId) || row.providerRequestId != null && !id(row.providerRequestId) || !["openaiApi", "chatgptSubscription"].includes(row.providerKind) || !id(row.officeAgentId) || row.nativeThreadId !== null || row.turnId !== null : sample ? row.nativeThreadId !== null || row.turnId !== null || !id(row.contextNativeThreadId) || !id(row.sourceTurnId)
+              || (dictation ? !id(row.attemptId) || row.providerRequestId != null && !id(row.providerRequestId) || !DICTATION_PROVIDERS.includes(row.providerKind) || !id(row.officeAgentId) || row.nativeThreadId !== null || row.turnId !== null : sample ? row.nativeThreadId !== null || row.turnId !== null || !id(row.contextNativeThreadId) || !id(row.sourceTurnId)
                 : !id(row.nativeThreadId) || !id(row.turnId) || ![undefined, "nativeRollout"].includes(row.source?.kind))) throw new Error("Invalid row");
             row.usage = usage;
             row.sourceKinds = Array.isArray(row.sourceKinds) ? [...new Set(row.sourceKinds.filter(kind => ["nativeRollout", "threadSample", "dictation"].includes(kind)))] : [row.source?.kind || "nativeRollout"];
@@ -632,7 +633,7 @@ class OfficeTokenUsage {
       this.bindings[key] = { ...previous, activities: [...activities, { itemId: value.itemId, type: value.type }] };
     }
     for (const value of this.dictationQueue.splice(0)) {
-      if (!this.sessions().some(s => s.id === value.officeAgentId) || !value.attemptId || !["openaiApi", "chatgptSubscription"].includes(value.providerKind) || !dictationUsageOf(value)) { this.gap("invalidDictationUsage"); continue; }
+      if (!this.sessions().some(s => s.id === value.officeAgentId) || !value.attemptId || !DICTATION_PROVIDERS.includes(value.providerKind) || !dictationUsageOf(value)) { this.gap("invalidDictationUsage"); continue; }
       if (!this.add({ ...value, nativeThreadId: null, turnId: null, rootTurnId: null, responseId: null, sourceTurnId: null,
         configuredEffort: null, modelBasis: "requestConfiguration", totalBasis: value.usage.total === null ? "unknown" : "reported", source: { kind: "dictation", version: VERSION }, conflict: false })) this.gap("dictationStorageLimit");
     }

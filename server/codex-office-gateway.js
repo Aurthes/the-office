@@ -30,6 +30,7 @@ const { OfficeLocalTerminal } = require("./office-local-terminal");
 const { TERMINAL_BROWSER_HEADER, isTerminalBrowser } = require("./office-terminal-browser");
 const { CodexOfficeVoice } = require("./codex-office-voice");
 const { createOfficeDictation } = require("./office-model-services");
+const { createOfficeGoogleDictation } = require("./office-google-dictation");
 const { createOfficeVoicePreviews } = require("./office-voice-previews");
 const { CodexSessionPredictions } = require("./codex-session-predictions");
 const { readAiCenter } = require("./ai-center");
@@ -85,7 +86,7 @@ function officeDirectory() {
 }
 const directory = officeDirectory();
 const replyContext = new OfficeReplyContext(directory);
-const clients = new Set(); let seq = 0, rosterTimer, stopping = false, controls, stream, store, workspace, terminal, voice, login, schedules, composer, todos, dictate, delegation, tokenUsage, delivery, refresh, bufferRefresh, maintenanceRefresh;
+const clients = new Set(); let seq = 0, rosterTimer, stopping = false, controls, stream, store, workspace, terminal, voice, login, schedules, composer, todos, codexDictate, googleDictate, delegation, tokenUsage, delivery, refresh, bufferRefresh, maintenanceRefresh;
 let restoredSessionStates = Promise.resolve(), native;
 const versions = new Map();
 const userSends = new OfficeUserSends(directory, { generation: () => native?.scopeGeneration, changed: (id, change) => {
@@ -138,7 +139,7 @@ const openCodex = () => new (require("./codex-office-client").CodexOfficeClient)
   }
   if (["account/login/completed", "account/updated"].includes(frame.method)) accountContext.invalidate();
   if (frame.method === "account/login/completed") { login = null; features.accountVersion++; store.defaultModel = null; for (const state of controls.states.values()) state.version++; stream.refresh(); broadcast("office.account", { changed: true, success: frame.params.success, error: frame.params.error }); }
-  if (["account/login/completed", "account/updated"].includes(frame.method)) dictate?.refresh({ reset: true });
+  if (["account/login/completed", "account/updated"].includes(frame.method)) codexDictate?.refresh({ reset: true });
   if (frame.method === "account/login/completed") setImmediate(() => void delivery?.flush());
   if (composer?.handleToolCall(frame)) return;
   runtime.handle("codex", frame);
@@ -227,7 +228,8 @@ function openSelectedRuntime(provider) {
       queuedReceipt: (id, requestId) => delivery.receiptFor(id, requestId),
       maintenanceHeld: id => reservation.held || Boolean(maintenanceRefresh?.held(id)),
       canRetry: async id => !reservation.held && !stopping && runtime.backend === "antigravity" && runtime.forId(id).ready() && !store.isBusy(id) && !store.pendingQuestions(id).length,
-      resumed: id => setImmediate(() => delivery?.notify(id)) });
+      resumed: id => setImmediate(() => delivery?.notify(id)),
+      dictationStatus: () => googleDictate?.status() || { dictation: false, dictationReason: null, dictationRetryAt: null } });
   }
   native = openCodex(); native.reservation = reservation; store.client = native; refresh.native = native; workspace.client = native;
   accountContext = new CodexOfficeAccount(native);
@@ -261,6 +263,8 @@ const runtime = new OfficeSessionRuntime(store, selectedBackend, openSelectedRun
       versions.set(id, adapter.native.identity.version);
       tokenUsage.setRuntimeVersion(adapter.native.identity.version);
     }
+    if (id === "antigravity") googleDictate?.refresh();
+    if (id === "codex") codexDictate?.refresh();
     if (runtime.switched) {
       void Promise.resolve(adapter.restore?.(() => stopping) ?? adapter.recoverAll?.()).then(() => changed())
         .catch(error => console.warn(`Could not recover ${id} sessions:`, error.message));
@@ -841,7 +845,7 @@ const methods = {
     return { pending: true };
   },
   "models.list": async () => ({ models: (await requireCodex().call("model/list", {})).data.map(m => ({ id: m.model, name: m.displayName, provider: "openai" })) }),
-  "status": async () => ({ runtime: "Office", runtimeProviders: runtime.providers(), readOnly: false, features, sessions: { recent: store.list().map(r => ({ key: key(r.id), updatedAt: r.updatedAt })) } }),
+  "status": async () => ({ runtime: "Office", runtimeProviders: runtime.providers(), readOnly: false, features: activeFeatures(), sessions: { recent: store.list().map(r => ({ key: key(r.id), updatedAt: r.updatedAt })) } }),
   "agents.files.get": async () => ({ file: { missing: true } }),
   "exec.approvals.get": async () => ({ file: { agents: {} } }),
 };
@@ -849,12 +853,26 @@ const voicePreviews = createOfficeVoicePreviews({ home: nativeHome,
   readVoices: async () => (await voice.choices()).voices,
   refreshAuth: () => native.call("account/read", { refreshToken: true }),
 });
-dictate = createOfficeDictation({ token, onUsage: value => tokenUsage.recordDictation(value), findThread: id => store.get(id),
-  dictationAllowed: id => runtime.capabilities(id).dictation !== false, home: nativeHome,
+function activeFeatures() {
+  if (runtime.backend === "antigravity") {
+    const googleStatus = googleDictate?.status() || { dictation: false, dictationReason: null, dictationRetryAt: null };
+    return { ...features, voice: false, composer: false, prediction: false, dictationHTTP: true, ...googleStatus };
+  }
+  return { ...features, voice: true, composer: true };
+}
+codexDictate = createOfficeDictation({ token, onUsage: value => tokenUsage.recordDictation(value), findThread: id => store.get(id),
+  dictationAllowed: id => runtime.backend === "codex" && runtime.providerOf(id) === "codex" && runtime.capabilities(id).dictation !== false, home: nativeHome,
   refreshAuth: () => native.call("account/read", { refreshToken: true }),
   onStatus: status => {
     Object.assign(features, status);
     for (const state of controls.states.values()) state.version++;
+    stream.refresh();
+  },
+});
+googleDictate = createOfficeGoogleDictation({ token, directory, onUsage: value => tokenUsage.recordDictation(value), findThread: id => store.get(id),
+  dictationAllowed: id => runtime.backend === "antigravity" && runtime.providerOf(id) === "antigravity" && runtime.forId(id).ready(),
+  onStatus: () => {
+    runtime.records.get("antigravity")?.adapter?.refreshFeatures?.();
     stream.refresh();
   },
 });
@@ -890,12 +908,29 @@ const server = http.createServer((req, res) => {
     return res.end(JSON.stringify({ error: "Not Found" }));
   }
   if (req.method === "POST" && pathname === "/dictation") {
-    if (dictate) return void dictate(req, res);
-    res.writeHead(409, { "Content-Type": "application/json" });
+    const given = Buffer.from(req.headers.authorization || ""), expected = Buffer.from("Bearer " + token);
+    if (given.length !== expected.length || !crypto.timingSafeEqual(given, expected)) {
+      res.writeHead(401, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+      return res.end(JSON.stringify({ error: "Authentication required Recording kept." }));
+    }
+    let provider;
+    try {
+      provider = runtime.providerOf(new URL(req.url, "http://localhost").searchParams.get("threadId"));
+    } catch {
+      res.writeHead(404, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+      return res.end(JSON.stringify({ error: "Session not found or archived. Recording kept." }));
+    }
+    if (runtime.backend !== provider) {
+      res.writeHead(409, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+      return res.end(JSON.stringify({ error: "Dictation is unavailable for this conversation. Recording kept." }));
+    }
+    const handler = provider === "antigravity" ? googleDictate : provider === "codex" ? codexDictate : null;
+    if (handler) return void handler(req, res);
+    res.writeHead(409, { "Content-Type": "application/json", "Cache-Control": "no-store" });
     return res.end(JSON.stringify({ error: "Dictation is unavailable for this Office backend. Recording kept." }));
   }
   const { rules, defaults, warnings, skillRoots } = native?.profile || { rules: [], defaults: [], warnings: [], skillRoots: [] };
-  res.writeHead(runtime.ready() ? 200 : 503, { "Content-Type": "application/json" }); res.end(JSON.stringify({ ok: runtime.ready(), backendVersion: native?.identity?.version || null, backendReservation: reservation.value?.jobId || null, runtime: "Office", runtimeProviders: runtime.providers(), agents: store.list().length, readOnly: false, features, configuration: { rules, defaults, extraSkillRoots: skillRoots.length, warnings } }));
+  res.writeHead(runtime.ready() ? 200 : 503, { "Content-Type": "application/json" }); res.end(JSON.stringify({ ok: runtime.ready(), backendVersion: native?.identity?.version || null, backendReservation: reservation.value?.jobId || null, runtime: "Office", runtimeProviders: runtime.providers(), agents: store.list().length, readOnly: false, features: activeFeatures(), configuration: { rules, defaults, extraSkillRoots: skillRoots.length, warnings } }));
 });
 const wss = new WebSocketServer({ server, maxPayload: 256 * 1024 });
 wss.on("connection", (ws, req) => {
@@ -959,7 +994,7 @@ wss.on("connection", (ws, req) => {
 const checkpoint = setInterval(() => { try { todos.checkpoint(); } catch (error) { console.error("Could not save task timer:", error.message); } }, 15000); checkpoint.unref();
 const tick = setInterval(() => broadcast("tick", { ts: Date.now() }), 30000); tick.unref();
 async function close(code = 0) {
-  if (stopping) return; stopping = true; mcpActors.clear(); delivery?.close(); clearInterval(tick); clearInterval(checkpoint); todos?.close(); await notifications.close(); clearTimeout(rosterTimer); const dictationClosed = Promise.all([dictate?.close(), voicePreviews?.close(), mcpHttpMeter.flush().catch(() => {})]); schedules.close(); controls.close();
+  if (stopping) return; stopping = true; mcpActors.clear(); delivery?.close(); clearInterval(tick); clearInterval(checkpoint); todos?.close(); await notifications.close(); clearTimeout(rosterTimer); const dictationClosed = Promise.all([codexDictate?.close(), googleDictate?.close(), voicePreviews?.close(), mcpHttpMeter.flush().catch(() => {})]); schedules.close(); controls.close();
   for (const ws of wss.clients) { stream.disconnected(ws); ws.close(1001, "Office stopping"); }
   wss.close(); server.close(); await dictationClosed; await tokenUsage.close(); await terminal.close(); await runtime.close(); process.exitCode = code;
 }

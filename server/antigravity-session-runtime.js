@@ -29,7 +29,7 @@ const QUEUE_MODES = Object.freeze([
 const DEFAULT_QUEUE_MODE = "steer";
 const isQueueMode = value => value === "queue" || value === "steer";
 const stopReasons = new Set(["end_turn", "cancelled", "max_tokens", "max_turn_requests", "refusal"]);
-const features = Object.freeze({ dictation: false, dictationHTTP: false, voice: false,
+const features = Object.freeze({ dictation: false, dictationHTTP: true, dictationReason: null, dictationRetryAt: null, voice: false,
   prediction: false, composer: false, chatReferences: false });
 const imageMime = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg" };
 const textMime = { ".txt": "text/plain", ".md": "text/markdown" };
@@ -113,12 +113,12 @@ class AntigravitySessionRuntime {
   id = "antigravity";
   label = "Antigravity";
   templates = false;
-  constructor({ command, directory, store, publish, disconnected, mcpForSession, replyContext, taskScope, instructions, workContext, mcpServers = [], queueUser = null, hasQueued = null, queuedReceipt = null, maintenanceHeld = () => false, canRetry = null, resumed = null, retryDelayMs = RETRY_DELAY_MS, maxAutoRetries = MAX_AUTO_RETRIES }) {
+  constructor({ command, directory, store, publish, disconnected, mcpForSession, replyContext, taskScope, instructions, workContext, mcpServers = [], queueUser = null, hasQueued = null, queuedReceipt = null, maintenanceHeld = () => false, canRetry = null, resumed = null, dictationStatus = null, retryDelayMs = RETRY_DELAY_MS, maxAutoRetries = MAX_AUTO_RETRIES }) {
     this.command = command;
     this.directory = path.join(directory, "antigravity");
     this.store = store;
     this.publish = publish; this.disconnected = disconnected;
-    Object.assign(this, { mcpServers, mcpForSession, replyContext, taskScope, instructions, workContext, queueUser, hasQueued, queuedReceipt, maintenanceHeld, canRetry, resumed });
+    Object.assign(this, { mcpServers, mcpForSession, replyContext, taskScope, instructions, workContext, queueUser, hasQueued, queuedReceipt, maintenanceHeld, canRetry, resumed, dictationStatus });
     this.sessions = new Map();
     this.joined = new Map();
     this.byNative = new Map();
@@ -234,10 +234,22 @@ class AntigravitySessionRuntime {
   enabled() { return this.available(); }
   async start() { await this.client(); }
   ready() { return Boolean(this.wire && !this.wire.failure && this.agentCapabilities) && this.available(); }
+  readDictationStatus() {
+    const status = typeof this.dictationStatus === "function" ? this.dictationStatus() : this.dictationStatus;
+    return status ? {
+      dictation: Boolean(status.dictation),
+      dictationReason: status.dictationReason ?? null,
+      dictationRetryAt: status.dictationRetryAt ?? null,
+    } : { dictation: false, dictationReason: null, dictationRetryAt: null };
+  }
+  refreshFeatures() {
+    for (const state of this.sessions.values()) state.version++;
+  }
   capabilities() {
     const enabled = this.ready();
+    const dictation = this.readDictationStatus();
     return { send: enabled, stop: enabled, queue: enabled, approvals: enabled,
-      nativeConversationTools: false, subagents: true, queueWhenIdle: true, schedules: enabled, voice: false, dictation: false };
+      nativeConversationTools: false, subagents: true, queueWhenIdle: true, schedules: enabled, voice: false, dictation: enabled && dictation.dictation };
   }
   quota() {
     if (!this.settingsReady()) return { status: "unavailable" };
@@ -488,6 +500,8 @@ class AntigravitySessionRuntime {
       ...recoverySnapshot({ turnStatus: state.turnStatus, retry: this.scheduler.getRetry(id), recovery: state.recovery, maxAttempts: this.scheduler.maxAttempts }),
       items: this.replyContext.decorate(id, items).map(item => ({ ...item })), approvals: [...state.approvals.values()].slice(0, 2).map(({ ui }) => ui),
       approvalCount: state.approvals.size, features: { ...features,
+        ...this.readDictationStatus(),
+        dictationHTTP: true,
         attachments: Boolean(this.agentCapabilities?.promptCapabilities?.image || this.agentCapabilities?.promptCapabilities?.embeddedContext),
         attachmentTypes: this.attachmentTypes() } };
   }
