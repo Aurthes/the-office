@@ -200,7 +200,7 @@ class CodexSessionRefresh {
     let committed = false;
     try {
       if (!agy && !row.codexThreadId) return this.put(row, { ...op, status: "completed", noChange: true, finishedAt: this.now(), conversationVersion: version(row) });
-      const trigger = continuation ? { continuation, refreshPolicy: continuation.refreshPolicy, ...(admission ? { taskAdmission: admission } : {}) } : ["automatic", "task"].includes(p.mode) ? { requestId: p.triggerRequestId, sourceHash: p.triggerHash, nextScope: p.nextScope, ...(p.mode === "task" ? { taskAdmission: admission } : {}) } : null;
+      const trigger = continuation ? { continuation, refreshPolicy: continuation.refreshPolicy, ...(admission ? { taskAdmission: admission } : {}) } : ["automatic", "task"].includes(p.mode) ? { requestId: p.triggerRequestId, sourceHash: p.triggerHash, nextScope: p.nextScope, ...(p.mode === "task" ? { taskAdmission: admission, ...(admission?.refreshPolicy ? { refreshPolicy: admission.refreshPolicy } : {}) } : {}) } : null;
       const reasons = await this.blockers(row.id, trigger, true, p.mode);
       let snap = this.snapshot(row.id);
       if (snap.version !== p.expectedVersion || snap.stateRevision !== p.stateRevision) reasons.push("Reviewed State or conversation version changed");

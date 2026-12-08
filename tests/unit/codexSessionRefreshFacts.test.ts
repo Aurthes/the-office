@@ -68,7 +68,7 @@ it.each(["queued", "paused", "running", "review"])("manual preserves unfinished 
   expect(f.reasons(undefined, "manual")).toEqual([]);
   expect(f.reasons()).toEqual(["Current task responsibility in T251"]);
   expect(f.reasons(undefined, "message")).toEqual(["Current task responsibility in T251"]);
-  expect(f.reasons(undefined, "task")).toEqual([]);
+  expect(f.reasons(undefined, "task")).toEqual(status === "paused" ? [] : ["Current task responsibility in T251"]);
   expect(task).toEqual(before);
   f.deps.delivery.data.messages.report = { recipient: "worker", state: "pending" };
   expect(f.reasons(undefined, "manual")).toContain("An inbox message or task report is pending or unconfirmed");
