@@ -107,8 +107,9 @@ describe("Office pure-Google Gemini dictation handler", () => {
     });
     expect(fetcher).not.toHaveBeenCalled();
 
-    // Add private key file without restarting handler -> works on next request.
+    // Add private key file without restarting handler -> status() discovers it immediately without restart.
     f.writeKey("  file-gemini-key-123  \n");
+    expect(f.handler.status()).toEqual({ dictation: true, dictationReason: null, dictationRetryAt: null });
     const audio = Buffer.from("RIFF-wave-bytes");
     const ok = f.request(audio);
     await ok.run();

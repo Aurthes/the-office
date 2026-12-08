@@ -87,7 +87,7 @@ function createOfficeGoogleDictation({
 }) {
   const requests = new Set(), work = new Set();
   const resolvedKeyFile = keyFile || (directory ? path.join(directory, "gemini-api-key") : null);
-  let status, blockedUntil = 0, blockedError, blockedKeyHash = null, timer, closed = false, dispatcher;
+  let status, blockedUntil = 0, blockedError, blockedKeyHash = null, timer, closed = false, dispatcher, notifyingStatus = false;
 
   const failure = (message, httpStatus = 503, disable = false, retryMs = disable ? COOLDOWN_MS : 0) =>
     Object.assign(new Error(message), { httpStatus, disable, retryMs });
@@ -117,7 +117,13 @@ function createOfficeGoogleDictation({
 
   function publish(available, reason = null, retryAt = null) {
     const next = { dictation: available, dictationReason: reason, dictationRetryAt: retryAt };
-    if (!closed && JSON.stringify(next) !== JSON.stringify(status)) { status = next; onStatus(next); }
+    if (!closed && JSON.stringify(next) !== JSON.stringify(status)) {
+      status = next;
+      if (!notifyingStatus) {
+        notifyingStatus = true;
+        try { onStatus(next); } finally { notifyingStatus = false; }
+      }
+    }
   }
 
   function refresh({ reset = false } = {}) {
@@ -297,7 +303,10 @@ function createOfficeGoogleDictation({
   };
 
   handler.refresh = refresh;
-  handler.status = () => ({ ...status });
+  handler.status = () => {
+    refresh();
+    return { ...status };
+  };
   handler.close = () => {
     closed = true;
     clearTimeout(timer);
