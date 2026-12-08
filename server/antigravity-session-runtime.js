@@ -493,11 +493,12 @@ class AntigravitySessionRuntime {
   history(id, p = {}) {
     const row = this.store.get(id);
     const state = this.data(row), size = 40;
-    const end = p.cursor == null ? state.items.length : Number(p.cursor);
-    if (!Number.isSafeInteger(end) || end < 0 || end > state.items.length || (p.historyEpoch && state.epoch !== p.historyEpoch)) throw new Error("Invalid Antigravity history cursor");
+    const visible = state.items.filter(item => !item.inboxPending);
+    const end = p.cursor == null ? visible.length : Number(p.cursor);
+    if (!Number.isSafeInteger(end) || end < 0 || end > visible.length || (p.historyEpoch && state.epoch !== p.historyEpoch)) throw new Error("Invalid Antigravity history cursor");
     let start = end, bytes = 0;
-    while (start && end - start < size && bytes < 120_000) bytes += Buffer.byteLength(JSON.stringify(state.items[--start]));
-    return { threadId: row.id, historyEpoch: state.epoch, messages: this.decorateItems(row, state.items.slice(start, end)),
+    while (start && end - start < size && bytes < 120_000) bytes += Buffer.byteLength(JSON.stringify(visible[--start]));
+    return { threadId: row.id, historyEpoch: state.epoch, messages: this.decorateItems(row, visible.slice(start, end)),
       nextCursor: start ? String(start) : null, historyEnd: start ? undefined : "start" };
   }
   workActivity(state) {
@@ -512,7 +513,8 @@ class AntigravitySessionRuntime {
   }
   snapshot(id, since) {
     const row = this.store.get(id), state = this.data(row);
-    const changes = since > 0 ? state.items.filter(item => item.version > since).sort((a, b) => a.version - b.version) : state.items.slice(-4);
+    const visible = state.items.filter(item => !item.inboxPending);
+    const changes = since > 0 ? visible.filter(item => item.version > since).sort((a, b) => a.version - b.version) : visible.slice(-4);
     const items = changes.slice(0, 6);
     const hasMore = changes.length > items.length;
     const native = this.joinedSettings(id);
@@ -649,7 +651,7 @@ class AntigravitySessionRuntime {
         if (!meta.workSuppressed) turn.workMeta?.set(prior.id, { ...meta, workSuppressed: true });
       }
     }
-    const input = { id: `${turn.id}:${crypto.randomUUID()}`, turnId: turn.id, ...(!inbox ? { clientId: requestId, delivery: "sending" } : {}),
+    const input = { id: `${turn.id}:${crypto.randomUUID()}`, turnId: turn.id, ...(!inbox ? { clientId: requestId, delivery: "sending" } : { inboxPending: true }),
       role: "user", content: message, ...(attachments.length ? { attachments, assets } : {}), timestamp: startedAt, status: "inProgress", version: state.version + 1 };
     const operation = { input, order: ++turn.sequence, requestId, inbox, human, clientId, context, originalInputs, blocks, runtimeDispatch,
       confirm: null, reject: null, confirmed: false };
@@ -768,10 +770,13 @@ class AntigravitySessionRuntime {
           try { this.save(state); } catch {}
         }
       }
-      // The projection uses Office's dispatch ID to replace the Inbox card
-      // only after the corresponding live prompt result arrives.
-      if (operation.inbox) operation.input.clientId = operation.clientId || operation.requestId;
+      // Confirm inbox items once the corresponding live prompt result arrives
+      // (single-operation turns already confirm on the first live ACP frame).
       this.confirm(row, turn, operation);
+      if (operation.inbox && operation.input.inboxPending) {
+        delete operation.input.inboxPending;
+        operation.input.clientId = operation.clientId || operation.requestId;
+      }
       if (!turn.latest || operation.order > turn.latest.order) turn.latest = { order: operation.order, reason: result.stopReason };
     } catch (error) {
       failure = error;
@@ -804,7 +809,18 @@ class AntigravitySessionRuntime {
     if (!operation || operation.confirmed || !operation.binding) return;
     operation.confirmed = true;
     operation.runtimeDispatch?.onAccepted?.({ turnId: turn.id });
-    if (!operation.inbox) { delete operation.input.delivery; operation.input.version = ++this.data(row).version; }
+    const state = this.data(row);
+    if (operation.inbox) {
+      delete operation.input.inboxPending;
+      operation.input.clientId = operation.clientId || operation.requestId;
+      operation.input.version = ++state.version;
+      try { this.save(state); } catch {}
+      this.publish({ type: "sessionChanged", threadId: row.id });
+      this.publish({ type: "deliveryObserved", threadId: row.id, requestId: operation.requestId, receipt: { turnId: turn.id } });
+    } else {
+      delete operation.input.delivery;
+      operation.input.version = ++state.version;
+    }
     this.replyContext.record(row.id, operation.input, operation.requestId);
     const scope = operation.binding;
     const delivery = operation.context?.deliveries?.[0];

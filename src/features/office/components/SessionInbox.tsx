@@ -22,6 +22,7 @@ function inboxStatus(message: InboxMessage): { label: string; warn: boolean } {
     return { label: "Model receipt not confirmed · Do not resend", warn: true };
   }
   if (message.state === "pending") return { label: "Not yet submitted to the model", warn: true };
+  if (message.state === "sending") return { label: "Waiting for receipt…", warn: false };
   if (message.state === "queued") return { label: "Queued in Codex · Waiting to start", warn: true };
   if (message.state === "sent") return { label: "Native turn accepted", warn: true };
   return { label: "Model receipt not confirmed · Do not resend", warn: true };

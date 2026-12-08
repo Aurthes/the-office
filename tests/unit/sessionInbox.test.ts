@@ -72,6 +72,14 @@ it('keeps a matched receipt hidden when a transcript reload omits its native ite
  expect(screen.queryByLabelText('Received messages')).toBeNull();
 });
 
+it('shows Waiting for receipt instead of uncertain warning while a colleague message is in sending state',async()=>{
+ const call=vi.fn(async()=>({recipient:'target',messages:[{uid:'colleague-send',batchId:'delivery-1',message:'Forwarded request',sender:{source:'agent',name:'Office-Head'},state:'sending'}]}));
+ render(React.createElement(SessionInbox,{client:{call},threadId:'target',nativeClientIds:[]}));
+ await screen.findByText('Forwarded request');
+ expect(screen.getByText('Waiting for receipt…')).toBeVisible();
+ expect(screen.queryByText('Model receipt not confirmed · Do not resend')).toBeNull();
+});
+
 it('keeps uncertain model receipt explicit and never replays it',async()=>{
  const call=vi.fn(async()=>({recipient:'target',messages:[{uid:'unknown',message:'Saved input',state:'uncertain'}]}));
  render(React.createElement(SessionInbox,{client:{call},threadId:'target',nativeClientIds:[]}));
