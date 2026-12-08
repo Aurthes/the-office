@@ -1,6 +1,6 @@
 "use strict";
 const { taskOwnerId } = require("./office-todos");
-const { currentTasksByAgent } = require("../src/lib/office/current-task-responsibility");
+const { currentTasksByAgent, activeTasksByAgent } = require("../src/lib/office/current-task-responsibility");
 // Pure factual gates. Author declarations and explicit new-topic intent are
 // separate; no prose, timer, task-name or question-name classification.
 function refreshFacts({ store, controls, userSends, delivery, delegation, schedules, voice, workspace, todos, reservation, stopping }, id, trigger, mode = "automatic") {
@@ -20,6 +20,7 @@ function refreshFacts({ store, controls, userSends, delivery, delegation, schedu
   if (pending.some(m => m !== source && !sameIncomingTask(m) && !continuation?.allowsInbox(m))) add("An inbox message or task report is pending or unconfirmed");
   if (Object.values(delivery.data.batches).some(b => b.recipient === id && ["sending", "uncertain"].includes(b.state))) add("A native delivery receipt is unconfirmed");
   if (mode === "automatic" || mode === "message") reasons.push(...taskWorkReasons(todos, id, source, trigger, admission?.taskId));
+  else if (mode === "task") reasons.push(...activeTaskWorkReasons(todos, id, admission?.taskId));
   const checkpoint = store.get(id).refreshCheckpoint;
   if (mode === "automatic" && trigger && checkpoint?.closedScope?.kind === "task") {
     const scope = checkpoint.closedScope, task = todos.rows.get(scope.taskId), phase = task?.phases?.find(p => p.id === scope.phaseId);
@@ -42,4 +43,9 @@ function taskWorkReasons(todos, id, source, trigger, incomingTaskId) {
     .map(task => ({ ...task, ownerId: taskOwnerId(task) }));
   return (currentTasksByAgent(tasks).get(id) || []).map(task => `Current task responsibility in ${task.code}`);
 }
-module.exports = { refreshFacts, taskWorkReasons };
+function activeTaskWorkReasons(todos, id, incomingTaskId) {
+  const tasks = [...todos.rows.values()].filter(task => task.id !== incomingTaskId)
+    .map(task => ({ ...task, ownerId: taskOwnerId(task) }));
+  return (activeTasksByAgent(tasks).get(id) || []).map(task => `Current task responsibility in ${task.code}`);
+}
+module.exports = { refreshFacts, taskWorkReasons, activeTaskWorkReasons };

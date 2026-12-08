@@ -20,10 +20,13 @@ function taskContinuation(todos, id, incomingTaskId) {
     return { taskId: t.id, code: t.code, title: t.title, revision: source.revision, roles: t.roles || [], phases, waitingFor, source: `task://${t.id}`, next: "Read this task's current documentation and phase before resuming; preserve its recorded responsibilities." };
   }) };
 }
-function preserveTaskState({ todos, states, store, controls }, id, saved, incomingTaskId) {
+function preserveTaskState({ todos, states, store, controls, runtime }, id, saved, incomingTaskId) {
   const continuation = taskContinuation(todos, id, incomingTaskId), fingerprint = JSON.stringify(continuation);
-  if (continuation.tasks.length || saved.continuation) states.saveContinuation(id, { revision: saved.revision, continuation: { ...continuation,
-    ...(store && controls ? { historySource: { employeeId: id, conversationVersion: store.conversationVersion(id), turnId: controls.state(id).lastTurnId || null } } : {}) } });
+  if (continuation.tasks.length || saved.continuation) {
+    const turnId = store && (runtime || controls) ? (runtime?.state?.(id)?.lastTurnId ?? controls?.state?.(id)?.lastTurnId ?? null) : null;
+    states.saveContinuation(id, { revision: saved.revision, continuation: { ...continuation,
+      ...(store && (runtime || controls) ? { historySource: { employeeId: id, conversationVersion: store.conversationVersion(id), turnId } } : {}) } });
+  }
   return { valid: () => JSON.stringify(taskContinuation(todos, id, incomingTaskId)) === fingerprint };
 }
 module.exports = { taskContinuation, preserveTaskState };

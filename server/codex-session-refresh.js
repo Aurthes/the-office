@@ -6,17 +6,46 @@ const digest = value => crypto.createHash("sha256").update(JSON.stringify(value)
 const error = (message, code = "SESSION_REFRESH_INVALID") => Object.assign(new Error(message), { code });
 const identity = (value, name) => { if (typeof value !== "string" || !value || value.length > 100 || ["__proto__", "prototype", "constructor"].includes(value)) throw error(`A stable ${name} is required`); return value; };
 const terminal = status => ["completed", "failed", "interrupted"].includes(status);
+const currentNativeId = row => row?.runtimeProvider === "antigravity" ? (row.agyBinding || null) : (row?.codexThreadId || null);
+function sessionConversations(row) {
+  const list = conversations(row);
+  const nativeId = currentNativeId(row);
+  if (nativeId && (row.previousConversations || []).some(entry => entry.nativeThreadId === nativeId)) {
+    throw error("This employee's retained conversation directory is invalid; refresh is disabled");
+  }
+  if (nativeId && !list.some(entry => entry.current && entry.nativeThreadId === nativeId)) {
+    list.push({ version: version(row), nativeThreadId: nativeId, historyEpoch: row.historyEpoch || "0", current: true,
+      ...(row?.runtimeProvider === "antigravity" ? { provider: "antigravity" } : {}) });
+  }
+  return list;
+}
 class CodexSessionRefresh {
-  constructor({ store, native, controls, states, facts, context, admissionState = id => ({ stop: controls.state(id).inputStopVersion || 0, generation: native.scopeGeneration }), changed = () => {}, committed = () => {}, now = Date.now }) {
-    Object.assign(this, { store, native, controls, states, facts, context, admissionState, changed, committed, now });
+  constructor({ store, native, controls, runtime = null, states, facts, context, admissionState, changed = () => {}, committed = () => {}, now = Date.now }) {
+    const defaultAdmissionState = id => {
+      const row = store.get(id);
+      if (row?.runtimeProvider === "antigravity") {
+        if (runtime?.admissionState) return runtime.admissionState(id);
+        const s = runtime?.forId?.(id)?.state?.(id) || {};
+        return { stop: s.inputStopVersion || 0, generation: null };
+      }
+      return { stop: controls.state(id).inputStopVersion || 0, generation: native?.scopeGeneration };
+    };
+    Object.assign(this, { store, native, controls, runtime, states, facts, context, admissionState: admissionState || defaultAdmissionState, changed, committed, now });
     this.fences = new Map(); this.inflight = new Map();
     for (const row of store.data.sessions) for (const op of Object.values(row.refreshOperations || {})) if (op.status === "preparing") {
       // The mapping and completed receipt commit together. Never resume a
       // candidate creation or replay a business input after a process restart.
-      Object.assign(op, { status: "uncertain", finishedAt: now(), oldConversationUsable: row.codexThreadId === op.oldNativeThreadId,
+      Object.assign(op, { status: "uncertain", finishedAt: now(), oldConversationUsable: currentNativeId(row) === op.oldNativeThreadId,
         reason: "Office restarted during preparation. Inspect this operation; no refresh or message was replayed." });
       store.save({ durable: true });
     }
+  }
+  isAgy(row) { return row?.runtimeProvider === "antigravity"; }
+  adapterOf(id) { return this.runtime?.forId?.(id) || null; }
+  readState(id) {
+    const row = this.store.get(id);
+    if (this.isAgy(row)) return this.adapterOf(id)?.state?.(id) || {};
+    return this.controls.state(id);
   }
   held(id) { return this.fences.has(id); }
   inputBoundary(id) { return { version: version(this.store.get(id)), ...this.admissionState(id) }; }
@@ -54,13 +83,15 @@ class CodexSessionRefresh {
     if (lease && (lease.dispatchRequestId || lease.id) === requestId) { row.refreshNextRequest = null; this.store.save({ durable: true }); }
   }
   snapshot(id) {
-    const row = this.store.get(id), state = this.controls.state(id);
+    const row = this.store.get(id), state = this.readState(id);
     const saved = this.states.read(id);
-    if (row.codexThreadId && this.store.data.sessions.filter(other => conversations(other).some(entry => entry.nativeThreadId === row.codexThreadId)).length !== 1) throw error("Current native conversation ownership is ambiguous");
+    const nativeId = currentNativeId(row);
+    if (nativeId && this.store.data.sessions.filter(other => sessionConversations(other).some(entry => entry.nativeThreadId === nativeId)).length !== 1) throw error("Current native conversation ownership is ambiguous");
     const company = this.store.companyContext?.(id);
     if (!company || typeof company !== "object" || company.unavailable) throw error("Current role/organization could not be verified");
-    return { company, taskContext: this.store.todoContext?.(id), settings: { ...row.settings }, folders: this.store.sessionFolders(row), workspace: row.workspace, lastTurnId: state.lastTurnId, turnVersion: state.turnVersion, stateFingerprint: digest(saved), nativeThreadId: row.codexThreadId || null, version: version(row), stateRevision: saved.revision,
-      stopVersion: state.inputStopVersion || 0, generation: this.native.scopeGeneration,
+    const admission = this.admissionState(id);
+    return { company, taskContext: this.store.todoContext?.(id), settings: { ...row.settings }, folders: this.store.sessionFolders(row), workspace: row.workspace, lastTurnId: state.lastTurnId, turnVersion: state.turnVersion, stateFingerprint: digest(saved), nativeThreadId: nativeId, version: version(row), stateRevision: saved.revision,
+      stopVersion: state.inputStopVersion || 0, generation: admission.generation,
       configuration: digest({ settings: row.settings, name: row.name, projectId: row.projectId, workspace: row.workspace,
         folders: this.store.sessionFolders(row), company }), saved };
   }
@@ -68,7 +99,7 @@ class CodexSessionRefresh {
     const row = this.store.get(p.threadId); this.assertAvailable(row.id);
     if (row.refreshNextRequest) throw error("The previous exact next-topic input is still reserved. Inspect its receipt or use Stop first.");
     identity(p.requestId, "checkpoint request ID");
-    const snap = this.snapshot(row.id), state = this.controls.state(row.id);
+    const snap = this.snapshot(row.id), state = this.readState(row.id);
     if (p.expectedVersion !== snap.version || p.stateRevision !== snap.stateRevision) throw error("Conversation or State revision changed. Review it before checkpointing.");
     if (!snap.nativeThreadId || !p.turnId || p.turnId !== (state.activeTurnId || state.lastTurnId || row.lastTurnId)) throw error("Checkpoint must identify this conversation's actual latest turn.");
     if (p.noUntrackedWork !== true || p.noPendingReports !== true) throw error("Declare no unrecorded work or pending reports. Empty Agent State is a valid fresh start.");
@@ -85,6 +116,21 @@ class CodexSessionRefresh {
   }
   async blockers(id, trigger, fresh = false, mode = "automatic") {
     const row = this.store.get(id), reasons = [];
+    if (this.isAgy(row)) {
+      const adapter = this.adapterOf(id);
+      if (!adapter?.ready?.()) reasons.push("Native backend is not ready");
+      const s = this.readState(id);
+      const ownTurn = trigger?.continuation?.waitingTurnId && trigger.continuation.waitingTurnId === s.activeTurnId;
+      if (!ownTurn && (s.activeTurnId || s.busy || s.starting || s.turnStatus && !terminal(s.turnStatus))) reasons.push("Current execution is active or unconfirmed");
+      if (s.retry || s.retrying || this.store.starting?.has(id) || this.store.inflight?.has(id)) reasons.push("A send, retry, edit or native startup is in flight");
+      if (this.store.mutableOperations?.get(id)?.size) reasons.push("A settings or conversation mutation is in flight");
+      if (s.approvalCount || s.waitingForInput || this.store.pendingQuestions?.(id)?.length) reasons.push("An approval or question is unresolved");
+      try {
+        this.states.read(id); // Empty is valid; unreadable or invalid State is not.
+      } catch { reasons.push("Agent State is unavailable or invalid"); }
+      try { reasons.push(...this.facts(id, trigger, mode)); } catch { reasons.push("Refresh safety facts are unavailable"); }
+      return [...new Set(reasons)];
+    }
     if (!this.native.ready) reasons.push("Native backend is not ready");
     if (fresh && row.codexThreadId) {
       try { await this.controls.attach(id); await this.controls.refreshTurn(id); }
@@ -107,11 +153,11 @@ class CodexSessionRefresh {
     const blockers = await this.blockers(id, null, !this.held(id), "manual");
     const automaticBlockers = await this.blockers(id, null, false, "task");
     const messageBlockers = await this.blockers(id, null, false, "message");
-    return { threadId: id, conversationVersion: version(row), nativeThreadId: row.codexThreadId || null,
-      stateRevision: this.states.context(id).revision ?? null, lastTurnId: this.controls.state(id).lastTurnId || row.lastTurnId || null,
+    return { threadId: id, conversationVersion: version(row), nativeThreadId: currentNativeId(row),
+      stateRevision: this.states.context(id).revision ?? null, lastTurnId: this.readState(id).lastTurnId || row.lastTurnId || null,
       checkpoint: row.refreshCheckpoint || null, operation: requestId ? row.refreshOperations?.[requestId] || null : Object.values(row.refreshOperations || {}).at(-1) || null,
       preparing: this.held(id), nextRequest: row.refreshNextRequest || null, blockers, automaticBlockers, messageBlockers,
-      conversations: conversations(row).map(({ turnIds, ...entry }) => ({ ...entry, turnCount: turnIds?.length ?? null })) };
+      conversations: sessionConversations(row).map(({ turnIds, ...entry }) => ({ ...entry, turnCount: turnIds?.length ?? null })) };
   }
   put(row, op) {
     const before = row.refreshOperations, previousAdmission = row.lastTaskAdmission;
@@ -149,27 +195,27 @@ class CodexSessionRefresh {
     this.inflight.set(`${row.id}:${id}`, promise); return promise;
   }
   async run(row, p, hash, fence, admission, continuation) {
-    const op = { ...continuation?.operation, id: p.requestId, hash, mode: p.mode, status: "preparing", startedAt: this.now(), oldNativeThreadId: row.codexThreadId || null, oldVersion: version(row), ...(p.mode === "task" ? { taskId: p.taskId, triggerRequestId: p.triggerRequestId } : {}) };
+    const agy = this.isAgy(row);
+    const op = { ...continuation?.operation, id: p.requestId, hash, mode: p.mode, status: "preparing", startedAt: this.now(), oldNativeThreadId: currentNativeId(row), oldVersion: version(row), ...(p.mode === "task" ? { taskId: p.taskId, triggerRequestId: p.triggerRequestId } : {}) };
     let committed = false;
     try {
-      if (!row.codexThreadId) return this.put(row, { ...op, status: "completed", noChange: true, finishedAt: this.now(), conversationVersion: version(row) });
+      if (!agy && !row.codexThreadId) return this.put(row, { ...op, status: "completed", noChange: true, finishedAt: this.now(), conversationVersion: version(row) });
       const trigger = continuation ? { continuation, refreshPolicy: continuation.refreshPolicy, ...(admission ? { taskAdmission: admission } : {}) } : ["automatic", "task"].includes(p.mode) ? { requestId: p.triggerRequestId, sourceHash: p.triggerHash, nextScope: p.nextScope, ...(p.mode === "task" ? { taskAdmission: admission } : {}) } : null;
       const reasons = await this.blockers(row.id, trigger, true, p.mode);
       let snap = this.snapshot(row.id);
       if (snap.version !== p.expectedVersion || snap.stateRevision !== p.stateRevision) reasons.push("Reviewed State or conversation version changed");
       const cp = row.refreshCheckpoint;
       if (p.mode === "automatic") {
+        const currentState = this.readState(row.id);
         if (p.independentNewTopic !== true || typeof p.triggerRequestId !== "string" || !p.triggerRequestId || !cp || p.checkpointId !== cp.id
           || cp.version !== snap.version || cp.nativeThreadId !== snap.nativeThreadId || cp.stateRevision !== snap.stateRevision || cp.invalidated || cp.stateFingerprint !== snap.stateFingerprint || cp.configuration !== snap.configuration
-          || cp.turnId !== this.controls.state(row.id).lastTurnId || this.controls.state(row.id).turnStatus !== "completed") reasons.push("Automatic refresh needs a current explicit checkpoint and one exact independent-new-topic request");
+          || cp.turnId !== currentState.lastTurnId || currentState.turnStatus !== "completed") reasons.push("Automatic refresh needs a current explicit checkpoint and one exact independent-new-topic request");
         if (cp?.consumedBy && cp.consumedBy !== p.triggerRequestId) reasons.push("This checkpoint was already consumed by another request");
       }
       if (fence.cancelled) throw error("Refresh was cancelled before preparation; the original conversation remains current.", "SESSION_REFRESH_CANCELLED");
       if (reasons.length) return this.put(row, { ...op, status: "blocked", reasons: [...new Set(reasons)], finishedAt: this.now(), oldConversationUsable: true });
       const preserved = this.context.preserveState?.(row.id, snap.saved, p.mode === "task" ? p.taskId : undefined);
       if (preserved) snap = this.snapshot(row.id);
-      const packet = this.context.packet(row, snap.saved, snap.company, snap.taskContext);
-      op.phase = "indexing"; this.put(row, op);
       const guard = () => {
         continuation?.guard();
         const now = this.snapshot(row.id);
@@ -178,6 +224,62 @@ class CodexSessionRefresh {
         if (fence.cancelled || this.fences.get(row.id) !== fence || now.nativeThreadId !== snap.nativeThreadId || now.version !== snap.version
           || now.lastTurnId !== snap.lastTurnId || now.turnVersion !== snap.turnVersion || now.stateRevision !== snap.stateRevision || now.stateFingerprint !== snap.stateFingerprint || now.stopVersion !== snap.stopVersion || now.generation !== snap.generation || now.configuration !== snap.configuration) throw error("Refresh boundary changed; the original conversation remains current.", "SESSION_REFRESH_CANCELLED");
       };
+      if (agy) {
+        const adapter = this.adapterOf(row.id);
+        if (!adapter?.ready?.()) throw error("Native backend is not ready");
+        const oldBinding = row.agyBinding || row.id;
+        op.phase = "indexing"; this.put(row, op);
+        guard();
+        const history = await Promise.resolve(adapter.turnIds(row.id));
+        guard();
+        const turnIds = Array.isArray(history?.turnIds) ? history.turnIds : [];
+        if (history?.inProgress || turnIds.some(id => typeof id !== "string" || !id)) throw error("Old history is incomplete or execution changed");
+        if (!turnIds.length && !history?.hasItems && !trigger?.refreshPolicy?.replaceEmpty) {
+          return this.put(row, { ...op, status: "completed", noChange: true, finishedAt: this.now(), conversationVersion: snap.version });
+        }
+        if (continuation) { await continuation.beforeCommit(); guard(); }
+        const final = await this.blockers(row.id, trigger, false, p.mode); guard();
+        if (final.length) throw error(final.join("; "), "SESSION_REFRESH_CANCELLED");
+        const newBinding = crypto.randomUUID();
+        if (this.store.data.sessions.some(other => sessionConversations(other).some(c => c.nativeThreadId === newBinding))) throw error("Candidate native identity is not a new, unowned conversation");
+        const before = { ...row };
+        const epoch = crypto.randomUUID(), nextVersion = snap.version + 1;
+        const done = { ...op, status: continuation ? "committed" : "completed", finishedAt: this.now(), conversationVersion: nextVersion, nativeThreadId: newBinding, historyEpoch: epoch, oldConversationUsable: false, oldHistoryReadable: true };
+        Object.assign(row, {
+          agyBinding: newBinding,
+          conversationVersion: nextVersion,
+          historyEpoch: epoch,
+          previousConversations: [...(row.previousConversations || []), {
+            version: snap.version,
+            nativeThreadId: oldBinding,
+            historyEpoch: row.historyEpoch || "0",
+            retiredAt: this.now(),
+            turnIds: [...new Set(turnIds)],
+            provider: "antigravity",
+          }],
+          recovery: { ...row.recovery, attempts: 0, modelIssue: null },
+          hasTurns: false,
+          attemptedTurn: false,
+          status: "idle",
+          turnStatus: null,
+          lastTurnId: null,
+          completionKey: null,
+          pendingQuestions: [],
+          projectContext: null,
+          questionContextHash: null,
+          contextThreadId: null,
+          questionConversationVersion: snap.version,
+          refreshCheckpoint: cp ? { ...cp, ...(p.mode === "automatic" ? { consumedBy: p.triggerRequestId } : { invalidated: true }) } : null,
+          ...(p.mode === "task" ? { lastTaskAdmission: { taskId: p.taskId, operationId: op.id } } : {}),
+          refreshNextRequest: continuation ? { id: continuation.dispatchRequestId, operationId: op.id, version: nextVersion } : ["automatic", "task"].includes(p.mode) ? { id: p.triggerRequestId, operationId: op.id, version: nextVersion } : null,
+          refreshOperations: { ...row.refreshOperations, [op.id]: done },
+        });
+        try { this.store.save({ durable: true }); committed = true; }
+        catch (failure) { for (const key of Object.keys(row)) delete row[key]; Object.assign(row, before); throw failure; }
+        this.committed(row.id, epoch, nextVersion); this.changed(row.id, done); return done;
+      }
+      const packet = this.context.packet(row, snap.saved, snap.company, snap.taskContext);
+      op.phase = "indexing"; this.put(row, op);
       const turnIds = []; let cursor;
       do {
         const page = await this.native.call("thread/turns/list", { threadId: snap.nativeThreadId, limit: 100, itemsView: "notLoaded", sortDirection: "asc", ...(cursor ? { cursor } : {}) });
@@ -197,7 +299,7 @@ class CodexSessionRefresh {
         model: effective.model, modelProvider: effective.modelProvider,
         config: { ...(effective.reasoningEffort === null ? {} : { model_reasoning_effort: effective.reasoningEffort }),
           ...(access.policy === "workspaceWrite" ? { sandbox_workspace_write: { writable_roots: snap.folders, network_access: false } } : {}) }, dynamicTools: this.context.tools });
-      if (typeof created.thread?.id !== "string" || !created.thread.id || this.store.data.sessions.some(other => conversations(other).some(c => c.nativeThreadId === created.thread.id))) throw error("Candidate native identity is not a new, unowned conversation");
+      if (typeof created.thread?.id !== "string" || !created.thread.id || this.store.data.sessions.some(other => sessionConversations(other).some(c => c.nativeThreadId === created.thread.id))) throw error("Candidate native identity is not a new, unowned conversation");
       op.candidateNativeThreadId = created.thread.id; op.phase = "candidateReady"; this.put(row, op); guard();
       if (created.model !== effective.model || created.modelProvider !== effective.modelProvider || created.reasoningEffort !== effective.reasoningEffort) throw error("Candidate model/provider/effort differ from the current conversation");
       await this.native.call("thread/inject_items", { threadId: created.thread.id, items: packet.items }); guard();
@@ -225,7 +327,7 @@ class CodexSessionRefresh {
       if (committed) return row.refreshOperations[op.id];
       if (fence.stopped) op.triggerCancelled = true;
       const unknown = op.phase === "creating" && !op.candidateNativeThreadId && failure.code === undefined;
-      return this.put(row, { ...op, status: unknown ? "uncertain" : "failed", finishedAt: this.now(), reason: "Refresh did not commit. The original conversation remains available. " + String(failure.message).slice(0, 800), oldConversationUsable: row.codexThreadId === op.oldNativeThreadId });
+      return this.put(row, { ...op, status: unknown ? "uncertain" : "failed", finishedAt: this.now(), reason: "Refresh did not commit. The original conversation remains available. " + String(failure.message).slice(0, 800), oldConversationUsable: currentNativeId(row) === op.oldNativeThreadId });
     }
   }
 }
