@@ -105,7 +105,7 @@ class OfficeReplyContext {
       archivedAnswers = {};
       for (const key of answerSpill) archivedAnswers[key] = data.answers[key];
     }
-    const activeInputIds = new Set(data.turnId ? (data.inputs[data.turnId] || []) : []);
+    const activeInputIds = new Set(data.turnId ? (data.inputs[data.turnId] || []).map(itemId => `${data.turnId}:${itemId}`) : []);
     const sourceKeys = Object.keys(data.sources);
     let archivedSources = null;
     let sourceSpill = [];

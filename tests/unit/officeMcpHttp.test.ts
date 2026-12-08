@@ -381,7 +381,10 @@ describe("codex-office-gateway Streamable HTTP /mcp integration", () => {
       const listRes = await mcpPost({ jsonrpc: "2.0", id: 3, method: "tools/list", params: {} });
       expect(listRes.status).toBe(200);
       const listJson = await listRes.json();
+      expect(listJson.result.tools).toHaveLength(29);
       expect(listJson.result.tools.some((t: { name: string }) => t.name === "todo_list")).toBe(true);
+      expect(listJson.result.tools.some((t: { name: string }) => t.name.startsWith("session_refresh"))).toBe(false);
+      expect(Buffer.byteLength(JSON.stringify(listJson.result), "utf8")).toBeLessThanOrEqual(21_000);
 
       // 4. In-process tools/call works while turn is active
       const todoListRes = await mcpPost({
