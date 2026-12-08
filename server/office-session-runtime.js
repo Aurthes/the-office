@@ -389,6 +389,7 @@ class OfficeSessionRuntime {
     return this.selected(id).stop(id, turnId);
   }
   replyApproval(id, requestId, decision) { return this.selected(id).replyApproval(id, requestId, decision); }
+  replyQuestions(id, promptId, answers) { return this.selected(id).replyQuestions(id, promptId, answers); }
 }
 
 module.exports = { OfficeSessionRuntime, selectedOfficeBackend, unavailable };

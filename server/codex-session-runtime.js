@@ -136,6 +136,7 @@ class CodexSessionRuntime {
   async receipt(...args) { return receipt(await this.controls.queueReceipt(...args)); }
   stop(id, turnId) { return this.controls.stop(id, turnId); }
   replyApproval(id, requestId, decision) { return this.controls.reply(id, requestId, decision); }
+  replyQuestions(id, promptId, answers) { return this.controls.replyQuestions(id, promptId, answers); }
   recover(id) { return this.controls.recover(id); }
   scheduleRecovery(id) {
     const state = this.controls.state(id);

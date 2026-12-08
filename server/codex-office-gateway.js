@@ -586,7 +586,6 @@ const nativeConversationMethods = new Set([
   "session.fork",
   "session.sends.list", "session.sends.read", "session.sends.reconcile", "session.sends.resend", "session.sends.dismiss", "session.sends.discard",
   "session.edit.prepare", "session.edit.commit", "session.composer.options", "session.compact", "session.mcp",
-  "session.question.reply",
   "session.workspace.list", "session.workspace.read", "session.prediction",
 ]);
 const methods = {
@@ -834,7 +833,7 @@ const methods = {
   "session.question.reply": async p => {
     store.get(p.threadId);
     const request = store.pendingQuestions(p.threadId).find(q => q.requestId === p.promptId);
-    if (!request) { const result = controls.replyQuestions(p.threadId, p.promptId, p.answers); changed(); return result; }
+    if (!request) { requireCapability(p.threadId, "approvals"); const result = await runtime.replyQuestions(p.threadId, p.promptId, p.answers); changed(); return result; }
     if (!(await account()).loggedIn) throw new Error("Sign in to Codex for Office before answering");
     const result = await controls.send(p.threadId, questionReplyMessage(request, p.answers), p.requestId, [], { usage: { purpose: "chat_work", trigger: "questionReply" } });
     store.clearQuestions(p.threadId, [request.requestId]); return result;

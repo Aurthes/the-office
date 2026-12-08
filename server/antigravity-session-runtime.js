@@ -120,6 +120,139 @@ const normalizeTokenUsage = raw => {
   return { last: { inputTokens: Math.round(inputTokens), outputTokens }, modelContextWindow: limit };
 };
 
+const UNSAFE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const MAX_ELICITATION_QUESTIONS = 8;
+const MAX_ELICITATION_BYTES = 32_000;
+
+function parseElicitationOptions(list) {
+  if (!Array.isArray(list) || !list.length) return null;
+  const options = [];
+  for (const item of list) {
+    if (typeof item === "string") {
+      const label = item.trim();
+      if (!label) return null;
+      options.push({ constValue: item, label });
+    } else if (item && typeof item === "object" && typeof item.const === "string" && item.const) {
+      const label = typeof item.title === "string" && item.title.trim() ? item.title.trim() : item.const;
+      const description = typeof item.description === "string" && item.description.trim() ? item.description.trim() : undefined;
+      options.push({ constValue: item.const, label, ...(description ? { description } : {}) });
+    } else {
+      return null;
+    }
+  }
+  return options;
+}
+
+function parseElicitationRequest(params, requestId) {
+  if (!params || typeof params !== "object") return null;
+  if (params.mode && params.mode !== "form") return null;
+  const schema = params.requestedSchema;
+  if (!schema || typeof schema !== "object" || schema.type !== "object" || !schema.properties || typeof schema.properties !== "object" || Array.isArray(schema.properties)) {
+    return null;
+  }
+  const properties = schema.properties;
+  const keys = Object.keys(properties);
+  if (!keys.length || keys.some(k => !k || UNSAFE_KEYS.has(k))) return null;
+  const consumedOther = new Set();
+  for (const key of keys) {
+    if (key.endsWith("_other")) {
+      const base = key.slice(0, -6);
+      const otherProp = properties[key];
+      if (base && Object.prototype.hasOwnProperty.call(properties, base) && otherProp?.type === "string" && !otherProp.oneOf && !otherProp.enum) {
+        consumedOther.add(key);
+      }
+    }
+  }
+  const fields = [];
+  for (const key of keys) {
+    if (consumedOther.has(key)) continue;
+    const prop = properties[key];
+    if (!prop || typeof prop !== "object") return null;
+    const otherKey = `${key}_other`;
+    const isOther = consumedOther.has(otherKey);
+    const question = typeof prop.title === "string" && prop.title.trim()
+      ? prop.title.trim()
+      : typeof prop.description === "string" && prop.description.trim()
+        ? prop.description.trim()
+        : key;
+    if (prop.type === "string") {
+      const rawOptions = Array.isArray(prop.oneOf) ? prop.oneOf : Array.isArray(prop.enum) ? prop.enum : null;
+      const options = rawOptions ? parseElicitationOptions(rawOptions) : null;
+      if (rawOptions && !options) return null;
+      fields.push({ id: key, question, isMultiSelect: false, isOther: Boolean(isOther && options), otherKey: isOther ? otherKey : null, options });
+    } else if (prop.type === "array") {
+      const rawItems = Array.isArray(prop.items?.anyOf) ? prop.items.anyOf
+        : Array.isArray(prop.items?.oneOf) ? prop.items.oneOf
+          : Array.isArray(prop.items?.enum) ? prop.items.enum : null;
+      const options = rawItems ? parseElicitationOptions(rawItems) : null;
+      if (!options) return null;
+      fields.push({ id: key, question, isMultiSelect: true, isOther, otherKey: isOther ? otherKey : null, options });
+    } else {
+      return null;
+    }
+    if (fields.length > MAX_ELICITATION_QUESTIONS) return null;
+  }
+  if (!fields.length) return null;
+  const ui = {
+    requestId,
+    submitted: false,
+    questions: fields.map(field => ({
+      id: field.id,
+      question: field.question,
+      ...(field.isMultiSelect ? { isMultiSelect: true } : {}),
+      ...(field.isOther ? { isOther: true } : {}),
+      ...(field.options?.length ? { options: field.options.map(({ label, description }) => ({ label, ...(description ? { description } : {}) })) } : {}),
+    })),
+  };
+  if (Buffer.byteLength(JSON.stringify(ui)) > MAX_ELICITATION_BYTES) return null;
+  return { fields, ui };
+}
+
+function buildElicitationContent(fields, answers) {
+  if (!answers || typeof answers !== "object" || Array.isArray(answers) || Object.keys(answers).length !== fields.length) {
+    throw new Error("请回答每个问题");
+  }
+  const content = {};
+  for (const field of fields) {
+    if (!Object.prototype.hasOwnProperty.call(answers, field.id)) throw new Error("请回答每个问题");
+    const raw = answers[field.id];
+    if (field.isMultiSelect) {
+      const list = Array.isArray(raw) ? raw : typeof raw === "string" ? [raw] : null;
+      if (!list || !list.length) throw new Error("答案不能为空或过长");
+      const selected = [];
+      const custom = [];
+      let totalLength = 0;
+      for (const entry of list) {
+        if (typeof entry !== "string" || !entry.trim()) throw new Error("答案不能为空或过长");
+        totalLength += entry.length;
+        if (totalLength > 8000) throw new Error("答案不能为空或过长");
+        const matched = field.options?.find(option => option.label === entry);
+        if (matched) {
+          if (!selected.includes(matched.constValue)) selected.push(matched.constValue);
+        } else if (field.isOther) {
+          custom.push(entry);
+        } else {
+          throw new Error("请选择后台提供的选项");
+        }
+      }
+      if (!selected.length && !custom.length) throw new Error("答案不能为空或过长");
+      if (selected.length) content[field.id] = selected;
+      if (custom.length) content[field.otherKey] = custom.join(", ");
+    } else {
+      if (typeof raw !== "string" || !raw.trim() || raw.length > 8000) throw new Error("答案不能为空或过长");
+      if (field.options?.length) {
+        const matched = field.options.find(option => option.label === raw);
+        if (matched) content[field.id] = matched.constValue;
+        else if (field.isOther) content[field.otherKey] = raw;
+        else throw new Error("请选择后台提供的选项");
+      } else {
+        content[field.id] = raw;
+      }
+    }
+  }
+  return content;
+}
+
 function classifyAntigravityWarning(turn) {
   const chunks = [...(turn?.chunks?.values?.() || [])].filter(item => typeof item?.content === "string" && item.content.trim());
   const finalChunk = chunks.at(-1);
@@ -165,12 +298,12 @@ class AntigravitySessionRuntime {
       maintenanceHeld: id => Boolean(this.maintenanceHeld?.(id)),
       isBlocked: id => {
         const state = this.data(this.store.get(id));
-        return Boolean(state.turn || state.approvals.size);
+        return Boolean(state.turn || state.approvals.size || state.questions.size);
       },
       canRetry: async id => {
         if (this.closed || !this.ready()) return false;
         const state = this.data(this.store.get(id));
-        if (state.turn || state.approvals.size) return false;
+        if (state.turn || state.approvals.size || state.questions.size) return false;
         return this.canRetry ? Boolean(await this.canRetry(id)) : true;
       },
       getLatestTurn: id => {
@@ -212,7 +345,7 @@ class AntigravitySessionRuntime {
     };
     const state = { key, file, nativeId: stored.nativeId, items, epoch: stored.epoch || row.historyEpoch || crypto.randomUUID(),
       version: items.reduce((version, item) => Math.max(version, item.version || 0), 0) + 1,
-      recovery, stopVersion: 0, turn: null, approvals: new Map(), uncertain,
+      recovery, stopVersion: 0, turn: null, approvals: new Map(), questions: new Map(), uncertain,
       lastTurnId: stored.lastTurnId || items.at(-1)?.turnId || null,
       subagentActivities: new Map((stored.subagentActivities || []).map(activity => [activity.id, activity])),
       turnStatus: uncertain ? "interrupted" : stored.turnStatus,
@@ -478,7 +611,10 @@ class AntigravitySessionRuntime {
   admissionState(id) { return { stop: this.data(this.store.get(id)).stopVersion, generation: this.wire }; }
   async requireInputAccount() { if (!this.ready()) throw unavailable("Antigravity on this host"); }
   async canAuthenticateInput() { return this.ready(); }
-  hasUnsettledExecution(id) { return Boolean(this.sessions.get(id)?.turn); }
+  hasUnsettledExecution(id) {
+    const state = this.sessions.get(id);
+    return Boolean(state?.turn || state?.approvals?.size || state?.questions?.size);
+  }
   activeTurn(id) { return this.sessions.get(id)?.turn?.id; }
   state(id) {
     const state = this.data(this.store.get(id));
@@ -496,7 +632,7 @@ class AntigravitySessionRuntime {
       retry,
       stopped: Boolean(state.recovery.stopped), retrying,
       busy: Boolean(state.turn), starting: Boolean(state.turn && !state.turn.client),
-      waitingForInput: Boolean(state.approvals.size) };
+      waitingForInput: Boolean(state.approvals.size || state.questions.size) };
   }
   turnIds(id) {
     const row = this.store.get(id), state = this.data(row);
@@ -575,7 +711,7 @@ class AntigravitySessionRuntime {
       for (const state of this.sessions.values()) { state.bridge?.close(); state.bridge = null; }
     });
     this.wire = this.process = client;
-    this.connection = client.call("initialize", { protocolVersion: 1, clientCapabilities: {},
+    this.connection = client.call("initialize", { protocolVersion: 1, clientCapabilities: { elicitation: { form: {} } },
       clientInfo: { name: "The Office", version: "1" } }).then(result => {
       if (result.protocolVersion !== 1) throw new Error("Unsupported Antigravity ACP protocol version");
       this.agentCapabilities = result.agentCapabilities || {};
@@ -637,7 +773,8 @@ class AntigravitySessionRuntime {
       return meta ? { ...item, ...meta } : item;
     });
     const requests = [...state.approvals.values()].map(() => ({ params: { turnId: turn.id }, submitted: false }));
-    return currentWorkActivity({ activeTurnId: turn.id, recovery: { stopped: Boolean(turn.stopped) }, items }, requests);
+    const questions = [...state.questions.values()].map(question => ({ submitted: Boolean(question.submitted) }));
+    return currentWorkActivity({ activeTurnId: turn.id, recovery: { stopped: Boolean(turn.stopped) }, items }, requests, questions);
   }
   snapshot(id, since) {
     const row = this.store.get(id), state = this.data(row);
@@ -654,7 +791,9 @@ class AntigravitySessionRuntime {
       tokenUsage: state.tokenUsage || null,
       ...recoverySnapshot({ turnStatus: state.turnStatus, retry: this.scheduler.getRetry(id), recovery: state.recovery, maxAttempts: this.scheduler.maxAttempts }),
       items: this.decorateItems(row, items), approvals: [...state.approvals.values()].slice(0, 2).map(({ ui }) => ui),
-      approvalCount: state.approvals.size, features: { ...features,
+      approvalCount: state.approvals.size,
+      questions: [...state.questions.values()].slice(0, 3).map(({ ui }) => ui),
+      features: { ...features,
         ...this.readDictationStatus(),
         dictationHTTP: true,
         attachments: Boolean(this.agentCapabilities?.promptCapabilities?.image || this.agentCapabilities?.promptCapabilities?.embeddedContext),
@@ -754,7 +893,7 @@ class AntigravitySessionRuntime {
     const prevented = message => Object.assign(new Error(message), { nativeDispatchPrevented: true });
     if (inbox && this.enqueueBlocked(id, state)) throw prevented("Wait for the conversation to become eligible");
     if (automaticRetry) {
-      if (this.closed || state.turn || state.recovery.stopped || state.approvals.size) return { status: "cancelled" };
+      if (this.closed || state.turn || state.recovery.stopped || state.approvals.size || state.questions.size) return { status: "cancelled" };
     } else if (onlyIfIdle && (state.turn || (background && (state.recovery.stopped || state.uncertain || Boolean(this.scheduler.getRetry(id)) || isNonRetryableModelIssue(state.recovery.modelIssue))))) {
       return { status: "busy" };
     }
@@ -764,6 +903,7 @@ class AntigravitySessionRuntime {
       return { status: "submitted", turnId: prior.turnId };
     }
     if (state.approvals.size) throw unavailable("Steer while Antigravity is waiting for approval");
+    if (state.questions.size) throw unavailable("Steer while Antigravity is waiting for your answer");
     if (state.turn?.stopped) throw unavailable("sending while Antigravity is stopping");
     if (!automaticRetry && !background && !inbox) {
       this.scheduler.cancelRetry(id, { notify: false });
@@ -1008,6 +1148,7 @@ class AntigravitySessionRuntime {
     state.turnStatus = status;
     state.uncertain = Boolean(turn.written && disconnected);
     state.approvals.clear();
+    state.questions.clear();
     for (const item of [...turn.chunks.values(), ...turn.tools.values(), ...turn.thoughts]) {
       if (item.status === "inProgress") item.status = status;
       item.version = ++state.version;
@@ -1040,6 +1181,8 @@ class AntigravitySessionRuntime {
       turn.client.notify("session/cancel", { sessionId: state.nativeId });
       for (const approval of state.approvals.values()) turn.client.answer(approval.id, { outcome: { outcome: "cancelled" } });
       state.approvals.clear();
+      for (const question of state.questions.values()) turn.client.answer(question.id, { action: "cancel" });
+      state.questions.clear();
     }
     this.update(row, state, true);
     return { status: turn ? "stopping" : "stopped" };
@@ -1086,6 +1229,19 @@ class AntigravitySessionRuntime {
     this.update(row, state, true);
     return { submitted: true };
   }
+  replyQuestions(id, promptId, answers) {
+    const row = this.store.get(id);
+    const state = this.data(row), entry = state.questions.get(String(promptId));
+    if (!entry || entry.submitted || !state.turn?.client || state.turn.client.failure) {
+      throw new Error("问题已结束或答案已提交，请核对当前会话");
+    }
+    const content = buildElicitationContent(entry.fields, answers);
+    state.turn.client.answer(entry.id, { action: "accept", content });
+    entry.submitted = true;
+    state.questions.delete(String(promptId));
+    this.update(row, state, true);
+    return { status: "submitted" };
+  }
   frame(frame, source) {
     if (source !== this.wire || source.failure) return;
     const params = frame.params || {}, row = this.byNative.get(params.sessionId);
@@ -1106,6 +1262,15 @@ class AntigravitySessionRuntime {
         summary: { ...(typeof params.toolCall?.name === "string" ? { tool: params.toolCall.name } : {}),
           message: subject || "Antigravity did not identify this tool request." },
         params: { message: subject || "Antigravity did not identify this tool request." }, details: detail === "null" ? undefined : detail.slice(0, 4000), supported: true, decisions } });
+      this.update(row, state, true); return;
+    }
+    if (frame.method === "elicitation/create" && frame.id !== undefined) {
+      if (!turn || turn.stopped) return source.answer(frame.id, { action: "cancel" });
+      this.confirmSingle(row, turn);
+      const requestId = crypto.randomUUID();
+      const parsed = parseElicitationRequest(params, requestId);
+      if (!parsed) return source.answer(frame.id, { action: "decline" });
+      state.questions.set(requestId, { id: frame.id, toolCallId: params.toolCallId || null, submitted: false, fields: parsed.fields, ui: parsed.ui });
       this.update(row, state, true); return;
     }
     if (frame.id !== undefined) { source.reject(frame.id); return; }
@@ -1223,4 +1388,4 @@ class AntigravitySessionRuntime {
     if (wire) await wire.close();
   }
 }
-module.exports = { AntigravitySessionRuntime, classifyAntigravityWarning };
+module.exports = { AntigravitySessionRuntime, classifyAntigravityWarning, parseElicitationRequest, buildElicitationContent };

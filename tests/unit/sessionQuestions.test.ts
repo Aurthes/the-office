@@ -70,4 +70,41 @@ describe("native question form", () => {
     fireEvent.submit(screen.getByRole("form")); await act(async () => {});
     expect(call).toHaveBeenCalledExactlyOnceWith("session.question.reply", expect.objectContaining({ answers: { q: "anything I want" } }));
   });
+  it("supports multi-select checkboxes with explicit Submit and optional custom answer", async () => {
+    const call = vi.fn(async () => ({}));
+    const multiRequest = {
+      requestId: "multi-prompt",
+      questions: [
+        { id: "q1", question: "Pick one", isOther: true, options: [{ label: "Red" }, { label: "Blue" }] },
+        { id: "q2", question: "Pick toppings", isMultiSelect: true, isOther: true, options: [{ label: "Cheese" }, { label: "Mushroom" }, { label: "Olive" }] },
+      ],
+    };
+    render(React.createElement(SessionQuestions, { client: { call }, threadId: "agy-thread", request: multiRequest }));
+    expect(screen.getByText(/Select all that apply/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Submit answer" })).toBeDisabled();
+
+    // Selecting single-select does not auto-submit when another question is multi-select
+    fireEvent.click(screen.getByRole("button", { name: "Blue" }));
+    expect(call).not.toHaveBeenCalled();
+
+    // Toggle Cheese on, Olive on, Mushroom on then off
+    fireEvent.click(screen.getByRole("button", { name: /Cheese/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Olive/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Mushroom/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Mushroom/ }));
+    expect(screen.getByRole("button", { name: /Cheese/ })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: /Mushroom/ })).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByRole("button", { name: "Submit answer" })).toBeEnabled();
+
+    // Add a custom answer alongside checked presets
+    const customButtons = screen.getAllByRole("button", { name: "Custom answer" });
+    fireEvent.click(customButtons[1]);
+    fireEvent.change(screen.getByLabelText("Pick toppings"), { target: { value: "Jalapeno" } });
+    fireEvent.click(screen.getByRole("button", { name: "Submit answer" })); await act(async () => {});
+    expect(call).toHaveBeenCalledExactlyOnceWith("session.question.reply", expect.objectContaining({
+      threadId: "agy-thread",
+      promptId: "multi-prompt",
+      answers: { q1: "Blue", q2: ["Cheese", "Olive", "Jalapeno"] },
+    }));
+  });
 });

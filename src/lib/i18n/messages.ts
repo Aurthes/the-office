@@ -2393,6 +2393,7 @@ export const ZH_CN: Record<string, string> = {
   "Answer not confirmed. Check before retrying.": "答案提交未确认，请核对后重试。",
   "! Waiting for your answer": "! 等待你的回答",
   "Custom answer": "自定义回答",
+  "Select all that apply": "可多选",
   "Submit answer": "提交答案",
   "Answer submitted. Waiting for the session to confirm.": "答案已提交，等待原会话确认。",
   "Language": "语言",
