@@ -31,7 +31,8 @@ function createStoreFixture() {
   mkdirSync(workspace);
   const client = {
     ready: true,
-    call: vi.fn(async (method: string) => {
+    call: vi.fn(async (method: string, _params?: unknown) => {
+      void _params;
       if (method === "thread/start") return { thread: { id: "native-1" }, model: "model-a" };
       if (method === "turn/start") return { turn: { id: "turn-1" } };
       return {};
