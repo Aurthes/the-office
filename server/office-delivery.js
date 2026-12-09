@@ -276,29 +276,32 @@ class OfficeDelivery {
     if (this.dispatchAllowed && !this.dispatchAllowed(recipient, source.id)) {
       this.recordWait(recipient, [source], "explicit-hold", ["refresh-or-stop"]); return;
     }
+    let activeSource = source;
     if (this.beforeSubmit) {
       const proceed = await this.beforeSubmit(recipient, source, () => this.current(source));
       if (!proceed) return;
-      if (this.current(source)?.state !== "pending" || this.dispatchReady?.(recipient) === false) return;
+      const latest = this.current(source);
+      if (latest?.state !== "pending" || latest.hash !== source.hash || this.dispatchReady?.(recipient) === false) return;
+      activeSource = latest;
     }
-    const members = [structuredClone(source)];
+    const members = [structuredClone(activeSource)];
     const id = "delivery-" + crypto.randomUUID();
     const batch = { id, recipient, members, state: "sending", createdAt: Date.now() };
     this.data.batches[id] = batch;
     try { this.save(); } catch (error) { delete this.data.batches[id]; throw error; }
     this.apply(batch);
-    this.claimRefreshTrigger?.(recipient, source.id, id);
-    const human = source.sender?.source === "user";
-    const attachments = Array.isArray(source.attachments) ? source.attachments : [];
-    const context = human ? (source.context || null) : { questions: source.context?.questions || [], deliveries: [{ ...(source.context || {}), deliveryId: source.id,
-      sender: source.sender, ...(source.taskId ? { taskId: source.taskId, phaseId: source.phaseId, handoffId: source.handoffId } : {}) }] };
-    const originals = [{ uid: source.id, sourceKind: source.sender?.source === "agent" ? "agent" : human ? "human" : "office",
-      ...(source.sender?.id ? { senderId: source.sender.id } : {}), origin: "inbox", context: source.context || null,
-      payload: { message: source.message, attachments, references: [] } }];
+    this.claimRefreshTrigger?.(recipient, activeSource.id, id);
+    const human = activeSource.sender?.source === "user";
+    const attachments = Array.isArray(activeSource.attachments) ? activeSource.attachments : [];
+    const context = human ? (activeSource.context || null) : { questions: activeSource.context?.questions || [], deliveries: [{ ...(activeSource.context || {}), deliveryId: activeSource.id,
+      sender: activeSource.sender, ...(activeSource.taskId ? { taskId: activeSource.taskId, phaseId: activeSource.phaseId, handoffId: activeSource.handoffId } : {}) }] };
+    const originals = [{ uid: activeSource.id, sourceKind: activeSource.sender?.source === "agent" ? "agent" : human ? "human" : "office",
+      ...(activeSource.sender?.id ? { senderId: activeSource.sender.id } : {}), origin: "inbox", context: activeSource.context || null,
+      payload: { message: activeSource.message, attachments, references: [] } }];
     try {
-      const result = await this.send(recipient, source.message, id, context, false, originals, () => {
-        const current = this.current(source);
-        if (!current || current.hash !== source.hash || current.state !== "sending") throw Object.assign(new Error("Original delivery changed before native submission"), { nativeDispatchPrevented: true });
+      const result = await this.send(recipient, activeSource.message, id, context, false, originals, () => {
+        const current = this.current(activeSource);
+        if (!current || current.hash !== activeSource.hash || current.state !== "sending") throw Object.assign(new Error("Original delivery changed before native submission"), { nativeDispatchPrevented: true });
       });
       // A native user item can arrive before the queue/add response.
       if (batch.state === "sent") return batch.result;

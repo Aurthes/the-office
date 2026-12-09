@@ -240,7 +240,9 @@ class OfficeGuidedRefresh {
     const guard = () => {
       const current = refresh.inputBoundary(id);
       if (fence.cancelled || fence.stopped || current.stop !== boundary.stop || current.generation !== boundary.generation) {
-        throw fail("Stop or runtime change cancelled guided refresh");
+        const stopError = fail("Stop or runtime change cancelled guided refresh");
+        if (fence.stopped || current.stop !== boundary.stop) stopError.triggerCancelled = true;
+        throw stopError;
       }
       if (!fence.committed && handoffOptions.validateAdmission && !handoffOptions.validateAdmission()) {
         throw fail("Task admission changed before refresh commit");
@@ -616,6 +618,7 @@ class OfficeGuidedRefresh {
         reason: String(error?.message || error).slice(0, 1000),
         stateUpdate,
         wasBusy,
+        ...(error?.triggerCancelled ? { triggerCancelled: true } : {}),
         oldConversationUsable: currentNativeId(row) === op.oldNativeThreadId,
       });
     } finally {

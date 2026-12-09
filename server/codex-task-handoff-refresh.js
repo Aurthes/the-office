@@ -51,7 +51,7 @@ function createTaskHandoffRefresh({ store, todos, refresh, guidedRefresh, delive
       waiting(id, source, result);
       return false;
     }
-    if (["failed", "uncertain"].includes(result.status)) {
+    if (["failed", "uncertain", "cancelled"].includes(result.status)) {
       waiting(id, source, result);
       return result.oldConversationUsable === true;
     }

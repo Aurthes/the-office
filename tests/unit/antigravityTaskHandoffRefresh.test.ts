@@ -10,6 +10,7 @@ import { ExistingSessionPanel } from "@/features/office/components/ExistingSessi
 const require = createRequire(import.meta.url);
 const { createTaskHandoffRefresh, alreadyHandled } = require("../../server/codex-task-handoff-refresh");
 const { OfficeDelivery, hash } = require("../../server/office-delivery");
+const { OfficeDelegation } = require("../../server/office-delegation");
 const { CodexSessionRefresh } = require("../../server/codex-session-refresh");
 const { OfficeGuidedRefresh } = require("../../server/office-guided-refresh");
 const { refreshFacts } = require("../../server/codex-session-refresh-facts");
@@ -663,5 +664,136 @@ describe("TOPIC_REFRESH_RULE & ExistingSessionPanel refresh capability", () => {
     render(React.createElement(ExistingSessionPanel, { client: { call }, threadId: "limited-worker" }));
     await screen.findByRole("heading", { name: "Limited Worker" });
     expect(screen.queryByRole("button", { name: "Refresh session / Previous conversations" })).toBeNull();
+  });
+});
+
+describe("Multi-phase high-context delegation race & cancelled refresh settlement", () => {
+  it("keeps pending delivery hash stable across sibling-phase task revision bumps and delivers with fresh notice.revision", async () => {
+    const task: Record<string, unknown> = {
+      id: "task-multi",
+      code: "T99",
+      title: "Multi-phase work",
+      status: "running",
+      archived: false,
+      revision: 45,
+      executionMode: "phases",
+      ownerId: "head-1",
+      phases: [
+        { id: "phase-a", title: "Phase A", status: "queued", assigneeId: "worker-a" },
+        { id: "phase-b", title: "Phase B", status: "queued", assigneeId: "worker-b" },
+      ],
+      delegations: [
+        {
+          id: "handoff-a",
+          phaseId: "phase-a",
+          managerId: "head-1",
+          workerId: "worker-a",
+          state: "working",
+          instructions: "Do phase A",
+          acceptanceCriteria: "Tests pass",
+          createdAt: 1000,
+          delivery: { requestId: "deliv-a", recipientId: "worker-a", sender: { source: "agent", id: "head-1", name: "Head" }, state: "pending" },
+        },
+      ],
+    };
+    const todos = { rows: new Map([[task.id, task]]) };
+    const delegation = new OfficeDelegation({ store: {}, todos, company: {}, canSend: async () => true, send: async () => ({}) });
+
+    const before = delegation.deliverySources().find((s: Record<string, unknown>) => s.id === "deliv-a");
+    expect(before).toBeTruthy();
+    expect(before.context.notice.revision).toBe(45);
+
+    // Simulate delegating a sibling phase on the same task while worker-a's high-context refresh runs.
+    task.revision = 46;
+    (task.delegations as Array<Record<string, unknown>>).push({
+      id: "handoff-b",
+      phaseId: "phase-b",
+      managerId: "head-1",
+      workerId: "worker-b",
+      state: "working",
+      instructions: "Do phase B",
+      acceptanceCriteria: "Tests pass",
+      createdAt: 1005,
+      delivery: { requestId: "deliv-b", recipientId: "worker-b", sender: { source: "agent", id: "head-1", name: "Head" }, state: "pending" },
+    });
+
+    const afterSibling = delegation.deliverySources().find((s: Record<string, unknown>) => s.id === "deliv-a");
+    expect(afterSibling.hash).toBe(before.hash);
+    expect(afterSibling.context.notice.revision).toBe(46);
+
+    // Genuine change to phase-a's handoff content still changes the hash.
+    ((task.delegations as Array<Record<string, unknown>>)[0]).instructions = "Do phase A (updated)";
+    const afterEdit = delegation.deliverySources().find((s: Record<string, unknown>) => s.id === "deliv-a");
+    expect(afterEdit.hash).not.toBe(before.hash);
+    ((task.delegations as Array<Record<string, unknown>>)[0]).instructions = "Do phase A";
+
+    // End-to-end OfficeDelivery.submit() picks up the fresh notice.revision after beforeSubmit completes.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "office-delivery-race-"));
+    dirs.push(dir);
+    task.revision = 45;
+    let deliveredContext: Record<string, unknown> | null = null;
+    const delivery = new OfficeDelivery({
+      directory: dir,
+      sources: () => delegation.deliverySources(),
+      update: (member: Record<string, unknown>, state: string) => {
+        const entry = (task.delegations as Array<Record<string, unknown>>).find(d => d.id === member.handoffId);
+        if (entry) (entry.delivery as Record<string, unknown>).state = state;
+      },
+      send: async (_recipient: string, _message: string, _id: string, ctx: Record<string, unknown>, _u: boolean, _o: unknown, beforeSend: () => void) => {
+        beforeSend();
+        deliveredContext = ctx;
+        return { turnId: "turn-a-1" };
+      },
+    });
+    delivery.beforeSubmit = async (_recipient: string, src: Record<string, unknown>, current: () => Record<string, unknown>) => {
+      // Bump sibling phase revision mid-refresh.
+      task.revision = 47;
+      expect(current().hash).toBe(src.hash);
+      return true;
+    };
+    await delivery.notify("worker-a");
+    const entryA = (task.delegations as Array<Record<string, unknown>>)[0];
+    expect((entryA.delivery as Record<string, unknown>).state).toBe("sent");
+    const deliveries = (deliveredContext as { deliveries?: Array<{ notice?: { revision?: number } }> } | null)?.deliveries;
+    expect(deliveries?.[0]?.notice?.revision).toBe(47);
+  });
+
+  it("does not strand a valid pending delivery when guided refresh finishes cancelled with oldConversationUsable=true, while still honoring triggerCancelled", async () => {
+    const cancelledUsable = makeFixture({
+      contextUsage: { totalContextTokens: 200_000, highContextThreshold: 150_000, highContext: true },
+      guidedRefresh: {
+        request: vi.fn(async () => ({
+          status: "cancelled",
+          reason: "Non-stop cancellation",
+          oldConversationUsable: true,
+        })),
+      },
+    });
+    expect(await cancelledUsable.handoffRefresh.delivery(
+      cancelledUsable.workerId,
+      cancelledUsable.source,
+      "msg",
+      () => cancelledUsable.source,
+    )).toBe(true);
+    expect(cancelledUsable.waiting).toHaveBeenCalledOnce();
+
+    const stoppedTrigger = makeFixture({
+      contextUsage: { totalContextTokens: 200_000, highContextThreshold: 150_000, highContext: true },
+      guidedRefresh: {
+        request: vi.fn(async () => ({
+          status: "cancelled",
+          triggerCancelled: true,
+          reason: "Stop or runtime change cancelled guided refresh",
+          oldConversationUsable: true,
+        })),
+      },
+    });
+    expect(await stoppedTrigger.handoffRefresh.delivery(
+      stoppedTrigger.workerId,
+      stoppedTrigger.source,
+      "msg",
+      () => stoppedTrigger.source,
+    )).toBe(false);
+    expect(stoppedTrigger.waiting).toHaveBeenCalledOnce();
   });
 });
