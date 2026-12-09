@@ -12,12 +12,13 @@ function antigravityEnvironment() {
 }
 
 class AntigravityAcpClient {
-  constructor(command, onMessage, onClose) {
+  constructor(command, onMessage, onClose, options = {}) {
     this.pending = new Map();
     this.next = 0;
     this.failure = null;
     const env = antigravityEnvironment();
-    const child = this.child = spawn(command, ["acp", "--dangerously-skip-permissions"], { cwd: os.homedir(), env, stdio: ["pipe", "pipe", "ignore"] });
+    const cwd = typeof options?.cwd === "string" && options.cwd ? options.cwd : os.homedir();
+    const child = this.child = spawn(command, ["acp", "--dangerously-skip-permissions"], { cwd, env, stdio: ["pipe", "pipe", "ignore"] });
     this.exited = new Promise(resolve => { child.once("close", resolve); });
     child.on("error", error => this.disconnect(error));
     child.on("close", () => this.disconnect(new Error("Antigravity runtime disconnected")));
