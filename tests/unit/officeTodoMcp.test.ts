@@ -193,7 +193,9 @@ describe("compact model-facing Office information", () => {
     context.record("alice", { id: "next:resume", turnId: "next", role: "user", content: "Continue where you left off." }, "continue");
     expect(await call("question_context", { actorId: "alice", answering: [id] })).toEqual({ answering: [id] });
     const state = await call("question_context", { actorId: "alice" });
-    expect(state.context.questions[0]).toMatchObject({ id, summary: "Answer Q1", sources: [{ itemId: "original", turnId: "turn" }] });
+    expect(state.context.questions[0]).toEqual({ id, summary: "Answer Q1" });
+    expect(state.recentSources[0]).toMatchObject({ itemId: "original", turnId: "turn" });
+    expect(context.state("alice").context.questions[0]).toMatchObject({ id, summary: "Answer Q1", sources: [{ itemId: "original", turnId: "turn" }] });
     expect(state.knownQuestions[0].id).toBe(id);
   });
 });
@@ -261,7 +263,8 @@ it("exposes and preserves watchers through actual MCP create/edit/get/list compa
   const edited = (await call("todo_edit", { actorId: "alice", id: created.id, revision: created.revision, watcherIds: [] })).todo;
   expect(edited).toMatchObject({ id: created.id, watcherIds: [] });
   expect((await call("todo_get", { id: created.id })).todo).toMatchObject({ ownerId: "alice", watcherIds: [] });
-  expect((await call("todo_list", {})).todos[0].watcherIds).toEqual([]);
+  expect((await call("todo_list", {})).todos[0]).toMatchObject({ id: created.id, ownerId: "alice" });
+  expect((await call("todo_list", {})).todos[0]).not.toHaveProperty("watcherIds");
 });
 
 
@@ -389,7 +392,7 @@ it("exposes and passes phasePatch/explicit removal/restore through the existing 
  const {tools,OfficeTodos}=Object.assign({},createRequire(import.meta.url)("../../server/office-todo-mcp.js"),createRequire(import.meta.url)("../../server/office-todos.js"));
  const schema=tools.find((t:{name:string})=>t.name==='todo_edit').inputSchema;
  expect(schema.properties.phasePatch.required).toEqual(['id']);expect(schema.properties.phases.description).toContain('Complete plan');
- expect(schema.properties.restorePhase.description).toContain('does not read evidence files');expect(schema.properties.removedPhaseIds.uniqueItems).toBe(true);
+ expect(schema.properties.restorePhase).toEqual({ type: 'object', description: 'UI restore payload (optional).' });expect(schema.properties.removedPhaseIds.uniqueItems).toBe(true);
  const directory=mkdtempSync(path.join(os.tmpdir(),'mcp-phase-edit-'));cleanup.push(()=>rmSync(directory,{recursive:true,force:true}));
  const todos=new OfficeTodos(directory,{projects:()=>[],agents:()=>[{id:'alice',name:'Alice'}]});
  const task=todos.create({requestId:'r',actorId:'alice',executionMode:'phases',title:'Task',phases:[{title:'Build'},{title:'Accept'}]}).todo;
@@ -467,7 +470,7 @@ it("reads and maintains real per-employee Agent State through the existing authe
   });
   const call=await mcp(f.url),sections={focus:"Persistent goal",decisions:"Short reason",followUp:"Pending acceptance",links:"T247"};
   expect(await call("agent_state_get",{actorId})).toMatchObject({id:actorId,revision:0});
-  expect(await call("agent_state_save",{actorId,revision:0,sections})).toMatchObject({id:actorId,revision:1,sections});
+  expect(await call("agent_state_save",{actorId,revision:0,sections})).toMatchObject({id:actorId,revision:1,saved:true});
   expect(await call("agent_state_get",{actorId:other,agentId:actorId})).toMatchObject({id:actorId,revision:1,sections});
   expect(await call("agent_state_get",{actorId:other})).toMatchObject({id:other,revision:0});
   await expect(call("agent_state_save",{actorId,revision:0,sections})).rejects.toThrow(/changed/);
@@ -926,5 +929,246 @@ describe("R2-C compact todo_* MCP mutation receipts", () => {
     ]);
     expect(JSON.parse(defaultRes.content[0].text).todo.delegations[0].detailsOmitted).toBe(true);
     expect(JSON.parse(historyRes.content[0].text)).toEqual(mixedRaw);
+  });
+
+  it("M2: compacts agent_state_save, todo_list, question_context discovery, todo_organization, delivery_status, and trims todo_edit.restorePhase schema", () => {
+    const { tools, modelResult } = createRequire(import.meta.url)("../../server/office-todo-mcp.js");
+
+    // (a) agent_state_save -> compact receipt (-95%+), keeping agent_state_get full
+    const heavyState = {
+      id: "6f9b9e81-9a82-4ee4-8de4-a2b329decae4",
+      revision: 85,
+      updatedAt: 1796809999000,
+      sections: {
+        focus: "A".repeat(1200),
+        decisions: "B".repeat(1200),
+        followUp: "C".repeat(1200),
+        links: "D".repeat(1200),
+      },
+      continuation: { version: 1, tasks: [{ id: "t1", notes: "E".repeat(400) }] },
+    };
+    const stateSaveCompact = modelResult("agent_state_save", { actorId: heavyState.id, revision: 84, sections: heavyState.sections }, heavyState);
+    const stateGetFull = modelResult("agent_state_get", { actorId: heavyState.id }, heavyState);
+    expect(stateSaveCompact).toEqual({ id: heavyState.id, revision: 85, saved: true, updatedAt: 1796809999000 });
+    expect(stateGetFull).toEqual(heavyState);
+    const stateSaveReduction = 1 - Buffer.byteLength(JSON.stringify(stateSaveCompact)) / Buffer.byteLength(JSON.stringify(heavyState));
+    expect(stateSaveReduction).toBeGreaterThanOrEqual(0.95);
+
+    // (b) todo_list -> compact operational row fields (-75%+)
+    const rawTodoList = {
+      todos: Array.from({ length: 10 }, (_, i) => ({
+        id: `00000000-0000-4000-8000-${String(100 + i).padStart(12, "0")}`,
+        code: `T${500 + i}`,
+        title: `Task ${i}`,
+        status: i === 0 ? "done" : "running",
+        revision: 10 + i,
+        priority: i === 1 ? 1 : null,
+        ownerId: "owner-1",
+        ownerName: "Office-Head",
+        ownerAvailable: true,
+        assigneeId: i % 2 === 0 ? "worker-1" : null,
+        assigneeName: i % 2 === 0 ? "worker1" : null,
+        assigneeAvailable: true,
+        handlingAgentId: i === 2 ? "worker-2" : (i % 2 === 0 ? "worker-1" : "owner-1"),
+        handlingAgentName: "Agent",
+        handlingAgentAvailable: true,
+        runningPhaseId: i === 2 ? "phase-run-2" : null,
+        archived: i === 0,
+        departmentId: "dept-1",
+        departmentName: "office",
+        watcherIds: [],
+        documentation: "Detailed spec prose. ".repeat(40),
+        phases: [{ id: "p1", title: "P1", notes: "Notes. ".repeat(20) }, { id: "p2", title: "P2", notes: "Notes. ".repeat(20) }],
+        delegations: [{ id: "d1", state: "working", instructions: "Do work. ".repeat(30) }],
+        replyContext: { questions: [{ id: "q1", summary: "Q1" }] },
+        createdAt: 1796800000000,
+        updatedAt: 1796800001000,
+        savedAt: 1796800001000,
+        lastUpdateAt: 1796800001000,
+        elapsedMs: 123456,
+        progress: 1,
+      })),
+      total: 10,
+      offset: 0,
+      limit: 10,
+      nextCursor: "cur-1",
+      hasMore: false,
+      serverTime: 1796809999000,
+    };
+    const compactList = modelResult("todo_list", {}, rawTodoList);
+    expect(compactList).toMatchObject({ total: 10, offset: 0, limit: 10, nextCursor: "cur-1", hasMore: false, serverTime: 1796809999000 });
+    expect(compactList.todos[0]).toEqual({
+      id: rawTodoList.todos[0].id,
+      code: "T500",
+      title: "Task 0",
+      status: "done",
+      revision: 10,
+      ownerId: "owner-1",
+      assigneeId: "worker-1",
+      phaseCount: 2,
+      archived: true,
+    });
+    expect(compactList.todos[1]).toEqual({
+      id: rawTodoList.todos[1].id,
+      code: "T501",
+      title: "Task 1",
+      status: "running",
+      revision: 11,
+      priority: 1,
+      ownerId: "owner-1",
+      handlingAgentId: "owner-1",
+      phaseCount: 2,
+    });
+    expect(compactList.todos[2]).toMatchObject({
+      assigneeId: "worker-1",
+      handlingAgentId: "worker-2",
+      runningPhaseId: "phase-run-2",
+    });
+    const todoListReduction = 1 - Buffer.byteLength(JSON.stringify(compactList)) / Buffer.byteLength(JSON.stringify(rawTodoList));
+    expect(todoListReduction).toBeGreaterThanOrEqual(0.75);
+
+    // (c) question_context actorId-only discovery (-75%+), preserving write-mode receipts
+    const rawDiscovery = {
+      answering: ["q-11"],
+      context: {
+        taskId: "t-1",
+        phaseId: "p-1",
+        questions: [{
+          id: "q-11",
+          summary: "Current Q",
+          parentQuestionId: "q-10",
+          sources: Array.from({ length: 4 }, (_, i) => ({ threadId: "th-1", turnId: `tu-${i}`, itemId: `it-${i}`, excerpt: "Verbose source excerpt. ".repeat(15) })),
+          parents: [{ id: "q-10", summary: "Parent Q" }],
+          createdBy: "head",
+          createdAt: 1796800000000,
+        }],
+        deliveries: [{
+          taskId: "t-1",
+          taskTitle: "Verbose Task Title",
+          phaseId: "p-1",
+          phaseTitle: "Phase Title",
+          handoffId: "h-1",
+          managerId: "m-1",
+          workerId: "w-1",
+          role: "worker",
+          handoffState: "working",
+          returnedForChanges: false,
+          deliveryId: "del-1",
+          notice: { revision: 64 },
+          sender: { source: "agent", id: "m-1", name: "Office-Head" },
+          questions: [{ id: "q-11", summary: "Current Q", sources: [{ threadId: "th-1", turnId: "tu-1", itemId: "it-1", excerpt: "Long duplicated excerpt. ".repeat(20) }], parents: [{ id: "q-10", summary: "Parent" }] }],
+        }],
+      },
+      knownQuestions: Array.from({ length: 12 }, (_, i) => ({
+        id: `q-${i}`,
+        summary: `Question ${i}`,
+        ...(i % 2 === 1 ? { parentQuestionId: `q-${i - 1}` } : {}),
+        sources: Array.from({ length: 3 }, (_, j) => ({ threadId: "th-1", turnId: `tu-${i}-${j}`, itemId: `it-${i}-${j}`, excerpt: "Duplicated source text. ".repeat(10) })),
+      })),
+      recentSources: Array.from({ length: 10 }, (_, i) => ({
+        threadId: "th-1",
+        turnId: `tu-${i}`,
+        itemId: `it-${i}`,
+        excerpt: `Source ${i}: ` + "Long message excerpt with extra whitespace   and details. ".repeat(6),
+        extraNoise: "should-be-dropped",
+      })),
+    };
+    const compactDiscovery = modelResult("question_context", { actorId: "w-1" }, rawDiscovery);
+    expect(compactDiscovery.answering).toEqual(["q-11"]);
+    expect(compactDiscovery.context.questions).toEqual([{ id: "q-11", summary: "Current Q", parentQuestionId: "q-10" }]);
+    expect(compactDiscovery.context.deliveries[0]).not.toHaveProperty("returnedForChanges");
+    expect(compactDiscovery.context.deliveries[0].sender).toEqual({ id: "m-1", name: "Office-Head" });
+    expect(compactDiscovery.context.deliveries[0].questions).toEqual([{ id: "q-11", summary: "Current Q" }]);
+    expect(compactDiscovery.knownQuestions).toHaveLength(6);
+    expect(compactDiscovery.knownQuestions[0]).toEqual({ id: "q-6", summary: "Question 6" });
+    expect(compactDiscovery.knownQuestions[5]).toEqual({ id: "q-11", summary: "Question 11", parentQuestionId: "q-10" });
+    for (const q of compactDiscovery.knownQuestions) expect(q).not.toHaveProperty("sources");
+    expect(compactDiscovery.recentSources).toHaveLength(4);
+    expect(compactDiscovery.recentSources[0]).toMatchObject({ threadId: "th-1", turnId: "tu-6", itemId: "it-6" });
+    expect(compactDiscovery.recentSources[0]).not.toHaveProperty("extraNoise");
+    for (const src of compactDiscovery.recentSources) expect(src.excerpt.length).toBeLessThanOrEqual(140);
+    const qDiscoveryReduction = 1 - Buffer.byteLength(JSON.stringify(compactDiscovery)) / Buffer.byteLength(JSON.stringify(rawDiscovery));
+    expect(qDiscoveryReduction).toBeGreaterThanOrEqual(0.75);
+    // Write-mode receipt stays intact
+    expect(modelResult("question_context", { actorId: "w-1", answering: ["q-11"] }, { answering: ["q-11"], opened: { k: "q-11" }, context: rawDiscovery.context })).toEqual({ answering: ["q-11"], opened: { k: "q-11" } });
+
+    // (d) todo_organization -> compactCompanyContext
+    const ceoId = "00000000-0000-4000-8000-000000000001";
+    const rawOrg = {
+      agentId: "w-1",
+      title: "Worker",
+      managers: [{ id: "h-1", name: "Office-Head", title: "Head", departmentId: "d-1", extra: "drop" }],
+      directReports: [],
+      companyTools: { tool: "office_tasks.todo_company_tools", total: 0, entries: [], more: 0 },
+      departments: [{
+        id: "d-1",
+        name: "office",
+        description: "Office dept",
+        heads: [{ id: "h-1", name: "Office-Head", title: "Head" }],
+        members: [
+          { id: "h-1", name: "Office-Head", title: "Head", reportsTo: [ceoId] },
+          { id: "w-1", name: "worker1", title: "Worker", reportsTo: ["h-1"] },
+          { id: "w-2", name: "worker2", title: "Worker", reportsTo: ["h-1", ceoId] },
+        ],
+        assets: { tool: "office_tasks.todo_department_assets", total: 0, entries: [], more: 0 },
+      }],
+    };
+    const compactOrg = modelResult("todo_organization", { actorId: "w-1" }, rawOrg);
+    expect(compactOrg).not.toHaveProperty("companyTools");
+    expect(compactOrg.departments[0]).not.toHaveProperty("assets");
+    expect(compactOrg.departments[0].heads[0]).toEqual({ id: "h-1", name: "Office-Head" });
+    expect(compactOrg.departments[0].members[0]).toEqual({ id: "h-1", name: "Office-Head", title: "Head" });
+    expect(compactOrg.departments[0].members[1]).toEqual({ id: "w-1", name: "worker1", title: "Worker" });
+    expect(compactOrg.departments[0].members[2]).toEqual({ id: "w-2", name: "worker2", title: "Worker", reportsTo: ["h-1", ceoId] });
+    expect(Buffer.byteLength(JSON.stringify(compactOrg))).toBeLessThan(Buffer.byteLength(JSON.stringify(rawOrg)));
+
+    // (e) delivery_status -> strips null/undefined/empty noise while preserving all operational status fields
+    const rawDelivery = {
+      deliveries: [
+        { deliveryId: "del-1", recipient: "w-1", status: "sent", state: "sent", batchId: "b-1", taskId: "t-1", phaseId: "p-1", handoffId: "h-1", result: { turnId: "tu-1", empty: null }, error: null, lastWait: null },
+        { deliveryId: "del-2", recipient: "w-2", status: "uncertain", batchId: null, taskId: null, phaseId: null, handoffId: null, result: null, error: "timeout", lastWait: { gate: "readiness", reasons: ["active-turn"], extra: "" } },
+      ],
+      inbox: {
+        pending: 0,
+        queued: 0,
+        uncertain: 1,
+        statusTool: "office_tasks.delivery_status",
+        waits: [{ recipient: "w-1", sourceUID: "s-1", gate: "readiness", reasons: ["active-turn"], error: null }],
+        error: null,
+      },
+      batches: [{ batchId: "b-1", recipient: "w-1", status: "sent", deliveryIds: ["del-1"], result: { turnId: "tu-1" }, error: null }],
+    };
+    const compactDel = modelResult("delivery_status", { actorId: "h-1" }, rawDelivery);
+    expect(compactDel.inbox).toEqual({
+      pending: 0,
+      queued: 0,
+      uncertain: 1,
+      waits: [{ recipient: "w-1", sourceUID: "s-1", gate: "readiness", reasons: ["active-turn"] }],
+    });
+    expect(compactDel.deliveries[0]).toEqual({
+      deliveryId: "del-1",
+      recipient: "w-1",
+      status: "sent",
+      state: "sent",
+      batchId: "b-1",
+      taskId: "t-1",
+      phaseId: "p-1",
+      handoffId: "h-1",
+      result: { turnId: "tu-1" },
+    });
+    expect(compactDel.deliveries[1]).toEqual({
+      deliveryId: "del-2",
+      recipient: "w-2",
+      status: "uncertain",
+      error: "timeout",
+      lastWait: { gate: "readiness", reasons: ["active-turn"] },
+    });
+    expect(compactDel.batches[0]).toEqual({ batchId: "b-1", recipient: "w-1", status: "sent", deliveryIds: ["del-1"], result: { turnId: "tu-1" } });
+    expect(Buffer.byteLength(JSON.stringify(compactDel))).toBeLessThan(Buffer.byteLength(JSON.stringify(rawDelivery)));
+
+    // (2) todo_edit.restorePhase schema trimmed cleanly
+    const editTool = tools.find((tool: { name: string }) => tool.name === "todo_edit");
+    expect(editTool.inputSchema.properties.restorePhase).toEqual({ type: "object", description: "UI restore payload (optional)." });
+    expect(Buffer.byteLength(JSON.stringify(editTool.inputSchema.properties.restorePhase))).toBeLessThan(100);
   });
 });

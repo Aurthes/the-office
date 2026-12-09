@@ -5,6 +5,8 @@ const readline = require("node:readline");
 const { performance } = require("node:perf_hooks");
 const crypto = require("node:crypto");
 const { candidateMutation, createMcpReporter, bytes, digest, component } = require("./office-management-measurements");
+const { compactDeliveryForModel } = require("./office-reply-context");
+const { compactCompanyContext } = require("./office-company");
 const { WebSocket } = require("ws");
 const nullableString = description => ({ type: "string", nullable: true, ...(description ? { description } : {}) });
 const properties = {
@@ -46,24 +48,7 @@ const properties = {
       assigneeId: nullableString(), acceptanceManagerId: nullableString(),
     }, required: ["id"],
   },
-  restorePhase: {
-    type: "object",
-    properties: {
-      phase: { type: "object", properties: {
-        id: { type: "string" }, title: { type: "string" }, notes: { type: "string" },
-        assigneeId: nullableString(), assigneeName: nullableString(), acceptanceManagerId: nullableString(),
-        status: { type: "string", enum: ["queued"] },
-        elapsedMs: { type: "integer" },
-        startedAt: nullableString(),
-        completedAt: nullableString(),
-      }, required: ["id", "title", "notes", "assigneeId", "assigneeName", "status", "elapsedMs", "startedAt", "completedAt"] },
-      index: { type: "integer" },
-      sourceRevision: { type: "integer" },
-      sourceItemId: { type: "string" },
-      sourceReceiptSha256: { type: "string" },
-    }, required: ["phase", "index"],
-    description: "Restore deleted queued zero-time phase at index (does not read evidence files).",
-  },
+  restorePhase: { type: "object", description: "UI restore payload (optional)." },
   needsUserDecision: { type: "boolean" },
   phaseId: { type: "string" },
   requestId: { type: "string" },
@@ -381,16 +366,132 @@ function compactTodoMutation(name, args = {}, todo) {
   return compact;
 }
 
+function clipExcerpt(text, limit = 140) {
+  if (typeof text !== "string") return text;
+  const clean = text.replace(/\s+/g, " ").trim();
+  if (clean.length <= limit) return clean;
+  return `${clean.slice(0, limit - 1).trimEnd()}…`;
+}
+
+function compactQuestionRef(question) {
+  if (!question || typeof question !== "object") return question;
+  return {
+    id: question.id,
+    summary: question.summary,
+    ...(question.parentQuestionId ? { parentQuestionId: question.parentQuestionId } : {}),
+  };
+}
+
+function compactQuestionSource(source) {
+  if (!source || typeof source !== "object") return source;
+  return {
+    ...(source.threadId !== undefined ? { threadId: source.threadId } : {}),
+    ...(source.turnId !== undefined ? { turnId: source.turnId } : {}),
+    ...(source.itemId !== undefined ? { itemId: source.itemId } : {}),
+    ...(source.excerpt !== undefined ? { excerpt: clipExcerpt(source.excerpt, 140) } : {}),
+  };
+}
+
+function compactQuestionContextDiscovery(result) {
+  if (!result || typeof result !== "object") return result;
+  if (!("knownQuestions" in result) && !("recentSources" in result) && !("context" in result)) return result;
+  const out = {};
+  if ("answering" in result) out.answering = result.answering;
+  if (result.opened && Object.keys(result.opened).length) out.opened = result.opened;
+  if ("context" in result) {
+    if (result.context && typeof result.context === "object") {
+      const ctx = { ...result.context };
+      if (Array.isArray(ctx.questions)) ctx.questions = ctx.questions.map(compactQuestionRef);
+      if (Array.isArray(ctx.deliveries)) ctx.deliveries = ctx.deliveries.map(compactDeliveryForModel);
+      out.context = ctx;
+    } else {
+      out.context = result.context;
+    }
+  }
+  if (Array.isArray(result.knownQuestions)) {
+    out.knownQuestions = result.knownQuestions.slice(-6).map(compactQuestionRef);
+  }
+  if (Array.isArray(result.recentSources)) {
+    out.recentSources = result.recentSources.slice(-4).map(compactQuestionSource);
+  }
+  return out;
+}
+
+function compactTodoListRow(todo) {
+  if (!todo || typeof todo !== "object") return todo;
+  const phaseCount = todo.phases?.length ?? todo.phaseCount;
+  return {
+    id: todo.id,
+    code: todo.code,
+    title: todo.title,
+    status: todo.status,
+    revision: todo.revision,
+    ...(todo.priority != null ? { priority: todo.priority } : {}),
+    ...(todo.ownerId ? { ownerId: todo.ownerId } : {}),
+    ...(todo.assigneeId ? { assigneeId: todo.assigneeId } : {}),
+    ...(todo.handlingAgentId && todo.handlingAgentId !== todo.assigneeId ? { handlingAgentId: todo.handlingAgentId } : {}),
+    ...(todo.runningPhaseId ? { runningPhaseId: todo.runningPhaseId } : {}),
+    ...(phaseCount ? { phaseCount } : {}),
+    ...(todo.archived ? { archived: true } : {}),
+  };
+}
+
+function compactRecord(entry) {
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) return entry;
+  const out = {};
+  for (const [key, value] of Object.entries(entry)) {
+    if (value === null || value === undefined || value === "") continue;
+    if (Array.isArray(value)) {
+      if (value.length === 0) continue;
+      out[key] = value.map(item => (item && typeof item === "object" && !Array.isArray(item) ? compactRecord(item) : item));
+      continue;
+    }
+    if (typeof value === "object") {
+      const nested = compactRecord(value);
+      if (Object.keys(nested).length > 0) out[key] = nested;
+      continue;
+    }
+    out[key] = value;
+  }
+  return out;
+}
+
+function compactDeliveryStatus(result) {
+  if (!result || typeof result !== "object") return result;
+  const out = compactRecord(result);
+  if (Array.isArray(result.deliveries) && !out.deliveries) out.deliveries = [];
+  if (result.inbox && typeof result.inbox === "object") {
+    out.inbox = compactRecord(result.inbox);
+    if (out.inbox.statusTool) delete out.inbox.statusTool;
+  }
+  return out;
+}
+
 // Only model-facing responses are compact. Gateway/UI data and stored evidence
 // stay complete; task reads retain every phase and handoff report.
 function modelResult(name, args, result) {
-  if (name === "question_context") return args.answering || args.questions?.length
-    ? { answering: result.answering, ...(result.opened && Object.keys(result.opened).length ? { opened: result.opened } : {}) } : result;
-  if (name === "todo_list") return { ...result, todos: result.todos.map(todo => {
-    const summary = { ...todo, phaseCount: todo.phases.length };
-    delete summary.phases; delete summary.replyContext; delete summary.delegations;
-    return summary;
-  }) };
+  if (name === "agent_state_save" && result && typeof result === "object") {
+    return {
+      id: result.id,
+      revision: result.revision,
+      saved: true,
+      ...(result.updatedAt ? { updatedAt: result.updatedAt } : {}),
+    };
+  }
+  if (name === "question_context") {
+    return args?.answering || args?.questions?.length
+      ? { answering: result.answering, ...(result.opened && Object.keys(result.opened).length ? { opened: result.opened } : {}) }
+      : compactQuestionContextDiscovery(result);
+  }
+  if (name === "todo_list" && Array.isArray(result?.todos)) {
+    return { ...result, todos: result.todos.map(compactTodoListRow) };
+  }
+  if (name === "todo_organization" && result && typeof result === "object") {
+    return compactCompanyContext(result);
+  }
+  if (name === "delivery_status" && result && typeof result === "object") {
+    return compactDeliveryStatus(result);
+  }
   if (!result?.todo) return result;
   const todo = result.todo;
   if (name === "todo_get") {
