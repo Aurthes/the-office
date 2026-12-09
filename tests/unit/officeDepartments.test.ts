@@ -38,7 +38,8 @@ describe("department responsibilities in the actual company context", () => {
     for (const department of model.departments) {
       const original = full.departments.find((d: { id: string }) => d.id === department.id);
       expect(department.description).toBe(original.description);
-      expect(department.members).toEqual(original.members.map(({ id, name, title, reportsTo }: { id: string; name: string; title: string; reportsTo: string[] }) => ({ id, name, title, reportsTo })));
+      expect(department.members).toEqual(original.members.map(({ id, name, title }: { id: string; name: string; title: string }) => ({ id, name, title })));
+      expect(department.assets).toBeUndefined();
       expect(department.heads.map((p: { id: string }) => p.id)).toEqual(original.heads.map((p: { id: string }) => p.id));
     }
     expect(Buffer.byteLength(JSON.stringify(model))).toBeLessThan(Buffer.byteLength(JSON.stringify(full)));
@@ -199,9 +200,13 @@ describe("specialized worker titles using the existing organization and turn con
       expect(Object.keys(full.specialties)).toEqual([row.title]); expect(model.specialties).toEqual(full.specialties);
       expect(model.managers).toMatchObject([{ id: f.head, title: "Head" }]);
     }
-    const head = f.company.forTurn(f.head);
+    const head = f.company.forTurn(f.head), headFull = f.company.context(f.head);
     expect(head).toMatchObject({ title: "Head", canRecruit: true, specialties: descriptions });
-    for (const row of f.ids) expect(head.directReports).toContainEqual(expect.objectContaining({ id: row.id, name: "Same display name", title: row.title, reportsTo: [f.head] }));
+    for (const row of f.ids) {
+      expect(headFull.directReports).toContainEqual(expect.objectContaining({ id: row.id, name: "Same display name", title: row.title, reportsTo: [f.head] }));
+      expect(head.directReports).toContainEqual({ id: row.id, name: "Same display name" });
+      expect(head.departments[0].members).toContainEqual({ id: row.id, name: "Same display name", title: row.title });
+    }
     expect(f.company.forTurn(f.worker)).not.toHaveProperty("specialties");
     expect(f.company.forTurn(CEO)).not.toHaveProperty("specialties");
     expect(f.store.list()).toEqual(sessions);
