@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 
 const require = createRequire(import.meta.url);
 const { CodexSessionRefresh } = require("../../server/codex-session-refresh");
-const { OfficeGuidedRefresh, GUIDED_REFRESH_POLICY } = require("../../server/office-guided-refresh");
+const { OfficeGuidedRefresh, GUIDED_REFRESH_POLICY, stateUpdatePrompt, PRIME_PROMPT } = require("../../server/office-guided-refresh");
 const { refreshFacts } = require("../../server/codex-session-refresh-facts");
 
 type AgyFixtureOptions = {
@@ -393,8 +393,14 @@ describe("OfficeGuidedRefresh", () => {
     expect(f.retiredUncertain).toEqual(["agy-worker"]);
     expect(f.sends).toHaveLength(2);
     expect(f.sends[0].requestId).toBe("guided-idle-1-state");
-    expect(f.sends[0].text).toContain("agent_state_save");
+    expect(f.sends[0].text).toContain('office_tasks.agent_state_save({ actorId: "agy-worker", revision: 3, sections: { focus, decisions, followUp, links } })');
+    expect(f.sends[0].text).toContain("Do NOT read agent_state_save.json schema");
+    expect(f.sends[0].text).toContain("do NOT call agent_state_get");
+    expect(f.sends[0].text).toContain('"Saved."');
     expect(f.sends[1].requestId).toBe("guided-idle-1-inject");
+    expect(f.sends[1].text).toBe(PRIME_PROMPT);
+    expect(f.sends[1].text).toContain("Do not call any tools");
+    expect(f.sends[1].text).toContain('"Ready."');
     expect(f.sends[1].options.replyContext).toBeNull();
     expect(f.sends[1].options.continuation).toBe(false);
     expect(f.phaseEvents).toEqual(["preparing", "updating_state", "refreshing", "indexing", "injecting", "completed"]);
@@ -705,5 +711,51 @@ describe("OfficeGuidedRefresh", () => {
     expect(recallRes.status).toBe("cancelled");
     expect(recalled.row.agyBinding).toBe("binding-old");
     expect(recalled.row.refreshNextRequest ?? null).toBeNull();
+  });
+
+  it("inlines exact single-shot save prompt, tight prime prompt, and gracefully falls back when agentState revision is 0 or missing", async () => {
+    // 1. Direct prompt helper verification (including null/undefined revision fallback -> 0).
+    const promptWithRev = stateUpdatePrompt("emp-42", 7);
+    expect(promptWithRev).toContain('office_tasks.agent_state_save({ actorId: "emp-42", revision: 7, sections: { focus, decisions, followUp, links } })');
+    expect(promptWithRev).toContain("<=2400 chars/section, <=6000 total");
+    expect(promptWithRev).toContain("Do NOT read agent_state_save.json schema");
+    expect(promptWithRev).toContain("do NOT call agent_state_get");
+    expect(promptWithRev).toContain('"Saved."');
+
+    const promptNullRev = stateUpdatePrompt("emp-new", null);
+    expect(promptNullRev).toContain('office_tasks.agent_state_save({ actorId: "emp-new", revision: 0, sections: { focus, decisions, followUp, links } })');
+
+    expect(PRIME_PROMPT).toContain("Do not call any tools");
+    expect(PRIME_PROMPT).toContain('"Ready."');
+
+    // 2. Fallback to store.agentStateContext(id) when refresh.states.read(id) lacks a valid revision.
+    const ctxFixture = createAgyFixture({ busy: false });
+    ctxFixture.store.agentStateContext = () => ({ status: "available", id: "agy-worker", revision: 5, sections: { focus: "", decisions: "", followUp: "", links: "" } });
+    let readCalls = 0;
+    const origRead = ctxFixture.refresh.states.read;
+    ctxFixture.refresh.states.read = () => {
+      // First read during blockers/readStateRevision returns missing revision; snapshot uses valid revision 5.
+      readCalls++;
+      return readCalls <= 2 ? { revision: null, sections: {} } : { ...origRead(), revision: 5 };
+    };
+    expect(ctxFixture.guided.readStateRevision("agy-worker")).toBe(5);
+
+    // 3. Brand-new employee with revision 0 runs guided refresh cleanly with revision: 0 inlined.
+    const freshFixture = createAgyFixture({ busy: false });
+    freshFixture.saved.revision = 0;
+    const freshRes = await freshFixture.guided.request({ threadId: "agy-worker", requestId: "guided-rev0-1" });
+    expect(freshRes).toMatchObject({
+      status: "completed",
+      phase: "completed",
+      stateUpdate: { status: "updated", beforeRevision: 0, afterRevision: 1 },
+      injection: { status: "sent", mode: "prime" },
+    });
+    expect(freshFixture.sends[0].text).toContain('revision: 0, sections: { focus, decisions, followUp, links }');
+    expect(freshFixture.sends[1].text).toBe(PRIME_PROMPT);
+
+    // 4. Missing agentState altogether (read returns null, no agentStateContext) falls back to revision 0 without throwing.
+    const missingFixture = createAgyFixture({ busy: false });
+    missingFixture.refresh.states.read = () => null;
+    expect(missingFixture.guided.readStateRevision("agy-worker")).toBe(0);
   });
 });
