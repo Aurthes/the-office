@@ -365,4 +365,55 @@ describe("version-bound reads and dispatch", () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("exposes totalContextTokens, highContextThreshold, and highContext in status for Codex without double-counting", async () => {
+    const f = fixture();
+    const prevEnv = process.env.OFFICE_HIGH_CONTEXT_TOKENS;
+    delete process.env.OFFICE_HIGH_CONTEXT_TOKENS;
+    try {
+      expect(await f.refresh.status(f.row.id)).toMatchObject({
+        totalContextTokens: null,
+        highContextThreshold: 150_000,
+        highContext: false,
+      });
+
+      // Below 150k: inputTokens=120k with cachedInputTokens=90k must NOT double-count to 210k.
+      Object.assign(f.state, {
+        tokenUsage: {
+          last: { inputTokens: 120_000, cachedInputTokens: 90_000, outputTokens: 800, totalTokens: 120_800 },
+          total: { inputTokens: 450_000 },
+          modelContextWindow: 272_000,
+        },
+      });
+      expect(await f.refresh.status(f.row.id)).toMatchObject({
+        totalContextTokens: 120_000,
+        highContextThreshold: 150_000,
+        highContext: false,
+      });
+
+      // At/above 150k -> highContext: true.
+      Object.assign(f.state, {
+        tokenUsage: {
+          last: { inputTokens: 185_000, cachedInputTokens: 150_000, outputTokens: 400, totalTokens: 185_400 },
+          modelContextWindow: 272_000,
+        },
+      });
+      expect(await f.refresh.status(f.row.id)).toMatchObject({
+        totalContextTokens: 185_000,
+        highContextThreshold: 150_000,
+        highContext: true,
+      });
+
+      // Respects OFFICE_HIGH_CONTEXT_TOKENS override.
+      process.env.OFFICE_HIGH_CONTEXT_TOKENS = "200000";
+      expect(await f.refresh.status(f.row.id)).toMatchObject({
+        totalContextTokens: 185_000,
+        highContextThreshold: 200_000,
+        highContext: false,
+      });
+    } finally {
+      if (prevEnv === undefined) delete process.env.OFFICE_HIGH_CONTEXT_TOKENS;
+      else process.env.OFFICE_HIGH_CONTEXT_TOKENS = prevEnv;
+    }
+  });
 });

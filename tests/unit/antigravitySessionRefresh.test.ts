@@ -315,6 +315,33 @@ describe("Antigravity CodexSessionRefresh support", () => {
     expect(await guardFixture.refresh.refresh(guardFixture.manualInput)).toMatchObject({ status: "failed", oldConversationUsable: true });
     expect(guardFixture.row.agyBinding).toBe("old-agy-binding");
   });
+
+  it("exposes totalContextTokens, highContextThreshold, and highContext in status for Antigravity via adapter data/snapshot", async () => {
+    const f = agyFixture();
+    let currentUsage: Record<string, unknown> | null = {
+      last: { inputTokens: 195_000, outputTokens: 220 },
+      modelContextWindow: 1_048_576,
+    };
+    Object.assign(f.adapter, {
+      data: () => ({ tokenUsage: currentUsage }),
+    });
+
+    const before = await f.refresh.status(f.row.id as string);
+    expect(before).toMatchObject({
+      totalContextTokens: 195_000,
+      highContextThreshold: 150_000,
+      highContext: true,
+    });
+
+    // After refresh clears tokenUsage on the new binding, status drops back to null/false.
+    currentUsage = null;
+    const after = await f.refresh.status(f.row.id as string);
+    expect(after).toMatchObject({
+      totalContextTokens: null,
+      highContextThreshold: 150_000,
+      highContext: false,
+    });
+  });
 });
 
 describe("Antigravity CodexMaintenanceRefresh support", () => {
