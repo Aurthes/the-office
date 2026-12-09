@@ -331,7 +331,7 @@ async function discoverModelCatalog(client, cwd) {
       if (native.model !== option.id) throw new Error("Antigravity did not confirm the discovery model");
       models.push({ ...option, efforts: native.thought.choices.map(choice => choice.id),
         effortNames: Object.fromEntries(native.thought.choices.map(choice => [choice.id, choice.name])),
-        defaultEffort: null });
+        defaultEffort: native.thought.selected?.id ?? null });
     }
     const access = readSelect(response, "mode");
     return { models, current: model.selected?.id ?? null, access };

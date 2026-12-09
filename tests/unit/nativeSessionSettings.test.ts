@@ -323,4 +323,44 @@ describe("native chat setting selectors", () => {
     expect(modelSummary()).toEqual(["Native A", "high"]);
     expect(accessSummary()).toEqual(["Default permissions"]);
   });
+  it("displays explicit role/model default effort (Medium for Workers, High for Heads) instead of Backend default when unset", async () => {
+    const agyTarget = { provider: "antigravity", ready: true };
+    const neonModel = {
+      id: "gemini-4-neon",
+      name: "Gemini 4 Neon",
+      efforts: ["low", "medium", "high"],
+      effortNames: { low: "Low", medium: "Medium", high: "High" },
+      defaultEffort: "high",
+    };
+    const workerCall = vi.fn(async () => ({
+      ...choices,
+      ...agyTarget,
+      models: [neonModel],
+      current: { model: null, effort: null, accessMode: null },
+      effective: { model: null, effort: null, accessMode: null },
+      defaults: { model: "gemini-4-neon", effort: "medium", accessMode: "default" },
+    }));
+    const view = render(React.createElement(SessionSettings, { client: { call: workerCall }, threadId: "worker-1", target: agyTarget, disabled: false, active: false }));
+    await act(async () => {});
+    expect(modelSummary()).toEqual(["Gemini 4 Neon", "Medium"]);
+    fireEvent.click(screen.getByRole("button", { name: "Model settings" }));
+    expect((screen.getByLabelText("Thinking Level") as HTMLSelectElement).value).toBe("medium");
+    expect(screen.queryByText("Backend default")).toBeNull();
+    view.unmount();
+
+    const headCall = vi.fn(async () => ({
+      ...choices,
+      ...agyTarget,
+      models: [neonModel],
+      current: { model: null, effort: null, accessMode: null },
+      effective: { model: null, effort: null, accessMode: null },
+      defaults: { model: "gemini-4-neon", effort: null, accessMode: "default" },
+    }));
+    render(React.createElement(SessionSettings, { client: { call: headCall }, threadId: "head-1", target: agyTarget, disabled: false, active: false }));
+    await act(async () => {});
+    expect(modelSummary()).toEqual(["Gemini 4 Neon", "High"]);
+    fireEvent.click(screen.getByRole("button", { name: "Model settings" }));
+    expect((screen.getByLabelText("Thinking Level") as HTMLSelectElement).value).toBe("high");
+    expect(screen.queryByText("Backend default")).toBeNull();
+  });
 });

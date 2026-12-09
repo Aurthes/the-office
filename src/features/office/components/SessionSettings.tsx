@@ -11,7 +11,7 @@ type QueueModeOption = { id: QueueMode; name: string; description?: string | nul
 type Choices = SettingsTarget & { models: { id: string; name: string; efforts: string[]; effortNames?: Record<string, string>; defaultEffort: string | null }[];
   accessModes: { id: string; name: string; description?: string | null; allowed: boolean }[];
   queueModes?: QueueModeOption[];
-  current: ChatSettings; effective: ChatSettings; defaults: Pick<ChatSettings, "model" | "accessMode" | "queueMode">;
+  current: ChatSettings; effective: ChatSettings; defaults: Pick<ChatSettings, "model" | "accessMode" | "queueMode"> & { effort?: string | null };
   modelAvailable: boolean; accessAvailable: boolean; queueModeAvailable?: boolean; nativeMode?: string | null };
 const empty: ChatSettings = { model: null, effort: null, accessMode: null, queueMode: null };
 const defaultQueueModes: QueueModeOption[] = [
@@ -84,7 +84,9 @@ export function SessionSettings({ client, threadId, target, revision, disabled, 
     if (queueModeSettled) onQueueModeChange?.(activeQueueMode);
   }, [queueModeSettled, activeQueueMode, onQueueModeChange]);
   const model = choices?.models.find(model => model.id === current.model);
-  const agyEffort = saved.effort || (effective.model === current.model ? effective.effort : null);
+  const roleDefaultEffort = choices?.defaults?.effort && model?.efforts.includes(choices.defaults.effort) ? choices.defaults.effort : null;
+  const modelDefaultEffort = model?.defaultEffort && model.efforts.includes(model.defaultEffort) ? model.defaultEffort : null;
+  const agyEffort = saved.effort || roleDefaultEffort || (effective.model === current.model ? effective.effort : null) || modelDefaultEffort;
   const effort = agy ? (agyEffort && model?.efforts.includes(agyEffort) ? agyEffort : null) : current.effort;
   const effortName = (value: string) => agy ? model?.effortNames?.[value] ?? value : t(value);
   const showEffort = agy ? Boolean(model?.efforts.length) : provider === "codex";
