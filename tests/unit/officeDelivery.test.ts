@@ -282,3 +282,86 @@ it("retireUncertainBatches dismisses uncertain batches and linked non-task messa
   expect(queue.data.batches["delivery-55555555-5555-4555-8555-555555555555"]).toMatchObject({ state: "uncertain" });
   expect(changed).toEqual(["head"]);
 });
+
+it("prunes orphaned waits on startup and save while preserving waits for live non-sent messages and sources", () => {
+  const f = fixture();
+  f.sources.push(
+    { id: "src-pending", recipient: "head", taskId: "t1", phaseId: "p1", handoffId: "h1", state: "pending", hash: "h-p" },
+    { id: "src-sent", recipient: "head", taskId: "t2", phaseId: "p2", handoffId: "h2", state: "sent", hash: "h-s" },
+  );
+  writeFileSync(path.join(f.directory, "delivery-inbox.json"), JSON.stringify({
+    version: 1,
+    messages: {
+      "msg-uncertain": { id: "msg-uncertain", recipient: "head", sender: { source: "agent", id: "worker" }, state: "uncertain", hash: "hu", createdAt: 1 },
+      "msg-sent": { id: "msg-sent", recipient: "head", sender: { source: "agent", id: "worker" }, state: "sent", hash: "hs", createdAt: 2 },
+    },
+    batches: {},
+    waits: [
+      { recipient: "head", sourceUID: "msg-uncertain", gate: "explicit-hold", reasons: ["refresh-or-stop"], time: 100 },
+      { recipient: "head", sourceUID: "src-pending", gate: "explicit-hold", reasons: ["refresh-or-stop"], time: 200 },
+      { recipient: "head", sourceUID: "msg-sent", gate: "readiness", reasons: ["active-turn"], time: 300 },
+      { recipient: "head", sourceUID: "src-sent", gate: "readiness", reasons: ["active-turn"], time: 400 },
+      { recipient: "head", sourceUID: "missing-recalled", gate: "readiness", reasons: ["active-turn"], time: 500 },
+      { recipient: "other", sourceUID: "msg-uncertain", gate: "readiness", reasons: ["active-turn"], time: 600 },
+    ],
+  }));
+
+  const restored = new OfficeDelivery(f.options);
+  expect(restored.data.waits.map((w: { sourceUID: string }) => w.sourceUID)).toEqual(["msg-uncertain", "src-pending"]);
+  const persisted = JSON.parse(readFileSync(path.join(f.directory, "delivery-inbox.json"), "utf8"));
+  expect(persisted.waits.map((w: { sourceUID: string }) => w.sourceUID)).toEqual(["msg-uncertain", "src-pending"]);
+
+  // Completing/removing a source prunes its wait on the next save().
+  f.sources.splice(0, 1);
+  restored.save();
+  expect(restored.data.waits.map((w: { sourceUID: string }) => w.sourceUID)).toEqual(["msg-uncertain"]);
+  expect(restored.summary("head").waits).toEqual([
+    { sourceUID: "msg-uncertain", gate: "explicit-hold", reasons: ["refresh-or-stop"], time: 100 },
+  ]);
+
+  // Safely tolerates a throwing sources() without wiping live waits.
+  restored.sources = () => { throw new Error("sources unavailable"); };
+  restored.pruneOrphanedWaits();
+  expect(restored.data.waits).toHaveLength(1);
+});
+
+it("filters summary(recipient) waits to active pending/sending/uncertain rows, caps to 5 most recent, and omits recipient", () => {
+  const f = fixture();
+  for (let i = 1; i <= 7; i++) {
+    const state = i <= 5 ? "pending" : i === 6 ? "sending" : "uncertain";
+    f.queue.data.messages[`m-${i}`] = { id: `m-${i}`, recipient: "head", sender: { source: "agent", id: "worker" }, state, hash: `h-${i}`, createdAt: i };
+  }
+  f.queue.data.messages["m-queued"] = { id: "m-queued", recipient: "head", sender: { source: "agent", id: "worker" }, state: "queued", hash: "h-q", createdAt: 8 };
+  f.queue.data.waits = [
+    ...Array.from({ length: 7 }, (_, idx) => ({
+      recipient: "head",
+      sourceUID: `m-${idx + 1}`,
+      gate: "explicit-hold",
+      reasons: ["refresh-or-stop"],
+      time: 1000 + idx + 1,
+    })),
+    { recipient: "head", sourceUID: "m-queued", gate: "readiness", reasons: ["active-turn"], time: 2000 },
+    { recipient: "head", sourceUID: "orphan-uid", gate: "readiness", reasons: ["active-turn"], time: 3000 },
+    { recipient: "other", sourceUID: "m-1", gate: "readiness", reasons: ["active-turn"], time: 4000 },
+  ];
+  f.queue.lastError = "temporary error";
+
+  const summary = f.queue.summary("head");
+  expect(summary).toEqual({
+    pending: 5,
+    queued: 1,
+    uncertain: 2,
+    statusTool: "office_tasks.delivery_status",
+    error: "temporary error",
+    waits: [
+      { sourceUID: "m-3", gate: "explicit-hold", reasons: ["refresh-or-stop"], time: 1003 },
+      { sourceUID: "m-4", gate: "explicit-hold", reasons: ["refresh-or-stop"], time: 1004 },
+      { sourceUID: "m-5", gate: "explicit-hold", reasons: ["refresh-or-stop"], time: 1005 },
+      { sourceUID: "m-6", gate: "explicit-hold", reasons: ["refresh-or-stop"], time: 1006 },
+      { sourceUID: "m-7", gate: "explicit-hold", reasons: ["refresh-or-stop"], time: 1007 },
+    ],
+  });
+  for (const wait of summary.waits) {
+    expect(wait).not.toHaveProperty("recipient");
+  }
+});

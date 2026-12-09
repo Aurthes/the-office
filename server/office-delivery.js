@@ -33,7 +33,28 @@ class OfficeDelivery {
         !Object.values(this.data.batches).some(batch => batch.members.some(member => member.id === source.id && member.handoffId === source.handoffId))) {
       this.update(source, "uncertain", "Recovered an unconfirmed pre-batch send; inspect the original conversation");
     }
+    this.pruneOrphanedWaits();
     this.save();
+  }
+  pruneOrphanedWaits() {
+    if (!Array.isArray(this.data.waits) || !this.data.waits.length) return;
+    const live = new Set();
+    for (const row of Object.values(this.data.messages || {})) {
+      if (row && row.state !== "sent" && row.recipient && row.id) live.add(`${row.recipient}\0${row.id}`);
+    }
+    let sources = [];
+    if (typeof this.sources === "function") {
+      try {
+        const result = this.sources();
+        if (Array.isArray(result)) sources = result;
+      } catch {
+        return;
+      }
+    }
+    for (const source of sources) {
+      if (source && source.state !== "sent" && source.recipient && source.id) live.add(`${source.recipient}\0${source.id}`);
+    }
+    this.data.waits = this.data.waits.filter(wait => wait && live.has(`${wait.recipient}\0${wait.sourceUID}`));
   }
   save() {
     // Archive only after the positive native receipt AND every source update
@@ -44,6 +65,7 @@ class OfficeDelivery {
     this.archive.put([...messages.map(row => ["message", compactReceipt(row)]), ...settled.map(row => ["batch", compactReceipt(row)]), ...settled.flatMap(batch => batch.members.filter(member => member.taskId).map(member => ["source", { id: member.id, recipient: batch.recipient, state: "sent", batchId: batch.id, result: batch.result }]))]);
     for (const row of messages) delete this.data.messages[row.id];
     for (const row of settled) delete this.data.batches[row.id];
+    this.pruneOrphanedWaits();
     if (Buffer.byteLength(JSON.stringify(this.data)) > 8 * 1024 * 1024) throw new Error("Office delivery storage is full; message was not accepted");
     fs.mkdirSync(path.dirname(this.file), { recursive: true, mode: 0o700 });
     const temp = this.file + ".tmp";
@@ -161,11 +183,23 @@ class OfficeDelivery {
       nextCursor: start + page.length < rows.length ? page.at(-1)?.id : null };
   }
   summary(recipient) {
-    const rows = [...Object.values(this.data.messages), ...this.sources()].filter(row => row.recipient === recipient);
-    return { pending: rows.filter(row => row.state === "pending").length,
+    const sources = typeof this.sources === "function" ? (this.sources() || []) : [];
+    const rows = [...Object.values(this.data.messages || {}), ...sources].filter(row => row && row.recipient === recipient);
+    const activeWaitUIDs = new Set(
+      rows.filter(row => ["pending", "sending", "uncertain"].includes(row.state)).map(row => row.id)
+    );
+    const waits = (this.data.waits || [])
+      .filter(row => row && row.recipient === recipient && activeWaitUIDs.has(row.sourceUID))
+      .slice(-5)
+      .map(({ sourceUID, gate, reasons, time }) => ({ sourceUID, gate, reasons, time }));
+    return {
+      pending: rows.filter(row => row.state === "pending").length,
       queued: rows.filter(row => row.state === "queued").length,
       uncertain: rows.filter(row => ["sending", "uncertain"].includes(row.state)).length,
-      statusTool: "office_tasks.delivery_status", waits: (this.data.waits || []).filter(row => row.recipient === recipient), ...(this.lastError ? { error: this.lastError } : {}) };
+      statusTool: "office_tasks.delivery_status",
+      waits,
+      ...(this.lastError ? { error: this.lastError } : {}),
+    };
   }
   status(actorId, recipient) {
     const direct = this.records("message", this.data.messages).filter(row => row.sender.id === actorId && (!recipient || row.recipient === recipient));
