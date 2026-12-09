@@ -110,6 +110,33 @@ class OfficeDelivery {
     }
     return { dismissedBatchIds: batchIds };
   }
+  retireUncertainBatches(recipient) {
+    const records = [], removed = [], retiredBatchIds = [], seenMessages = new Set();
+    for (const batch of Object.values(this.data.batches)) {
+      if (batch.recipient !== recipient || batch.state !== "uncertain") continue;
+      for (const member of batch.members || []) {
+        if (member.taskId || seenMessages.has(member.id)) continue;
+        const row = this.data.messages[member.id];
+        if (!row || row.recipient !== recipient || row.state !== "uncertain") continue;
+        seenMessages.add(row.id);
+        records.push(["message", compactReceipt({ ...row, state: "dismissed" })]);
+        removed.push(["messages", row]);
+      }
+      records.push(["batch", compactReceipt({ ...batch, state: "dismissed", appliedState: "dismissed" })]);
+      removed.push(["batches", batch]);
+      retiredBatchIds.push(batch.id);
+    }
+    if (records.length) {
+      this.archive.put(records);
+      for (const [kind, row] of removed) delete this.data[kind][row.id];
+      try { this.save(); } catch (error) {
+        for (const [kind, row] of removed) this.data[kind][row.id] = row;
+        throw error;
+      }
+      this.changed(recipient);
+    }
+    return { retiredBatchIds };
+  }
   accepted(recipient, uid, batchId, sourceHash) {
     const batch = this.data.batches[batchId] || this.archive.get("batch", batchId);
     return batch?.recipient === recipient && batch.state === "sent" && batch.members.some(member => member.id === uid && member.hash === sourceHash)
@@ -310,6 +337,19 @@ class OfficeDelivery {
       this.apply(batch);
     }
     let changed = false;
+    const orphaned = Object.values(this.data.batches).filter(batch =>
+      batch.recipient === recipient && batch.state === "uncertain" &&
+      Array.isArray(batch.members) && batch.members.length > 0 &&
+      batch.members.every(member => member.taskId && !this.current(member)));
+    if (orphaned.length) {
+      this.archive.put(orphaned.map(batch => ["batch", compactReceipt({ ...batch, state: "dismissed", appliedState: "dismissed" })]));
+      for (const batch of orphaned) delete this.data.batches[batch.id];
+      try { this.save(); } catch (error) {
+        for (const batch of orphaned) this.data.batches[batch.id] = batch;
+        throw error;
+      }
+      changed = true;
+    }
     for (const source of this.sources()) {
       if (source.recipient !== recipient || source.state !== "uncertain") continue;
       const receipt = this.archive.get("source", source.id);

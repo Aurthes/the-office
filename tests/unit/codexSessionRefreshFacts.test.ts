@@ -92,3 +92,27 @@ it("allows employee-owned terminals and schedules through maintenance without wa
   Object.assign(f.deps.delivery, { hasNativeInput: () => true });
   expect(f.reasons({ refreshPolicy: { keepTerminal: true, continueScheduled: true } }, "manual").join(";")).toContain("belongs to this conversation");
 });
+
+it("ignoreUncertainDeliveries skips stale uncertain receipts while still blocking live sending deliveries", () => {
+  const f = fixture();
+  Object.assign(f.deps.delivery, {
+    hasNativeInput: () => true,
+    isSending: () => false,
+  });
+  f.deps.delivery.data.messages.stale = { recipient: "worker", state: "uncertain" };
+  f.deps.delivery.data.batches.stale = { recipient: "worker", state: "uncertain" };
+
+  // Without ignoreUncertainDeliveries, all three uncertain gates block.
+  expect(f.reasons(undefined, "manual")).toHaveLength(3);
+  // With ignoreUncertainDeliveries, stale uncertain entries do not block.
+  expect(f.reasons({ refreshPolicy: { ignoreUncertainDeliveries: true } }, "manual")).toEqual([]);
+
+  // Live sending still blocks even when ignoreUncertainDeliveries is true.
+  Object.assign(f.deps.delivery, { isSending: () => true });
+  f.deps.delivery.data.batches.live = { recipient: "worker", state: "sending" };
+  f.deps.delivery.data.messages.live = { recipient: "worker", state: "sending" };
+  const liveReasons = f.reasons({ refreshPolicy: { ignoreUncertainDeliveries: true } }, "manual");
+  expect(liveReasons.join(";")).toContain("belongs to this conversation");
+  expect(liveReasons.join(";")).toContain("inbox message or task report");
+  expect(liveReasons.join(";")).toContain("native delivery receipt is unconfirmed");
+});

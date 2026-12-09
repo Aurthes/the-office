@@ -15,6 +15,7 @@ const { CodexOfficeStore } = require("./codex-office-store");
 const { CodexBufferRefresh } = require("./codex-buffer-refresh");
 const { validateBufferInputs, bufferHistoryItems } = require("./codex-buffer-inputs");
 const { CodexMaintenanceRefresh } = require("./codex-maintenance-refresh");
+const { OfficeGuidedRefresh } = require("./office-guided-refresh");
 const { CodexSessionRefresh } = require("./codex-session-refresh");
 const { createTaskHandoffRefresh } = require("./codex-task-handoff-refresh");
 const { refreshFacts } = require("./codex-session-refresh-facts");
@@ -87,7 +88,7 @@ function officeDirectory() {
 }
 const directory = officeDirectory();
 const replyContext = new OfficeReplyContext(directory);
-const clients = new Set(); let seq = 0, rosterTimer, stopping = false, controls, stream, store, workspace, terminal, voice, login, schedules, composer, todos, codexDictate, googleDictate, delegation, tokenUsage, delivery, refresh, bufferRefresh, maintenanceRefresh;
+const clients = new Set(); let seq = 0, rosterTimer, stopping = false, controls, stream, store, workspace, terminal, voice, login, schedules, composer, todos, codexDictate, googleDictate, delegation, tokenUsage, delivery, refresh, bufferRefresh, maintenanceRefresh, guidedRefresh;
 let restoredSessionStates = Promise.resolve(), native;
 const versions = new Map();
 const userSends = new OfficeUserSends(directory, { generation: () => native?.scopeGeneration, changed: (id, change) => {
@@ -227,7 +228,7 @@ function openSelectedRuntime(provider) {
       queueUser: input => delivery.enqueue(input),
       hasQueued: id => delivery.pending(id).length > 0,
       queuedReceipt: (id, requestId) => delivery.receiptFor(id, requestId),
-      maintenanceHeld: id => reservation.held || Boolean(maintenanceRefresh?.held(id)),
+      maintenanceHeld: id => reservation.held || Boolean(maintenanceRefresh?.held(id)) || Boolean(guidedRefresh?.held(id)),
       canRetry: async id => !reservation.held && !stopping && runtime.backend === "antigravity" && runtime.forId(id).ready() && !store.isBusy(id) && !store.pendingQuestions(id).length,
       resumed: id => setImmediate(() => delivery?.notify(id)),
       dictationStatus: () => googleDictate?.status() || { dictation: false, dictationReason: null, dictationRetryAt: null } });
@@ -539,11 +540,12 @@ refresh = new CodexSessionRefresh({ store, native, controls, runtime, states: ag
     packet: (row, saved, company, tasks) => store.contextPacket(row, {
     tasks, company, agentState: { status: "available", ...saved }, questionContext: { answering: [], context: null, knownQuestions: [] },
   }) },
-  committed: (id, epoch) => { if (runtime.providerOf(id) === "codex") controls.refreshed(id, epoch); runtime.forId(id).refreshed?.(id, epoch); predictions.cache.delete(id); broadcast("session.historyReset", { threadId: id, historyEpoch: epoch }); stream.changed(id); },
+  committed: (id, epoch) => { if (runtime.providerOf(id) === "codex") controls.refreshed(id, epoch); runtime.forId(id).refreshed?.(id, epoch); delivery.retireUncertainBatches?.(id); predictions.cache.delete(id); broadcast("session.historyReset", { threadId: id, historyEpoch: epoch }); stream.changed(id); },
   changed: (id, operation) => { runtime.checkDrains(); broadcast("session.refresh", { threadId: id, operation }); changed(); setImmediate(() => delivery.notify(id)); },
 });
 maintenanceRefresh = new CodexMaintenanceRefresh({ refresh, replyContext, account, schedules });
-controls.options.maintenanceHeld = id => reservation.held || maintenanceRefresh.held(id);
+guidedRefresh = new OfficeGuidedRefresh({ refresh, replyContext, account, schedules, delivery });
+controls.options.maintenanceHeld = id => reservation.held || maintenanceRefresh.held(id) || guidedRefresh.held(id);
 bufferRefresh = new CodexBufferRefresh({ refresh, journal: userSends, delivery, replyContext,
   validate: validateBufferInputs, settle: async () => {},
   historyItems: (id, inputs, context) => bufferHistoryItems(controls, id, inputs, context),
@@ -557,7 +559,7 @@ controls.options.heldInputAllowed = (id, requestId) => {
     && userSends.pending(id).every(input => input.queuedFor === fence.id && !userSends.needsReview(input)));
 };
 store.refreshFence = id => refresh.held(id);
-store.refreshDispatchAllowed = (id, requestId) => (bufferRefresh.held(id) || maintenanceRefresh.held(id)) && refresh.sendAllowed(id, requestId);
+store.refreshDispatchAllowed = (id, requestId) => (bufferRefresh.held(id) || maintenanceRefresh.held(id) || guidedRefresh.held(id)) && refresh.sendAllowed(id, requestId);
 controls.options.refreshBlocked = (id, requestId) => refresh.sendAllowed(id, requestId) ? false : refresh.held(id)
   ? "Session refresh is preparing. Nothing was sent; keep your draft." : "The exact next-topic message is reserved. Check refresh status or use Stop before sending another message.";
 controls.options.assertRefreshAvailable = id => refresh.assertAvailable(id);
@@ -579,7 +581,7 @@ delivery.settleRefreshTrigger = (id, requestId) => refresh.settleTrigger(id, req
 const userSessionSend = createUserSessionSend({ store, runtime, refresh, automaticRefresh: async () => ({ status: "skipped", reason: "Use the explicit normal-turn refresh-from decision" }), userUsage, buffer: bufferRefresh });
 
 const refreshMethods = new Set([
-  "session.refresh.maintenance", "session.refresh.status", "session.refresh.checkpoint", "session.refresh",
+  "session.refresh.maintenance", "session.refresh.guided", "session.refresh.status", "session.refresh.checkpoint", "session.refresh",
 ]);
 const nativeConversationMethods = new Set([
   "session.refresh.from",
@@ -590,6 +592,7 @@ const nativeConversationMethods = new Set([
 ]);
 const methods = {
   "session.refresh.maintenance": p => maintenanceRefresh.request(p),
+  "session.refresh.guided": p => guidedRefresh.request({ ...p, threadId: p.threadId || p.actorId }),
   "session.refresh.from": p => bufferRefresh.request({ ...p, threadId: p.threadId || p.actorId }),
   "session.refresh.status": p => refresh.status(p.threadId || p.actorId, p.requestId),
   "session.refresh.checkpoint": p => refresh.checkpoint({ ...p, threadId: p.threadId || p.actorId }),
@@ -803,7 +806,7 @@ const methods = {
   "session.compact": p => { store.get(p.threadId); if (voice.active?.threadId === p.threadId) throw new Error("End the voice call before compacting"); return store.once(p, () => controls.compact(p.threadId)); },
   "session.mcp": async p => { store.get(p.threadId); const result = await native.call("mcpServerStatus/list", { limit: 50 }); return { servers: result.data.map(server => ({ name: server.name, status: server.runtimeStatus || server.authStatus, tools: Object.keys(server.tools || {}).length })) }; },
   "session.continue": async p => { store.get(p.threadId); requireCapability(p.threadId, "send"); await runtime.requireInputAccount(p.threadId); const pending = store.pendingQuestions(p.threadId).map(q => q.requestId); const result = await runtime.send(p.threadId, "Continue where you left off.", p.requestId, [], { resumeInterrupted: true }); store.clearQuestions(p.threadId, pending); return result; },
-  "session.stop": async p => { store.get(p.threadId); requireCapability(p.threadId, "stop"); try { return await runtime.stop(p.threadId, p.turnId); } finally { const row = todos.bound(p.threadId); if (row) broadcast("todos.updated", { id: row.id }); } },
+  "session.stop": async p => { store.get(p.threadId); requireCapability(p.threadId, "stop"); refresh.cancel(p.threadId); try { return await runtime.stop(p.threadId, p.turnId); } finally { const row = todos.bound(p.threadId); if (row) broadcast("todos.updated", { id: row.id }); } },
   "session.settings.choices": async p => {
     const { target, guard } = settingsRoute(p);
     if (!target.ready || !target.adapter.settingsChoices) return { provider: target.provider, ready: false };

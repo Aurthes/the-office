@@ -198,3 +198,87 @@ it("archive failure leaves the positive native receipt recoverable and never cau
   expect(Object.keys(next.data.messages)).toHaveLength(0);
   expect(f.send).toHaveBeenCalledTimes(1);
 });
+
+it("reconcile archives orphaned task-backed uncertain batches while retaining active task or non-task uncertain batches", async () => {
+  const f = fixture();
+  const changed: string[] = [];
+  const queue = new OfficeDelivery({ ...f.options, changed: (id: string) => changed.push(id) });
+  queue.data.batches["delivery-11111111-1111-4111-8111-111111111111"] = {
+    id: "delivery-11111111-1111-4111-8111-111111111111",
+    recipient: "head",
+    state: "uncertain",
+    appliedState: "uncertain",
+    createdAt: 1,
+    members: [{ id: "notice-done", recipient: "head", taskId: "task-done", phaseId: "p1", handoffId: "h1", hash: "h-done" }],
+  };
+  queue.data.batches["delivery-22222222-2222-4222-8222-222222222222"] = {
+    id: "delivery-22222222-2222-4222-8222-222222222222",
+    recipient: "head",
+    state: "uncertain",
+    appliedState: "uncertain",
+    createdAt: 2,
+    members: [{ id: "notice-live", recipient: "head", taskId: "task-live", phaseId: "p2", handoffId: "h2", hash: "h-live" }],
+  };
+  f.sources.push({ id: "notice-live", recipient: "head", taskId: "task-live", phaseId: "p2", handoffId: "h2", hash: "h-live", state: "uncertain" });
+  queue.save();
+  changed.length = 0;
+
+  await queue.reconcile("head");
+
+  expect(queue.data.batches["delivery-11111111-1111-4111-8111-111111111111"]).toBeUndefined();
+  expect(queue.archive.get("batch", "delivery-11111111-1111-4111-8111-111111111111")).toMatchObject({
+    id: "delivery-11111111-1111-4111-8111-111111111111",
+    state: "dismissed",
+    appliedState: "dismissed",
+  });
+  expect(queue.data.batches["delivery-22222222-2222-4222-8222-222222222222"]).toBeDefined();
+  expect(changed).toContain("head");
+});
+
+it("retireUncertainBatches dismisses uncertain batches and linked non-task messages without touching sending or pending", () => {
+  const f = fixture();
+  const changed: string[] = [];
+  const queue = new OfficeDelivery({ ...f.options, changed: (id: string) => changed.push(id) });
+  queue.data.messages["msg-uncertain"] = { id: "msg-uncertain", recipient: "head", sender: { source: "agent", id: "worker" }, state: "uncertain", hash: "hu", batchId: "delivery-33333333-3333-4333-8333-333333333333", createdAt: 1 };
+  queue.data.messages["msg-pending"] = { id: "msg-pending", recipient: "head", sender: { source: "agent", id: "worker" }, state: "pending", hash: "hp", createdAt: 2 };
+  queue.data.messages["msg-sending"] = { id: "msg-sending", recipient: "head", sender: { source: "agent", id: "worker" }, state: "sending", hash: "hs", batchId: "delivery-44444444-4444-4444-8444-444444444444", createdAt: 3 };
+  queue.data.batches["delivery-33333333-3333-4333-8333-333333333333"] = {
+    id: "delivery-33333333-3333-4333-8333-333333333333",
+    recipient: "head",
+    state: "uncertain",
+    appliedState: "uncertain",
+    createdAt: 1,
+    members: [{ id: "msg-uncertain", recipient: "head", hash: "hu" }],
+  };
+  queue.data.batches["delivery-44444444-4444-4444-8444-444444444444"] = {
+    id: "delivery-44444444-4444-4444-8444-444444444444",
+    recipient: "head",
+    state: "sending",
+    appliedState: "sending",
+    createdAt: 3,
+    members: [{ id: "msg-sending", recipient: "head", hash: "hs" }],
+  };
+  queue.data.batches["delivery-55555555-5555-4555-8555-555555555555"] = {
+    id: "delivery-55555555-5555-4555-8555-555555555555",
+    recipient: "other",
+    state: "uncertain",
+    appliedState: "uncertain",
+    createdAt: 4,
+    members: [{ id: "other-task", recipient: "other", taskId: "t-other", hash: "ho" }],
+  };
+  queue.save();
+  changed.length = 0;
+
+  const res = queue.retireUncertainBatches("head");
+  expect(res).toEqual({ retiredBatchIds: ["delivery-33333333-3333-4333-8333-333333333333"] });
+  expect(queue.data.batches["delivery-33333333-3333-4333-8333-333333333333"]).toBeUndefined();
+  expect(queue.data.messages["msg-uncertain"]).toBeUndefined();
+  expect(queue.archive.get("batch", "delivery-33333333-3333-4333-8333-333333333333")).toMatchObject({ state: "dismissed", appliedState: "dismissed" });
+  expect(queue.archive.get("message", "msg-uncertain")).toMatchObject({ state: "dismissed" });
+  // Pending, sending, and other recipients remain untouched.
+  expect(queue.data.messages["msg-pending"]).toMatchObject({ state: "pending" });
+  expect(queue.data.messages["msg-sending"]).toMatchObject({ state: "sending" });
+  expect(queue.data.batches["delivery-44444444-4444-4444-8444-444444444444"]).toMatchObject({ state: "sending" });
+  expect(queue.data.batches["delivery-55555555-5555-4555-8555-555555555555"]).toMatchObject({ state: "uncertain" });
+  expect(changed).toEqual(["head"]);
+});
