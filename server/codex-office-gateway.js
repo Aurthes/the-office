@@ -44,7 +44,7 @@ const { OfficeTodos, activeDelegation, handlingAgentId, isPhaseTask, isTaskMetad
 const { OfficeSchedules } = require("./office-schedules");
 const { CodexSessionComposer } = require("./codex-session-composer");
 const { CodexMessageSearch } = require("./codex-message-search");
-const { OfficeCompany, WORKFLOW, TASK_WORKFLOW } = require("./office-company");
+const { OfficeCompany, WORKFLOW, TASK_WORKFLOW, buildWorkflowForRole } = require("./office-company");
 const { OfficeDelegation, taskNotification, directMessage } = require("./office-delegation");
 const { OfficeReplyContext, taskReplyContext, sourceOf } = require("./office-reply-context");
 const { gatewayMethods } = require("./office-todo-mcp");
@@ -224,7 +224,7 @@ function openSelectedRuntime(provider) {
     const { AntigravitySessionRuntime } = require("./antigravity-session-runtime");
     return new AntigravitySessionRuntime({ command: process.env.CLAW3D_OFFICE_AGY_BIN, directory, store,
       publish: publishRuntimeFact, disconnected: () => runtime.exited("antigravity"), mcpServers: antigravityMcpServers, mcpForSession, replyContext, taskScope, workContext,
-      instructions: WORKFLOW + "\n" + TASK_WORKFLOW,
+      instructions: (_, company) => buildWorkflowForRole(company, { includeTaskWorkflow: true }),
       queueUser: input => delivery.enqueue(input),
       hasQueued: id => delivery.pending(id).length > 0,
       queuedReceipt: (id, requestId) => delivery.receiptFor(id, requestId),

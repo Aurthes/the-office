@@ -362,4 +362,87 @@ describe("Antigravity per-turn prompt deduplication", () => {
     expect(f.prompts[5].text).toBe(["Attempt 6", nextContext].join("\n\n"));
     expect(f.readPersisted().contextHash).toBe(sha256(nextContext));
   });
+
+  it("uses split context slices, suppresses answering self-echo, and evaluates role-scoped instructions", async () => {
+    const { CodexOfficeStore } = require("../../server/codex-office-store");
+    const { buildWorkflowForRole } = require("../../server/office-company");
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "t518-agy-slices-"));
+    dirs.push(directory);
+    const store = new CodexOfficeStore(path.join(directory, "office"), { call: async () => ({}) });
+    const row = {
+      id: "22222222-2222-4222-8222-222222222222",
+      name: "Worker Slice",
+      projectId: null,
+      workspace: directory,
+      runtimeProvider: "antigravity",
+      agyBinding: "binding-slices",
+      settings: { model: "codex", effort: "medium", accessMode: ":workspace" },
+      status: "idle",
+    };
+    store.data.sessions = [row];
+    const company = { title: "Worker", canRecruit: false, directReports: [] };
+    let tasks = { protocol: 6, agentId: row.id, todoId: "t1", taskCode: "T1", communication: { pending: 0 } };
+    const agentState = { status: "available", id: row.id, revision: 1, sections: { focus: "Working" }, updatedAt: "2026-12-09T00:00:00Z" };
+    let qContext: Record<string, unknown> = {
+      answering: ["q-1"],
+      context: { questions: [{ id: "q-1", summary: "Initial Q" }] },
+    };
+    store.companyContext = () => company;
+    store.todoContext = () => tasks;
+    store.agentStateContext = () => agentState;
+    store.questionContext = () => qContext;
+
+    const prompts: string[] = [];
+    const runtime = new AntigravitySessionRuntime({
+      command: "fake-agy",
+      directory,
+      store,
+      publish: () => {},
+      disconnected: () => {},
+      replyContext: { prepare: () => {}, record: () => {}, decorate: (_id: string, items: unknown[]) => items },
+      taskScope: () => null,
+      workContext: () => ({}),
+      instructions: (_row: unknown, comp: unknown) => buildWorkflowForRole(comp, { includeTaskWorkflow: true }),
+      mcpForSession: () => ({ server: { type: "http", name: "office_tasks", url: "http://127.0.0.1:1/mcp" }, close: () => {} }),
+    });
+    runtimes.push(runtime);
+    const client = {
+      failure: null,
+      call: vi.fn(async (method: string, params?: Record<string, unknown>) => {
+        if (method === "session/new") return { sessionId: "agy-slice-1", configOptions: [] };
+        if (method === "session/prompt") {
+          prompts.push(((params?.prompt as Array<{ text?: string }>) || [])[0]?.text || "");
+          return { stopReason: "end_turn" };
+        }
+        return {};
+      }),
+      close: vi.fn(async () => {}),
+    };
+    const capabilities = { sessionCapabilities: { resume: true, close: true }, promptCapabilities: {} };
+    Object.assign(runtime, {
+      wire: client,
+      agentCapabilities: capabilities,
+      ready: () => true,
+      client: async () => ({ client, capabilities }),
+    });
+
+    await runtime.send(row.id, "Turn 1", "r-1", []);
+    await vi.waitFor(() => expect(runtime.state(row.id).busy).toBe(false), { interval: 5 });
+    expect(prompts[0]).toContain("Office company workflow:");
+    expect(prompts[0]).not.toContain("Delegation: delegationMode"); // Worker role omits manager prose
+    expect(prompts[0]).toContain("Current Office project context.");
+    expect(prompts[0]).toContain("Current Office Agent State");
+    expect(prompts[0]).toContain("Current Office task context");
+
+    // Turn 2: only tasks ticks + answering self-echo -> ONLY tasks slice re-sent!
+    tasks = { protocol: 6, agentId: row.id, todoId: "t1", taskCode: "T1", communication: { pending: 1 } };
+    qContext = { answering: ["q-2"], context: { questions: [{ id: "q-2", summary: "Echo Q" }] } };
+    await runtime.send(row.id, "Turn 2", "r-2", []);
+    await vi.waitFor(() => expect(runtime.state(row.id).busy).toBe(false), { interval: 5 });
+    expect(prompts[1]).toContain("Current Office task context");
+    expect(prompts[1]).not.toContain("Current Office project context.");
+    expect(prompts[1]).not.toContain("Current Office Agent State");
+    expect(prompts[1]).not.toContain("Current Office question context");
+    expect(prompts[1]).not.toContain("Office company workflow:");
+  });
 });
