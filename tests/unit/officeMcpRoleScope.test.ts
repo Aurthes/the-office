@@ -1,0 +1,267 @@
+// @vitest-environment node
+import { EventEmitter } from "node:events";
+import { createRequire } from "node:module";
+import { describe, expect, it, vi } from "vitest";
+
+const require = createRequire(import.meta.url);
+const {
+  UI_ONLY_MCP_TOOLS,
+  LEADERSHIP_ONLY_MCP_TOOLS,
+  isLeadershipCompanyContext,
+  roleScopeEnabled,
+  filterMcpToolsForRole,
+} = require("../../server/office-mcp-role-scope");
+const { createOfficeMcpHttpHandler } = require("../../server/office-mcp-http");
+const { handle: handleMcpFrame } = require("../../server/office-todo-mcp");
+
+const CEO_ID = "00000000-0000-4000-8000-000000000001";
+const HEAD_ID = "78bad9e9-4dc9-493d-8d8d-dfeb70142ac9";
+const WORKER_ID = "666df251-87c9-475d-9d76-2a7b336a7c95";
+
+const WORKER_COMPANY = {
+  agentId: WORKER_ID,
+  title: "Worker",
+  canRecruit: false,
+  directReports: [],
+  departments: [{ id: "dept-1", name: "office", heads: [{ id: HEAD_ID, name: "Office-Head" }] }],
+};
+
+const HEAD_COMPANY = {
+  agentId: HEAD_ID,
+  title: "Head",
+  canRecruit: true,
+  directReports: [{ id: WORKER_ID, name: "worker3" }],
+  departments: [{ id: "dept-1", name: "office", heads: [{ id: HEAD_ID, name: "Office-Head" }] }],
+};
+
+async function invokeMockHandler(
+  handler: (req: unknown, res: unknown) => Promise<void>,
+  {
+    method = "POST",
+    remoteAddress = "127.0.0.1",
+    headers = {},
+    body = "",
+  }: {
+    method?: string;
+    remoteAddress?: string;
+    headers?: Record<string, string>;
+    body?: string;
+  } = {},
+) {
+  const req = Object.assign(new EventEmitter(), {
+    method,
+    headers,
+    socket: { remoteAddress },
+    resume: vi.fn(),
+  });
+  let status = 0;
+  let responseHeaders: Record<string, string> = {};
+  let responseBody = "";
+  const res = {
+    writableEnded: false,
+    writeHead(code: number, hdrs: Record<string, string> = {}) {
+      status = code;
+      responseHeaders = hdrs;
+    },
+    end(chunk?: string) {
+      if (chunk) responseBody += chunk;
+      this.writableEnded = true;
+    },
+  };
+  const promise = handler(req, res);
+  if (body) req.emit("data", Buffer.from(body, "utf8"));
+  req.emit("end");
+  await promise;
+  return { status, headers: responseHeaders, body: responseBody };
+}
+
+describe("office-mcp-role-scope unit contract", () => {
+  it("detects leadership contexts accurately and fails safe to true on missing/invalid/unavailable context", () => {
+    expect(isLeadershipCompanyContext(WORKER_COMPANY, WORKER_ID)).toBe(false);
+    expect(isLeadershipCompanyContext(HEAD_COMPANY, HEAD_ID)).toBe(true);
+    expect(isLeadershipCompanyContext({ agentId: CEO_ID, title: "Worker", canRecruit: false, directReports: [] }, CEO_ID)).toBe(true);
+    expect(isLeadershipCompanyContext({ agentId: WORKER_ID, title: "CEO", canRecruit: false, directReports: [] }, WORKER_ID)).toBe(true);
+    expect(isLeadershipCompanyContext({ agentId: WORKER_ID, title: "Worker", canRecruit: true, directReports: [] }, WORKER_ID)).toBe(true);
+    expect(isLeadershipCompanyContext({ agentId: WORKER_ID, title: "Worker", canRecruit: false, directReports: [{ id: "sub-1" }] }, WORKER_ID)).toBe(true);
+    expect(
+      isLeadershipCompanyContext(
+        { agentId: WORKER_ID, title: "Specialist", canRecruit: false, directReports: [], departments: [{ id: "d1", heads: [{ id: WORKER_ID }] }] },
+        WORKER_ID,
+      ),
+    ).toBe(true);
+
+    // Fail-safe cases: never lock anyone out when company context is missing/invalid/unavailable
+    expect(isLeadershipCompanyContext(null, WORKER_ID)).toBe(true);
+    expect(isLeadershipCompanyContext(undefined, WORKER_ID)).toBe(true);
+    expect(isLeadershipCompanyContext("invalid", WORKER_ID)).toBe(true);
+    expect(isLeadershipCompanyContext({ agentId: WORKER_ID, title: "Worker", unavailable: true }, WORKER_ID)).toBe(true);
+  });
+
+  it("supports OFFICE_MCP_ROLE_SCOPING opt-out values and defaults to enabled", () => {
+    expect(roleScopeEnabled({})).toBe(true);
+    expect(roleScopeEnabled({ OFFICE_MCP_ROLE_SCOPING: "" })).toBe(true);
+    expect(roleScopeEnabled({ OFFICE_MCP_ROLE_SCOPING: "1" })).toBe(true);
+    expect(roleScopeEnabled({ OFFICE_MCP_ROLE_SCOPING: "true" })).toBe(true);
+    for (const off of ["0", "false", "FALSE", "off", "Off", "none", " NONE "]) {
+      expect(roleScopeEnabled({ OFFICE_MCP_ROLE_SCOPING: off })).toBe(false);
+    }
+  });
+
+  it("filters real office_tasks catalog to 20 core Worker tools and 28 Head/CEO tools with significant byte reduction", async () => {
+    const full = await handleMcpFrame({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }, { verify: null, backend: "antigravity" });
+    const fullTools: Array<{ name: string }> = full.tools;
+    const headTools = filterMcpToolsForRole(fullTools, { company: HEAD_COMPANY, actorId: HEAD_ID, env: {} });
+    const workerTools = filterMcpToolsForRole(fullTools, { company: WORKER_COMPANY, actorId: WORKER_ID, env: {} });
+    const disabledTools = filterMcpToolsForRole(fullTools, { company: WORKER_COMPANY, actorId: WORKER_ID, env: { OFFICE_MCP_ROLE_SCOPING: "0" } });
+
+    expect(fullTools).toHaveLength(32);
+    expect(headTools).toHaveLength(28);
+    expect(workerTools).toHaveLength(20);
+    expect(disabledTools).toHaveLength(32);
+
+    const headNames = new Set(headTools.map((t: { name: string }) => t.name));
+    const workerNames = new Set(workerTools.map((t: { name: string }) => t.name));
+
+    for (const uiTool of UI_ONLY_MCP_TOOLS) {
+      expect(headNames.has(uiTool)).toBe(false);
+      expect(workerNames.has(uiTool)).toBe(false);
+    }
+    for (const leadTool of LEADERSHIP_ONLY_MCP_TOOLS) {
+      expect(headNames.has(leadTool)).toBe(true);
+      expect(workerNames.has(leadTool)).toBe(false);
+    }
+
+    const expectedWorkerCore = [
+      "todo_get",
+      "todo_list",
+      "todo_start",
+      "todo_submit",
+      "todo_edit",
+      "todo_pause",
+      "todo_complete",
+      "question_context",
+      "agent_state_get",
+      "agent_state_save",
+      "session_send",
+      "delivery_status",
+      "library_access",
+      "todo_company_tools",
+      "todo_department_assets",
+      "todo_organization",
+      "schedule_list",
+      "schedule_create",
+      "schedule_update",
+      "schedule_delete",
+    ];
+    expect([...workerNames].sort()).toEqual([...expectedWorkerCore].sort());
+
+    const fullBytes = Buffer.byteLength(JSON.stringify({ tools: fullTools }), "utf8");
+    const headBytes = Buffer.byteLength(JSON.stringify({ tools: headTools }), "utf8");
+    const workerBytes = Buffer.byteLength(JSON.stringify({ tools: workerTools }), "utf8");
+    expect(headBytes).toBeLessThan(fullBytes);
+    expect(workerBytes).toBeLessThan(headBytes);
+    expect((fullBytes - workerBytes) / fullBytes).toBeGreaterThanOrEqual(0.3);
+  });
+});
+
+describe("office-mcp-http role-scoping integration", () => {
+  it("scopes tools/list by actor bearer token, records accurate catalog meter bytes, fails safe on resolver error, and never blocks tools/call", async () => {
+    const tokens = new Map([
+      ["worker-tok", WORKER_ID],
+      ["head-tok", HEAD_ID],
+      ["broken-tok", "99999999-9999-4999-8999-999999999999"],
+    ]);
+    const dispatch = vi.fn(async (_actor: string, _cred: string, method: string) => {
+      if (method === "todo.create") return { todo: { id: "t-1", code: "T1", title: "Allowed at HTTP layer" } };
+      return { ok: true };
+    });
+    const recorded: Array<Record<string, unknown>> = [];
+    const meter = {
+      enabled: true,
+      projectionEnabled: false,
+      record: (entry: Record<string, unknown>) => recorded.push(entry),
+      fingerprint: () => "fp",
+    };
+
+    const handler = createOfficeMcpHttpHandler({
+      resolveActor: (tok: string) => tokens.get(tok) || null,
+      resolveCompany: (actorId: string) => {
+        if (actorId === WORKER_ID) return WORKER_COMPANY;
+        if (actorId === HEAD_ID) return HEAD_COMPANY;
+        throw new Error("company store unavailable");
+      },
+      dispatch,
+      meter,
+    });
+
+    // Worker gets 20 tools
+    const workerRes = await invokeMockHandler(handler, {
+      headers: { authorization: "Bearer worker-tok" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+    });
+    expect(workerRes.status).toBe(200);
+    const workerList = JSON.parse(workerRes.body).result.tools;
+    expect(workerList).toHaveLength(20);
+    expect(workerList.some((t: { name: string }) => t.name === "todo_create")).toBe(false);
+    expect(workerList.some((t: { name: string }) => t.name === "session_refresh")).toBe(false);
+
+    // Head gets 28 tools
+    const headRes = await invokeMockHandler(handler, {
+      headers: { authorization: "Bearer head-tok" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }),
+    });
+    expect(headRes.status).toBe(200);
+    const headList = JSON.parse(headRes.body).result.tools;
+    expect(headList).toHaveLength(28);
+    expect(headList.some((t: { name: string }) => t.name === "todo_create")).toBe(true);
+    expect(headList.some((t: { name: string }) => t.name === "session_refresh")).toBe(false);
+
+    // Broken resolver fails safe to leadership (28 tools)
+    const brokenRes = await invokeMockHandler(handler, {
+      headers: { authorization: "Bearer broken-tok" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/list", params: {} }),
+    });
+    expect(brokenRes.status).toBe(200);
+    expect(JSON.parse(brokenRes.body).result.tools).toHaveLength(28);
+
+    // Meter recorded exact filtered counts (once per tools/list, no double recording)
+    const catalogEvents = recorded.filter(e => e.kind === "catalog");
+    expect(catalogEvents).toHaveLength(3);
+    expect(catalogEvents[0].toolCount).toBe(20);
+    expect(catalogEvents[0].bytes).toBe(Buffer.byteLength(JSON.stringify({ tools: workerList }), "utf8"));
+    expect(catalogEvents[1].toolCount).toBe(28);
+    expect(catalogEvents[1].bytes).toBe(Buffer.byteLength(JSON.stringify({ tools: headList }), "utf8"));
+    expect(catalogEvents[2].toolCount).toBe(28);
+
+    // tools/call is NEVER blocked by role scoping (backend permission enforcement remains authoritative)
+    const callRes = await invokeMockHandler(handler, {
+      headers: { authorization: "Bearer worker-tok" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 4,
+        method: "tools/call",
+        params: { name: "todo_create", arguments: { title: "Direct user request", requestId: "req-1" } },
+      }),
+    });
+    expect(callRes.status).toBe(200);
+    expect(JSON.parse(callRes.body).result.isError).toBeUndefined();
+    expect(dispatch).toHaveBeenCalledWith(WORKER_ID, "worker-tok", "todo.create", {
+      executionMode: "phases",
+      title: "Direct user request",
+      requestId: "req-1",
+    });
+  });
+
+  it("keeps full tools/list backward-compatible when resolveCompany is omitted", async () => {
+    const handler = createOfficeMcpHttpHandler({
+      resolveActor: (tok: string) => (tok === "tok" ? WORKER_ID : null),
+      dispatch: vi.fn(),
+    });
+    const res = await invokeMockHandler(handler, {
+      headers: { authorization: "Bearer tok" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+    });
+    expect(res.status).toBe(200);
+    expect(JSON.parse(res.body).result.tools).toHaveLength(32);
+  });
+});

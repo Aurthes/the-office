@@ -920,6 +920,7 @@ googleDictate = createOfficeGoogleDictation({ token, directory, onUsage: value =
 const mcpHttpMeter = createMcpReporter(batch => Promise.resolve(tokenUsage.management.fromMcp(batch)));
 const officeMcpHttp = createOfficeMcpHttpHandler({
   resolveActor: credential => mcpActors.get(credential),
+  resolveCompany: actorId => { try { return company.context(actorId); } catch { return null; } },
   meter: mcpHttpMeter,
   backend: "antigravity",
   dispatch: async (_actor, credential, method, rawParams) => {

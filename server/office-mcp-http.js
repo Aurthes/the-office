@@ -1,6 +1,8 @@
 "use strict";
 
 const { handle: defaultHandleFrame } = require("./office-todo-mcp");
+const { filterMcpToolsForRole } = require("./office-mcp-role-scope");
+const { bytes, digest, component } = require("./office-management-measurements");
 
 const LOOPBACK_ADDRESSES = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
 const NOOP_METER = { enabled: false, projectionEnabled: false, record() {}, fingerprint: () => "" };
@@ -56,9 +58,42 @@ function readJsonBody(req, maxBodyBytes) {
   });
 }
 
+function safeResolveCompany(resolveCompany, actor) {
+  if (typeof resolveCompany !== "function") return null;
+  try {
+    return resolveCompany(actor) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function recordCatalog(meter, tools) {
+  if (!meter?.enabled) return;
+  try {
+    const catalog = JSON.stringify({ tools });
+    const parts = { todo: 0, question: 0, other: 0 };
+    for (const tool of tools) parts[component(tool.name)] += bytes(JSON.stringify(tool));
+    meter.record({
+      kind: "catalog",
+      component: "catalogPacket",
+      operation: "discoveredToNative",
+      bytes: bytes(catalog),
+      todoBytes: parts.todo,
+      questionBytes: parts.question,
+      sharedBytes: parts.other,
+      wrapperBytes: bytes(catalog) - parts.todo - parts.question - parts.other,
+      toolCount: tools.length,
+      sourceHash: digest(catalog),
+    });
+  } catch { /* numeric observation is optional */ }
+}
+
 function createOfficeMcpHttpHandler({
   resolveActor,
   dispatch,
+  resolveCompany = null,
+  filterTools = null,
+  env = process.env,
   handleFrame = defaultHandleFrame,
   meter = NOOP_METER,
   backend = "antigravity",
@@ -108,12 +143,22 @@ function createOfficeMcpHttpHandler({
     }
 
     try {
-      const result = await handleFrame(frame, {
+      const shouldScopeList = frame.method === "tools/list" && (typeof resolveCompany === "function" || typeof filterTools === "function");
+      const rawResult = await handleFrame(frame, {
         call: (method, params) => dispatch(actor, credential, method, params),
         verify: null,
-        meter,
+        meter: shouldScopeList ? NOOP_METER : meter,
         backend,
       });
+      let result = rawResult;
+      if (shouldScopeList && rawResult && Array.isArray(rawResult.tools)) {
+        const company = safeResolveCompany(resolveCompany, actor);
+        const filteredTools = typeof filterTools === "function"
+          ? filterTools(rawResult.tools, { company, actorId: actor, env })
+          : filterMcpToolsForRole(rawResult.tools, { company, actorId: actor, env });
+        result = { ...rawResult, tools: filteredTools };
+        recordCatalog(meter, filteredTools);
+      }
       return writeJson(res, 200, { jsonrpc: "2.0", id: frame.id, result });
     } catch (error) {
       return writeJson(res, 200, {
