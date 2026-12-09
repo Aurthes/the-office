@@ -37,6 +37,19 @@ class CodexOfficeClient {
     this.scopeGeneration = randomUUID();
     this.home = isolated.home; this.ready = false; this.pending = new Map(); this.serial = 0;
     this.profile = prepareOfficeProfile(this.home, env, additionalInstructions);
+    const devOverride = this.profile.overrides.find(value => value.startsWith("developer_instructions="));
+    let mergedDev = "";
+    if (devOverride) {
+      try { mergedDev = JSON.parse(devOverride.slice("developer_instructions=".length)); } catch { mergedDev = ""; }
+    }
+    const instructionsSuffix = additionalInstructions ? `\n${additionalInstructions}` : "";
+    this.userDeveloperInstructions = !additionalInstructions
+      ? mergedDev
+      : mergedDev === additionalInstructions
+        ? ""
+        : mergedDev.endsWith(instructionsSuffix)
+          ? mergedDev.slice(0, -instructionsSuffix.length)
+          : "";
     this.skillRoots = [...new Set([...this.profile.skillRoots, ...skillRoots])];
     const command = binary || env.CLAW3D_CODEX_BIN;
     this.command = command; this.identity = null; this.executionEnvironment = isolated.env;

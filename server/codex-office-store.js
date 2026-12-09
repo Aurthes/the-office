@@ -341,7 +341,7 @@ class CodexOfficeStore {
     return this.mutation(source.id, () => this.once(input, async () => {
       const result = source.codexThreadId ? await this.client.call("thread/fork", { threadId: source.codexThreadId, ...(input.lastTurnId === undefined ? {} : { lastTurnId: input.lastTurnId }), excludeTurns: true, deferGoalContinuation: true }) : null;
       const row = { id: crypto.randomUUID(), name, workspace: source.workspace, projectId: source.projectId, updatedAt: Date.now(), status: "idle", settings: { ...source.settings },
-        ...(result ? { codexThreadId: result.thread.id, hasTurns: source.hasTurns, projectContext: source.projectContext, composerToolsVersion: source.composerToolsVersion } : {}) };
+        ...(result ? { codexThreadId: result.thread.id, hasTurns: source.hasTurns, projectContext: source.projectContext, composerToolsVersion: source.composerToolsVersion, ...(source.developerInstructionsThreadId ? { developerInstructionsThreadId: result.thread.id } : {}) } : {}) };
       this.data.sessions.push(row); return { threadId: row.id };
     }));
   }
@@ -384,8 +384,25 @@ class CodexOfficeStore {
     if (row.codexThreadId) return;
     if (!this.inflight.has(row.id)) this.inflight.set(row.id, (async () => {
       const mode = ACCESS[row.settings.accessMode];
-      const result = await this.client.call("thread/start", { cwd: row.workspace, sandbox: mode.sandbox, approvalPolicy: mode.approvalPolicy, ...(row.settings.model ? { model: row.settings.model } : {}), ...configuration, dynamicTools: OFFICE_CHAT_TOOLS });
-      row.codexThreadId = result.thread.id; row.codexRuntimeVersion = this.runtimeVersion?.(); row.composerToolsVersion = 1; this.settingsApplied(row.codexThreadId, { ...result, effort: result.reasoningEffort, sandboxPolicy: result.sandbox }); this.save();
+      const { company: suppliedCompany, ...threadConfig } = configuration;
+      let developerInstructions = threadConfig.developerInstructions;
+      if (developerInstructions === undefined && typeof this.developerInstructions === "function") {
+        const company = suppliedCompany !== undefined ? suppliedCompany : (this.companyContext?.(row.id) ?? null);
+        developerInstructions = this.developerInstructions(row, company);
+      }
+      const hasDeveloperInstructions = typeof developerInstructions === "string" && developerInstructions.length > 0;
+      const result = await this.client.call("thread/start", {
+        cwd: row.workspace,
+        sandbox: mode.sandbox,
+        approvalPolicy: mode.approvalPolicy,
+        ...(row.settings.model ? { model: row.settings.model } : {}),
+        ...(hasDeveloperInstructions ? { developerInstructions } : {}),
+        ...threadConfig,
+        dynamicTools: OFFICE_CHAT_TOOLS,
+      });
+      row.codexThreadId = result.thread.id; row.codexRuntimeVersion = this.runtimeVersion?.(); row.composerToolsVersion = 1;
+      if (hasDeveloperInstructions) row.developerInstructionsThreadId = result.thread.id;
+      this.settingsApplied(row.codexThreadId, { ...result, effort: result.reasoningEffort, sandboxPolicy: result.sandbox }); this.save();
     })().finally(() => this.inflight.delete(row.id)));
     await this.inflight.get(row.id);
   }
@@ -614,7 +631,7 @@ class CodexOfficeStore {
           sandbox_workspace_write: { writable_roots: this.sessionFolders(row), network_access: false },
         } } : null;
       const existingThread = Boolean(row.codexThreadId);
-      if (starting) await this.ensureThread(row, voiceSettings || {});
+      if (starting) await this.ensureThread(row, voiceSettings ? { ...voiceSettings, company: dispatchCompany } : { company: dispatchCompany });
       if (!row.codexThreadId) throw new Error("This Office session has no Codex turn yet");
       if (measurement) Object.assign(measurement, { nativeThreadId: row.codexThreadId, generation: this.client.scopeGeneration,
         role: dispatchCompany?.title || "unknown", configuredModel: row.settings?.model || this.defaultModel || "unknown", configuredEffort: row.settings?.effort || "unknown" });
@@ -635,7 +652,10 @@ class CodexOfficeStore {
           contextSlicesHash: row.contextSlicesHash,
           questionHash: row.questionContextHash,
         }, { rebound });
-        const changed = [...diff.texts, runtimeDispatch?.handoffContext].filter(Boolean);
+        const managerDelta = rebound && row.developerInstructionsThreadId !== row.codexThreadId && typeof this.managerWorkflowDelta === "function"
+          ? this.managerWorkflowDelta(row, dispatchCompany)
+          : "";
+        const changed = [...(managerDelta ? [managerDelta] : []), ...diff.texts, runtimeDispatch?.handoffContext].filter(Boolean);
         measure(() => meter.context(packet, measurement, changed, !!rebound, "decision"));
         if (changed.length) {
           try {
@@ -650,6 +670,7 @@ class CodexOfficeStore {
           row.projectContext = diff.nextContextHash;
           row.questionContextHash = diff.nextQuestionHash;
           row.contextThreadId = row.codexThreadId;
+          if (managerDelta) row.developerInstructionsThreadId = row.codexThreadId;
           this.save();
         }
         if (voiceStarting) {
@@ -711,7 +732,7 @@ class CodexOfficeStore {
       catch (error) {
         if (conversationVersion(row) !== readVersion || readNative && row.codexThreadId !== readNative) throw versionChanged("Conversation changed while this operation was in flight. The previous result was not applied.");
         if (["thread/resume", "thread/turns/list", "thread/timeline/list"].includes(method) && !row.attemptedTurn && !row.hasTurns && missingRollout(error)) {
-          row.codexThreadId = null; row.projectContext = null; row.contextSliceHashes = null; row.contextSlicesHash = null; row.contextThreadId = null; this.save(); return method === "thread/resume" ? this.emptyContext(row) : { data: [], nextCursor: null };
+          row.codexThreadId = null; row.projectContext = null; row.contextSliceHashes = null; row.contextSlicesHash = null; row.contextThreadId = null; row.developerInstructionsThreadId = null; this.save(); return method === "thread/resume" ? this.emptyContext(row) : { data: [], nextCursor: null };
         }
         if (starting && error.code !== undefined && !row.hasTurns) { row.attemptedTurn = false; this.save(); }
         throw error;

@@ -46,6 +46,39 @@ const HOT_PENDING_LIMIT = 128;
 // Questions are semantic objects, separate from message provenance and tasks.
 // The agent declares/selects them; neither the latest input nor a running task
 // identifies the question an answer addresses. Full messages stay in Codex.
+const COMPACT_DELIVERY_FIELDS = [
+  "taskId",
+  "taskTitle",
+  "phaseId",
+  "phaseTitle",
+  "handoffId",
+  "role",
+  "handoffState",
+  "notice",
+  "deliveryId",
+];
+function compactSenderForModel(sender) {
+  if (!sender || typeof sender !== "object") return undefined;
+  const compact = {};
+  if (sender.id !== undefined) compact.id = sender.id;
+  if (sender.name !== undefined) compact.name = sender.name;
+  return Object.keys(compact).length ? compact : undefined;
+}
+function compactDeliveryForModel(delivery) {
+  if (!delivery || typeof delivery !== "object") return delivery;
+  const compact = {};
+  for (const key of COMPACT_DELIVERY_FIELDS) {
+    if (delivery[key] !== undefined) compact[key] = delivery[key];
+  }
+  const sender = compactSenderForModel(delivery.sender);
+  if (sender) compact.sender = sender;
+  if (delivery.returnedForChanges === true) compact.returnedForChanges = true;
+  if (Array.isArray(delivery.questions)) {
+    compact.questions = delivery.questions.map(({ id, summary }) => ({ id, summary }));
+  }
+  return compact;
+}
+
 class OfficeReplyContext {
   constructor(directory, options = {}) {
     this.directory = path.join(directory, "reply-context");
@@ -347,7 +380,7 @@ class OfficeReplyContext {
     return { answering: state.answering,
       context: state.context ? { ...Object.fromEntries(["taskId", "taskTitle", "phaseId", "phaseTitle"].filter(key => state.context[key] !== undefined).map(key => [key, state.context[key]])),
         questions: (state.context.questions || []).map(question),
-        ...(state.context.deliveries ? { deliveries: state.context.deliveries } : {}) } : null,
+        ...(Array.isArray(state.context.deliveries) ? { deliveries: state.context.deliveries.map(compactDeliveryForModel) } : {}) } : null,
       ...(knownQuestions.length ? { knownQuestions } : {}),
       // Unique sources resolve directly in context(). Multiple candidates still
       // need exact IDs and excerpts so the agent can disambiguate in one call.
@@ -417,4 +450,4 @@ function taskReplyContext(row, candidate, phaseId) {
     ...(!questions.length ? { sources: uniqueSources(original.sources || []) } : {}) };
 }
 
-module.exports = { OfficeReplyContext, taskReplyContext, sourceOf, summarizeSource, isTrivialQuestionSummary, KNOWN_QUESTIONS_MODEL_LIMIT };
+module.exports = { OfficeReplyContext, taskReplyContext, compactDeliveryForModel, sourceOf, summarizeSource, isTrivialQuestionSummary, KNOWN_QUESTIONS_MODEL_LIMIT };
