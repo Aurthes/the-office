@@ -191,13 +191,17 @@ class OfficeDelivery {
     const waits = (this.data.waits || [])
       .filter(row => row && row.recipient === recipient && activeWaitUIDs.has(row.sourceUID))
       .slice(-5)
-      .map(({ sourceUID, gate, reasons, time }) => ({ sourceUID, gate, reasons, time }));
+      .map(({ sourceUID, gate, reasons }) => ({ sourceUID, gate, reasons }));
+    const pending = rows.filter(row => row.state === "pending").length;
+    const queued = rows.filter(row => row.state === "queued").length;
+    const uncertain = rows.filter(row => ["sending", "uncertain"].includes(row.state)).length;
+    const hasActivity = pending > 0 || queued > 0 || uncertain > 0 || waits.length > 0 || Boolean(this.lastError);
     return {
-      pending: rows.filter(row => row.state === "pending").length,
-      queued: rows.filter(row => row.state === "queued").length,
-      uncertain: rows.filter(row => ["sending", "uncertain"].includes(row.state)).length,
-      statusTool: "office_tasks.delivery_status",
-      waits,
+      pending,
+      queued,
+      uncertain,
+      ...(hasActivity ? { statusTool: "office_tasks.delivery_status" } : {}),
+      ...(waits.length ? { waits } : {}),
       ...(this.lastError ? { error: this.lastError } : {}),
     };
   }

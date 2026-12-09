@@ -316,7 +316,7 @@ it("prunes orphaned waits on startup and save while preserving waits for live no
   restored.save();
   expect(restored.data.waits.map((w: { sourceUID: string }) => w.sourceUID)).toEqual(["msg-uncertain"]);
   expect(restored.summary("head").waits).toEqual([
-    { sourceUID: "msg-uncertain", gate: "explicit-hold", reasons: ["refresh-or-stop"], time: 100 },
+    { sourceUID: "msg-uncertain", gate: "explicit-hold", reasons: ["refresh-or-stop"] },
   ]);
 
   // Safely tolerates a throwing sources() without wiping live waits.
@@ -354,14 +354,18 @@ it("filters summary(recipient) waits to active pending/sending/uncertain rows, c
     statusTool: "office_tasks.delivery_status",
     error: "temporary error",
     waits: [
-      { sourceUID: "m-3", gate: "explicit-hold", reasons: ["refresh-or-stop"], time: 1003 },
-      { sourceUID: "m-4", gate: "explicit-hold", reasons: ["refresh-or-stop"], time: 1004 },
-      { sourceUID: "m-5", gate: "explicit-hold", reasons: ["refresh-or-stop"], time: 1005 },
-      { sourceUID: "m-6", gate: "explicit-hold", reasons: ["refresh-or-stop"], time: 1006 },
-      { sourceUID: "m-7", gate: "explicit-hold", reasons: ["refresh-or-stop"], time: 1007 },
+      { sourceUID: "m-3", gate: "explicit-hold", reasons: ["refresh-or-stop"] },
+      { sourceUID: "m-4", gate: "explicit-hold", reasons: ["refresh-or-stop"] },
+      { sourceUID: "m-5", gate: "explicit-hold", reasons: ["refresh-or-stop"] },
+      { sourceUID: "m-6", gate: "explicit-hold", reasons: ["refresh-or-stop"] },
+      { sourceUID: "m-7", gate: "explicit-hold", reasons: ["refresh-or-stop"] },
     ],
   });
   for (const wait of summary.waits) {
     expect(wait).not.toHaveProperty("recipient");
+    expect(wait).not.toHaveProperty("time");
   }
+  // Idle recipient with no activity omits statusTool and empty waits.
+  f.queue.lastError = null;
+  expect(f.queue.summary("idle-agent")).toEqual({ pending: 0, queued: 0, uncertain: 0 });
 });

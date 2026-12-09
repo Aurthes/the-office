@@ -146,18 +146,15 @@ describe("compact model-facing Office information", () => {
     await change("submit", "bob", { report: "Nested result verified" });
     await change("review", "alice", { accept: true, notes: "Final behavior verified" });
     // A later round on the same route must not replay its earlier closed report.
-    const oldDelegation = todos.get({ id }).todo.delegations[0];
     await change("reopen", "alice", { phaseId: phaseIds[0] });
     await change("delegate", "alice", { assigneeId: "bob", ...scope, requestId: "second-round" });
     let compact = (await call("todo_get", { id })).todo;
-    expect(compact.delegations[0]).toMatchObject({ id: oldDelegation.id, state: "accepted", detailsOmitted: true });
-    expect(compact.delegations[0]).not.toHaveProperty("report");
-    expect(compact.delegations[1]).toMatchObject({ state: "accepted", detailsOmitted: true });
-    expect(compact.delegations[1]).not.toHaveProperty("report");
-    expect(compact.delegations[2]).toMatchObject({ state: "working", ...scope });
+    expect(compact.closedDelegations).toBe(2);
+    expect(compact.delegations).toHaveLength(1);
+    expect(compact.delegations[0]).toMatchObject({ state: "working", ...scope });
     await change("submit", "bob", { report: "Latest verified report", requestId: "second-report" });
     compact = (await call("todo_get", { id })).todo;
-    expect(compact.delegations[2]).toMatchObject({ report: "Latest verified report" });
+    expect(compact.delegations[0]).toMatchObject({ report: "Latest verified report" });
     await change("review", "alice", { accept: true, notes: "Verified second round", requestId: "second-review" });
     await change("complete", "alice", { phaseId: phaseIds[1] });
     expect(result.todo).toMatchObject({ status: "done", archived: true, phaseId: phaseIds[1], phaseStatus: "done" });
@@ -749,12 +746,11 @@ describe("R2-C compact todo_* MCP mutation receipts", () => {
     expect(editAppend.todo.phases[0]).toEqual({ id: phases[0].id, title: phases[0].title, status: phases[0].status, assigneeId: phases[0].assigneeId });
     expect(editAppend.todo).not.toHaveProperty("delegations");
 
-    // todo_get remains full & readable (with closed delegations pruned to stubs by default).
+    // todo_get remains full & readable (with closed delegations collapsed and done phases compacted by default).
     const fullGet = modelResult("todo_get", { id: uuid(1) }, raw);
     expect(fullGet.todo.phases).toHaveLength(6);
-    expect(fullGet.todo.delegations).toHaveLength(5);
-    expect(fullGet.todo.delegations[0]).toMatchObject({ id: delegations[0].id, state: "accepted", detailsOmitted: true });
-    expect(fullGet.todo.delegations[4]).toEqual(delegations[4]);
+    expect(fullGet.todo.closedDelegations).toBe(4);
+    expect(fullGet.todo.delegations).toEqual([delegations[4]]);
   });
 
   it("prunes closed (accepted/recalled) delegations in todo_get by default, preserves active ones, supports includeHistory, and reduces size >=80%", async () => {
@@ -831,25 +827,26 @@ describe("R2-C compact todo_* MCP mutation receipts", () => {
     const full = modelResult("todo_get", { id: uuid(1), includeHistory: true }, raw10Phase);
 
     expect(pruned.todo).not.toHaveProperty("events");
-    expect(pruned.todo.delegations).toHaveLength(6);
+    expect(pruned.todo.delegations).toEqual([delegations[5]]);
+    expect(pruned.todo.closedDelegations).toBe(5);
     for (let i = 0; i < 5; i += 1) {
-      expect(pruned.todo.delegations[i]).toEqual({
-        id: delegations[i].id,
-        phaseId: delegations[i].phaseId,
-        managerId,
-        workerId: delegations[i].workerId,
-        state: "accepted",
-        createdAt: delegations[i].createdAt,
-        submittedAt: delegations[i].submittedAt,
-        acceptedAt: delegations[i].acceptedAt,
-        detailsOmitted: true,
+      expect(pruned.todo.phases[i]).toEqual({
+        id: phases[i].id,
+        title: phases[i].title,
+        status: "done",
+        assigneeId: phases[i].assigneeId,
+        notesOmitted: true,
       });
-      for (const omitted of ["instructions", "acceptanceCriteria", "report", "review", "questions", "delivery", "recalledAt"]) {
-        expect(pruned.todo.delegations[i]).not.toHaveProperty(omitted);
-      }
     }
-    expect(pruned.todo.delegations[5]).toEqual(delegations[5]);
+    expect(pruned.todo.phases[5]).toEqual(phases[5]);
     expect(full).toEqual(raw10Phase);
+
+    // Optional phaseId filter scopes to that single phase (full details) + its delegations.
+    const singlePhase = modelResult("todo_get", { id: uuid(1), phaseId: phases[5].id }, raw10Phase);
+    expect(singlePhase.todo.totalPhases).toBe(10);
+    expect(singlePhase.todo.phases).toEqual([phases[5]]);
+    expect(singlePhase.todo.delegations).toEqual([delegations[5]]);
+    expect(singlePhase.todo).not.toHaveProperty("closedDelegations");
 
     // Measure before/after JSON byte size on the 10-phase task (5 accepted + 1 active delegation).
     const beforeBytes = Buffer.byteLength(JSON.stringify(full));
@@ -901,33 +898,24 @@ describe("R2-C compact todo_* MCP mutation receipts", () => {
       },
     };
     const mixedPruned = modelResult("todo_get", { id: uuid(2) }, mixedRaw);
-    expect(mixedPruned.todo.delegations[0]).toEqual({
-      id: uuid(501),
-      phaseId: phases[0].id,
-      managerId,
-      workerId: uuid(300),
-      state: "recalled",
-      createdAt: 1700000020000,
-      submittedAt: null,
-      recalledAt: 1700000020500,
-      detailsOmitted: true,
-    });
-    expect(mixedPruned.todo.delegations[0]).not.toHaveProperty("acceptedAt");
-    expect(mixedPruned.todo.delegations[0]).not.toHaveProperty("instructions");
-    expect(mixedPruned.todo.delegations[1]).toEqual(mixedRaw.todo.delegations[1]);
+    expect(mixedPruned.todo.closedDelegations).toBe(1);
+    expect(mixedPruned.todo.delegations).toEqual([mixedRaw.todo.delegations[1]]);
 
     const forwarded: Array<{ method: string; params: Record<string, unknown> }> = [];
     const callMock = async (method: string, params: Record<string, unknown>) => {
       forwarded.push({ method, params });
       return mixedRaw;
     };
-    const defaultRes = await handle({ id: 1, method: "tools/call", params: { name: "todo_get", arguments: { id: uuid(2), includeHistory: false } } }, { call: callMock });
+    const defaultRes = await handle({ id: 1, method: "tools/call", params: { name: "todo_get", arguments: { id: uuid(2), phaseId: phases[1].id, includeHistory: false } } }, { call: callMock });
     const historyRes = await handle({ id: 2, method: "tools/call", params: { name: "todo_get", arguments: { id: uuid(2), includeHistory: true } } }, { call: callMock });
     expect(forwarded).toEqual([
       { method: "todo.get", params: { id: uuid(2) } },
       { method: "todo.get", params: { id: uuid(2) } },
     ]);
-    expect(JSON.parse(defaultRes.content[0].text).todo.delegations[0].detailsOmitted).toBe(true);
+    const parsedDefault = JSON.parse(defaultRes.content[0].text);
+    expect(parsedDefault.todo.totalPhases).toBe(2);
+    expect(parsedDefault.todo.phases).toEqual([phases[1]]);
+    expect(parsedDefault.todo.delegations).toEqual([mixedRaw.todo.delegations[1]]);
     expect(JSON.parse(historyRes.content[0].text)).toEqual(mixedRaw);
   });
 
@@ -994,8 +982,15 @@ describe("R2-C compact todo_* MCP mutation receipts", () => {
       nextCursor: "cur-1",
       hasMore: false,
       serverTime: 1796809999000,
+      agents: Array.from({ length: 40 }, (_, i) => ({ id: `agent-${i}`, name: `Agent ${i}`, available: true })),
+      departments: Array.from({ length: 8 }, (_, i) => ({ id: `dept-${i}`, name: `Dept ${i}` })),
     };
     const compactList = modelResult("todo_list", {}, rawTodoList);
+    expect(compactList).not.toHaveProperty("agents");
+    expect(compactList).not.toHaveProperty("departments");
+    const withRoster = modelResult("todo_list", { includeRoster: true }, rawTodoList);
+    expect(withRoster.agents).toHaveLength(40);
+    expect(withRoster.departments).toHaveLength(8);
     expect(compactList).toMatchObject({ total: 10, offset: 0, limit: 10, nextCursor: "cur-1", hasMore: false, serverTime: 1796809999000 });
     expect(compactList.todos[0]).toEqual({
       id: rawTodoList.todos[0].id,

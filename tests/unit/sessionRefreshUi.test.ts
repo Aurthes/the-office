@@ -489,7 +489,7 @@ describe("SessionRefresh simplified one-click guided UI", () => {
     await act(async () => { resolveGuided({ status: "completed" }); });
   });
 
-  it("displays the compact high-context cue in ExistingSessionPanel header when live session tokenUsage >= 150k", async () => {
+  it("shows usage on hover and triggers guided refresh on click from the context circle (without an extra header button next to Workspace)", async () => {
     const call = vi.fn(async (method: string) => {
       if (method === "session.inspect") {
         return {
@@ -522,8 +522,13 @@ describe("SessionRefresh simplified one-click guided UI", () => {
     });
 
     render(React.createElement(ExistingSessionPanel, { client: { call }, threadId: "agy-header-1" }));
-    const cue = await screen.findByRole("button", { name: "210k · Refresh" });
-    fireEvent.click(cue);
+    const circleBtn = await screen.findByRole("button", { name: "Context usage — click to refresh conversation" });
+    expect(screen.queryByRole("button", { name: "210k · Refresh" })).toBeNull();
+    const tooltip = screen.getByRole("tooltip");
+    expect(tooltip).toHaveTextContent("210,000 input tokens / 1,048,576");
+    expect(tooltip).toHaveTextContent("Click to save state & refresh");
+    expect(circleBtn.className).toContain("text-amber-300");
+    fireEvent.click(circleBtn);
     await waitFor(() => expect(call).toHaveBeenCalledWith("session.refresh.guided", { threadId: "agy-header-1", requestId: expect.any(String) }));
   });
 });

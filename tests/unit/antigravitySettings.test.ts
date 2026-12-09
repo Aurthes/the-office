@@ -235,14 +235,14 @@ describe("role-based default thinking effort tiering", () => {
       { value: "medium", name: "Medium" },
       { value: "high", name: "High" },
       { value: "xhigh", name: "Extra High" },
-    ],
+    ] as { value: string; name: string }[],
     initialModel = "neon",
     initialEffort = "high",
     models = {
       neon: thoughtChoices,
       carbon: [{ value: "high", name: "High" }],
       orchestrator: [] as { value: string; name: string }[],
-    },
+    } as Record<string, { value: string; name: string }[]>,
     rejectDefaultEffort = false,
   } = {}) {
     const workspace = mkdtempSync(path.join(tmpdir(), "r2a-effort-"));

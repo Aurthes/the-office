@@ -12,7 +12,8 @@ const nullableString = description => ({ type: "string", nullable: true, ...(des
 const properties = {
   id: { type: "string" },
   revision: { type: "integer" },
-  includeHistory: { type: "boolean", description: "Include events & closed handoff prose (default false)." },
+  includeHistory: { type: "boolean", description: "Include events & closed handoff/phase details (default false)." },
+  includeRoster: { type: "boolean", description: "Include agents & departments roster (default false)." },
   actorId: { type: "string" },
   name: { type: "string" },
   templateId: nullableString(),
@@ -70,8 +71,8 @@ const definitions = [
   ["submit", "Submit phase work (handoffId if active, else acceptance manager).", ["id", "revision", "actorId", "report", "requestId", "phaseId", "handoffId"], ["id", "revision", "actorId", "report", "requestId"]],
   ["review", "Accept submitted phase with evidence or return feedback.", ["id", "revision", "actorId", "accept", "notes", "requestId", "phaseId", "handoffId"], ["id", "revision", "actorId", "accept", "notes", "requestId"]],
   ["recall", "Recall unfinished handoff after stopping worker.", ["id", "revision", "actorId", "reason", "requestId", "phaseId", "handoffId"], ["id", "revision", "actorId", "reason", "requestId"]],
-  ["list", "List compact tasks, counts & available agents.", ["departmentId", "assigneeId", "ownerId", "status", "query", "offset", "limit"], []],
-  ["get", "Read task phases, docs & handoffs.", ["id", "includeHistory"], ["id"]],
+  ["list", "List compact tasks & counts (includeRoster=true for agents/depts).", ["departmentId", "assigneeId", "ownerId", "status", "query", "offset", "limit", "includeRoster"], []],
+  ["get", "Read task phases, docs & handoffs.", ["id", "phaseId", "includeHistory"], ["id"]],
   ["create", "Create phase-mode task.", ["actorId", "title", "documentation", "departmentId", "assigneeId", "ownerId", "watcherIds", "priority", "phases", "requestId", "executionMode"], ["actorId", "title", "phases", "requestId"]],
   ["edit", "Edit task plan, owners, or docs (prefer phasePatch/appendPhases).", ["id", "revision", "actorId", "title", "documentation", "departmentId", "assigneeId", "ownerId", "watcherIds", "priority", "phases", "appendPhases", "removedPhaseIds", "phasePatch", "restorePhase", "executionMode", "phaseId", "status"], ["id", "revision", "actorId"]],
   ["start", "Start/resume Assignee phase timer (no message).", ["id", "revision", "actorId", "phaseId"], ["id", "revision", "actorId"]],
@@ -484,7 +485,12 @@ function modelResult(name, args, result) {
       : compactQuestionContextDiscovery(result);
   }
   if (name === "todo_list" && Array.isArray(result?.todos)) {
-    return { ...result, todos: result.todos.map(compactTodoListRow) };
+    const out = { ...result, todos: result.todos.map(compactTodoListRow) };
+    if (!args?.includeRoster) {
+      delete out.agents;
+      delete out.departments;
+    }
+    return out;
   }
   if (name === "todo_organization" && result && typeof result === "object") {
     return compactCompanyContext(result);
@@ -497,18 +503,37 @@ function modelResult(name, args, result) {
   if (name === "todo_get") {
     if (args?.includeHistory) return result;
     const details = { ...todo }; delete details.events;
-    // Keep full details for active delegations; project closed (accepted/recalled)
-    // delegations to compact stubs unless includeHistory is requested.
-    if (todo.delegations) details.delegations = todo.delegations.map(entry => {
-      if (entry.state !== "accepted" && entry.state !== "recalled") return entry;
-      const { id, phaseId, managerId, workerId, state, createdAt, submittedAt } = entry;
-      return {
-        id, phaseId, managerId, workerId, state, createdAt, submittedAt,
-        ...(entry.acceptedAt ? { acceptedAt: entry.acceptedAt } : {}),
-        ...(entry.recalledAt ? { recalledAt: entry.recalledAt } : {}),
-        detailsOmitted: true,
-      };
-    });
+    const targetPhaseId = typeof args?.phaseId === "string" && args.phaseId ? args.phaseId : null;
+    if (Array.isArray(todo.phases)) {
+      if (targetPhaseId) {
+        details.totalPhases = todo.phases.length;
+        details.phases = todo.phases.filter(p => p && p.id === targetPhaseId);
+      } else {
+        details.phases = todo.phases.map(p => {
+          if (!p || p.status !== "done") return p;
+          return {
+            id: p.id,
+            title: p.title,
+            status: p.status,
+            ...(p.assigneeId ? { assigneeId: p.assigneeId } : {}),
+            ...(p.notes ? { notesOmitted: true } : {}),
+          };
+        });
+      }
+    }
+    // Keep full details for active delegations; collapse closed (accepted/recalled)
+    // delegations to a count unless includeHistory is requested.
+    if (Array.isArray(todo.delegations)) {
+      const scoped = targetPhaseId ? todo.delegations.filter(e => e && e.phaseId === targetPhaseId) : todo.delegations;
+      const active = [];
+      let closedCount = 0;
+      for (const entry of scoped) {
+        if (entry && (entry.state === "accepted" || entry.state === "recalled")) closedCount += 1;
+        else active.push(entry);
+      }
+      details.delegations = active;
+      if (closedCount > 0) details.closedDelegations = closedCount;
+    }
     return { ...result, todo: details };
   }
   return { ...result, todo: compactTodoMutation(name, args, todo) };
@@ -559,6 +584,8 @@ async function handle(frame, { call = gateway, verify = call === gateway ? verif
     try {
       const params = { ...args };
       delete params.includeHistory;
+      delete params.includeRoster;
+      if (tool.name === "todo_get") delete params.phaseId;
       if (tool.name === "todo_create") params.executionMode ||= "phases";
       if ((tool.name === "session_send" || tool.name.startsWith("schedule_")) && (typeof params.actorId !== "string" || !params.actorId.trim())) throw new Error("Your Office actorId is required");
       if (tool.name === "schedule_list") {

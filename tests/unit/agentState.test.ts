@@ -218,4 +218,21 @@ it("filters inactive tasks in context(), omits empty continuation without histor
  // Case 4: throwing isTaskActive fails safe and keeps tasks.
  const throwing=new AgentStates(dir,agent,{isTaskActive:()=>{throw new Error("todos unavailable");}});
  expect(throwing.context(id).continuation.tasks.map((t:{taskId:string})=>t.taskId)).toEqual([activeId,doneId]);
+
+ // Case 5: caps continuation.tasks to DEFAULT_MAX_CONTINUATION_TASKS (6), prioritizing running/waiting tasks.
+ const tenTasks=Array.from({length:10},(_,i)=>({
+  taskId:`00000000-0000-4000-8000-${String(200+i).padStart(12,"0")}`,
+  code:`T${600+i}`,
+  title:`Task ${i}`,
+  revision:1,
+  roles:["Owner"],
+  phases:[{id:`p-${i}`,title:"Phase",status:i===8?"running":"paused",notes:""}],
+  waitingFor:i===9?[{employeeId:id,phaseId:`p-${i}`,kind:"Await worker report"}]:[],
+  source:`task://00000000-0000-4000-8000-${String(200+i).padStart(12,"0")}`,
+  next:DEFAULT_CONTINUATION_NEXT,
+ }));
+ const capped=compactContinuation({version:1,tasks:tenTasks});
+ expect(capped.tasks).toHaveLength(6);
+ expect(capped.omittedTasks).toBe(4);
+ expect(capped.tasks.slice(0,2).map((t:{code:string})=>t.code)).toEqual(["T608","T609"]);
 });

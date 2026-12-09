@@ -27,6 +27,7 @@ function continuation(value, status = 400) {
   return value;
 }
 const DEFAULT_MAX_PHASE_NOTE_CHARS = 200;
+const DEFAULT_MAX_CONTINUATION_TASKS = 6;
 function clipPhaseNote(notes, maxChars = DEFAULT_MAX_PHASE_NOTE_CHARS) {
   const normalized = String(notes || "").replace(/\s+/g, " ").trim();
   if (!normalized) return "";
@@ -34,14 +35,23 @@ function clipPhaseNote(notes, maxChars = DEFAULT_MAX_PHASE_NOTE_CHARS) {
   if (maxChars === 1) return "…";
   return `${normalized.slice(0, maxChars - 1).trimEnd()}…`;
 }
-function compactContinuation(value, { isTaskActive, maxPhaseNoteChars = DEFAULT_MAX_PHASE_NOTE_CHARS } = {}) {
+function isUrgentContinuationTask(task) {
+  if (Array.isArray(task?.waitingFor) && task.waitingFor.length > 0) return true;
+  return Array.isArray(task?.phases) && task.phases.some(p => p?.status === "running");
+}
+function compactContinuation(value, { isTaskActive, maxPhaseNoteChars = DEFAULT_MAX_PHASE_NOTE_CHARS, maxTasks = DEFAULT_MAX_CONTINUATION_TASKS } = {}) {
   if (!value) return value;
   const filterTasks = typeof isTaskActive === "function";
   const safeIsTaskActive = taskId => {
     try { return isTaskActive(taskId) !== false; }
     catch { return true; }
   };
-  const tasks = (filterTasks ? value.tasks.filter(t => safeIsTaskActive(t.taskId)) : value.tasks).map(t => ({
+  const filtered = filterTasks ? value.tasks.filter(t => safeIsTaskActive(t.taskId)) : value.tasks;
+  const capped = Number.isFinite(maxTasks) && maxTasks > 0 && filtered.length > maxTasks
+    ? [...filtered.filter(isUrgentContinuationTask), ...filtered.filter(t => !isUrgentContinuationTask(t))].slice(0, maxTasks)
+    : filtered;
+  const omittedTasks = filtered.length - capped.length;
+  const tasks = capped.map(t => ({
     taskId: t.taskId,
     code: t.code,
     title: t.title,
@@ -60,6 +70,7 @@ function compactContinuation(value, { isTaskActive, maxPhaseNoteChars = DEFAULT_
     version: value.version,
     ...(value.historySource ? { historySource: value.historySource } : {}),
     tasks,
+    ...(omittedTasks > 0 ? { omittedTasks } : {}),
   };
 }
 class AgentStates {
@@ -127,4 +138,4 @@ class AgentStates {
     catch { return { id, status: "unavailable", message: "Agent State could not be read. Do not assume a saved memory exists." }; }
   }
 }
-module.exports = { AgentStates, KEYS, MAX_CHARS, MAX_BYTES, MAX_SECTION, DEFAULT_CONTINUATION_NEXT, compactContinuation };
+module.exports = { AgentStates, KEYS, MAX_CHARS, MAX_BYTES, MAX_SECTION, DEFAULT_CONTINUATION_NEXT, DEFAULT_MAX_CONTINUATION_TASKS, compactContinuation };

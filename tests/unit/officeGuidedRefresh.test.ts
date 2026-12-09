@@ -730,7 +730,7 @@ describe("OfficeGuidedRefresh", () => {
 
     // 2. Fallback to store.agentStateContext(id) when refresh.states.read(id) lacks a valid revision.
     const ctxFixture = createAgyFixture({ busy: false });
-    ctxFixture.store.agentStateContext = () => ({ status: "available", id: "agy-worker", revision: 5, sections: { focus: "", decisions: "", followUp: "", links: "" } });
+    (ctxFixture.store as Record<string, unknown>).agentStateContext = () => ({ status: "available", id: "agy-worker", revision: 5, sections: { focus: "", decisions: "", followUp: "", links: "" } });
     let readCalls = 0;
     const origRead = ctxFixture.refresh.states.read;
     ctxFixture.refresh.states.read = () => {
