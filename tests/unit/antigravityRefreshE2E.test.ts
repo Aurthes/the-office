@@ -9,6 +9,7 @@ const require = createRequire(import.meta.url);
 const { AntigravitySessionRuntime } = require("../../server/antigravity-session-runtime.js");
 const { CodexSessionRefresh } = require("../../server/codex-session-refresh.js");
 const { CodexMaintenanceRefresh } = require("../../server/codex-maintenance-refresh.js");
+const { OfficeGuidedRefresh, PRIME_PROMPT } = require("../../server/office-guided-refresh.js");
 const { refreshFacts } = require("../../server/codex-session-refresh-facts.js");
 const { preserveTaskState } = require("../../server/agent-task-continuation.js");
 const { createTaskHandoffRefresh } = require("../../server/codex-task-handoff-refresh.js");
@@ -189,6 +190,15 @@ function createIntegratedHarness() {
     schedules: null,
   });
 
+  const guided = new OfficeGuidedRefresh({
+    refresh,
+    replyContext: { current: () => null },
+    account: async () => ({ loggedIn: false }),
+    schedules: null,
+    delivery,
+    delay: async () => {},
+  });
+
   const taskHandoff = createTaskHandoffRefresh({ store, todos, refresh, delivery });
   delivery.dispatchReady = (id: string) => runtimeRouter.readyForInput() && !runtimeRouter.state(id).busy && !runtimeRouter.state(id).retrying && !delivery.isSending(id);
   delivery.dispatchAllowed = (id: string, originalId: string) => !refresh.held(id) && (!row.refreshNextRequest || (row.refreshNextRequest as { id: string }).id === originalId);
@@ -197,7 +207,7 @@ function createIntegratedHarness() {
   delivery.claimRefreshTrigger = (id: string, orig: string, disp: string) => refresh.claimTrigger(id, orig, disp);
   delivery.settleRefreshTrigger = (id: string, req: string) => refresh.settleTrigger(id, req);
 
-  return { dir, row, states, todoRows, agyRuntime, runtimeRouter, delivery, refresh, maintenance, sentPrompts, setDelegationSources: (s: Array<Record<string, unknown>>) => { delegationSources = s; } };
+  return { dir, row, savedState, states, todoRows, agyRuntime, runtimeRouter, delivery, refresh, maintenance, guided, sentPrompts, setDelegationSources: (s: Array<Record<string, unknown>>) => { delegationSources = s; } };
 }
 
 describe("Antigravity Refresh End-to-End (Tracks 1+2+3 combined)", () => {
@@ -284,5 +294,48 @@ describe("Antigravity Refresh End-to-End (Tracks 1+2+3 combined)", () => {
     expect(maint.status).toBe("completed");
     expect(h.row.conversationVersion).toBe(4);
     expect((h.row.previousConversations as unknown[]).length).toBe(3);
+  });
+
+  it("delivers single-shot pre-refresh save prompt and terse no-tool prime prompt end-to-end on Antigravity (including revision 0 fallback)", async () => {
+    const h = createIntegratedHarness();
+
+    // Run a v1 turn so conversation is non-empty.
+    await h.agyRuntime.send("worker1", "Initial guided v1 work", "req-guided-v1", [], { userSend: {} });
+    await vi.waitFor(() => expect(h.agyRuntime.state("worker1").activeTurnId).toBeNull());
+
+    const result = await h.guided.request({ threadId: "worker1", requestId: "guided-e2e-1" });
+    await vi.waitFor(() => expect(h.agyRuntime.state("worker1").activeTurnId).toBeNull());
+    expect(result).toMatchObject({
+      status: "completed",
+      phase: "completed",
+      conversationVersion: 2,
+      stateUpdate: { status: "unchanged", beforeRevision: 3, afterRevision: 3 },
+      injection: { status: "sent", mode: "prime" },
+    });
+
+    // Verify exact Step 1 save prompt and Step 3 prime prompt sent to Antigravity wire.
+    const savePrompt = h.sentPrompts.at(-2)!;
+    const primePrompt = h.sentPrompts.at(-1)!;
+    expect(savePrompt.text).toContain('office_tasks.agent_state_save({ actorId: "worker1", revision: 3, sections: { focus, decisions, followUp, links } })');
+    expect(savePrompt.text).toContain("Do NOT read agent_state_save.json schema");
+    expect(savePrompt.text).toContain("do NOT call agent_state_get");
+    expect(savePrompt.text).toContain('"Saved."');
+    expect(primePrompt.text).toContain(PRIME_PROMPT);
+    expect(primePrompt.text).toContain("Do not call any tools");
+    expect(primePrompt.sessionId).not.toBe(savePrompt.sessionId);
+
+    // Brand-new agentState with revision 0 works cleanly end-to-end.
+    h.savedState.revision = 0;
+    const rev0Result = await h.guided.request({ threadId: "worker1", requestId: "guided-e2e-rev0" });
+    await vi.waitFor(() => expect(h.agyRuntime.state("worker1").activeTurnId).toBeNull());
+    expect(rev0Result).toMatchObject({
+      status: "completed",
+      phase: "completed",
+      conversationVersion: 3,
+      stateUpdate: { status: "unchanged", beforeRevision: 0, afterRevision: 0 },
+      injection: { status: "sent", mode: "prime" },
+    });
+    const rev0SavePrompt = h.sentPrompts.at(-2)!;
+    expect(rev0SavePrompt.text).toContain('office_tasks.agent_state_save({ actorId: "worker1", revision: 0, sections: { focus, decisions, followUp, links } })');
   });
 });

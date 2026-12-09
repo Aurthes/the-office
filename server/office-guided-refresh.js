@@ -18,15 +18,18 @@ const terminal = value => ["completed", "failed", "interrupted"].includes(value)
 const currentNativeId = row => row?.runtimeProvider === "antigravity" ? (row.agyBinding || null) : (row?.codexThreadId || null);
 const fail = message => Object.assign(new Error(message), { nativeDispatchPrevented: true });
 
+const normalizeRevision = value => (Number.isSafeInteger(value) && value >= 0 ? value : 0);
+
 function stateUpdatePrompt(actorId, revision) {
-  return `Office is about to refresh your conversation. Immediately call office_tasks.agent_state_save with actorId "${actorId}" and revision ${revision} to save your current focus, key conclusions/decisions, outstanding responsibilities/follow-ups, and relevant task/source links. Do not start new work or run unrelated tools; once saved, reply briefly in 1 sentence.`;
+  const rev = normalizeRevision(revision);
+  return `Office is about to refresh your conversation. Do NOT read agent_state_save.json schema and do NOT call agent_state_get. Make a single direct call: office_tasks.agent_state_save({ actorId: ${JSON.stringify(actorId)}, revision: ${rev}, sections: { focus, decisions, followUp, links } }) (all 4 string fields required, <=2400 chars/section, <=6000 total). Do not run any other tools or start new work. After saving, reply only "Saved." (no recap prose).`;
 }
 
 const CONTINUE_PROMPT =
   "Continue the interrupted work from your refreshed Agent State, authoritative task context, and the previous conversation's read-only history. Preserve the original semantic questions and sources. First inspect existing process/job/tool evidence; do not repeat a previous tool call or restart a business job blindly. This is a guided refresh continuation, not a new user question.";
 
 const PRIME_PROMPT =
-  "Your conversation has been refreshed. Review the injected Agent State and current Office task context above, confirm you are ready in 1–2 concise sentences, and wait for the next instruction without starting new work.";
+  "Your conversation has been refreshed with the injected Agent State and Office context above. Do not call any tools or start new work; reply \"Ready.\" (or 1 short sentence confirming readiness) and wait for the next instruction.";
 
 // One-click guided refresh pipeline:
 //   Step 0 (interrupting if busy/retrying)
@@ -40,6 +43,7 @@ class OfficeGuidedRefresh {
     account,
     schedules,
     delivery,
+    agentState = null,
     now = Date.now,
     delay = ms => new Promise(resolve => setTimeout(resolve, ms)),
     stateUpdateTimeoutMs = 90000,
@@ -51,6 +55,7 @@ class OfficeGuidedRefresh {
       account,
       schedules,
       delivery,
+      agentState,
       now,
       delay,
       stateUpdateTimeoutMs,
@@ -76,6 +81,25 @@ class OfficeGuidedRefresh {
         }
       }
     }
+  }
+
+  readStateRevision(id) {
+    const candidates = [
+      () => this.refresh?.states?.read?.(id),
+      () => (typeof this.agentState === "function" ? this.agentState(id) : this.agentState?.read?.(id)),
+      () => this.refresh?.store?.agentStateContext?.(id),
+    ];
+    for (const read of candidates) {
+      try {
+        const value = read();
+        if (value && Number.isSafeInteger(value.revision) && value.revision >= 0) {
+          return value.revision;
+        }
+      } catch {
+        // Fall through to the next state source or default revision 0.
+      }
+    }
+    return 0;
   }
 
   held(id) {
@@ -350,7 +374,7 @@ class OfficeGuidedRefresh {
       guard();
 
       // Step 1: Pre-refresh Agent State update turn (with timeout & graceful fallback).
-      const beforeRevision = refresh.states.read(id).revision;
+      const beforeRevision = this.readStateRevision(id);
       const empty = await this.isConversationEmpty(row, isAgy, adapter, readState());
       guard();
       if (empty) {
@@ -388,7 +412,7 @@ class OfficeGuidedRefresh {
           }
 
           if (sendError) {
-            const afterRevision = refresh.states.read(id).revision;
+            const afterRevision = this.readStateRevision(id);
             stateUpdate = {
               status: "skipped",
               reason: String(sendError.message || "send_failed").slice(0, 300),
@@ -396,7 +420,7 @@ class OfficeGuidedRefresh {
               afterRevision,
             };
           } else if (!isAccepted(receipt)) {
-            const afterRevision = refresh.states.read(id).revision;
+            const afterRevision = this.readStateRevision(id);
             stateUpdate = {
               status: "skipped",
               reason: String(receipt?.reason || receipt?.status || "unaccepted").slice(0, 300),
@@ -407,7 +431,7 @@ class OfficeGuidedRefresh {
             const stateTurnId = receipt.turnId;
             const waited = await waitForTerminal(this.stateUpdateTimeoutMs);
             if (waited.settled) {
-              const afterRevision = refresh.states.read(id).revision;
+              const afterRevision = this.readStateRevision(id);
               const turnStatus = waited.state.turnStatus;
               if (!turnStatus || turnStatus === "completed") {
                 stateUpdate = {
@@ -442,12 +466,12 @@ class OfficeGuidedRefresh {
                     status: "skipped",
                     reason: "timeout_unconfirmed",
                     beforeRevision,
-                    afterRevision: refresh.states.read(id).revision,
+                    afterRevision: this.readStateRevision(id),
                     turnId: stateTurnId,
                   },
                 });
               }
-              const afterRevision = refresh.states.read(id).revision;
+              const afterRevision = this.readStateRevision(id);
               stateUpdate = {
                 status: "skipped",
                 reason: "timeout",
@@ -608,4 +632,4 @@ class OfficeGuidedRefresh {
   }
 }
 
-module.exports = { OfficeGuidedRefresh, GUIDED_REFRESH_POLICY };
+module.exports = { OfficeGuidedRefresh, GUIDED_REFRESH_POLICY, stateUpdatePrompt, PRIME_PROMPT, CONTINUE_PROMPT };
