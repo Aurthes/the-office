@@ -3,11 +3,17 @@ import { createRequire } from "node:module";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 const { AntigravitySessionRuntime } = createRequire(import.meta.url)("../../server/antigravity-session-runtime");
+const { ceo: CEO_ID } = createRequire(import.meta.url)("../../src/lib/office/identities.json");
 const dirs: string[] = [];
-afterEach(() => dirs.splice(0).forEach(directory => rmSync(directory, { recursive: true, force: true })));
+const originalWorkerEffortEnv = process.env.OFFICE_AGY_WORKER_DEFAULT_EFFORT;
+afterEach(() => {
+  dirs.splice(0).forEach(directory => rmSync(directory, { recursive: true, force: true }));
+  if (originalWorkerEffortEnv === undefined) delete process.env.OFFICE_AGY_WORKER_DEFAULT_EFFORT;
+  else process.env.OFFICE_AGY_WORKER_DEFAULT_EFFORT = originalWorkerEffortEnv;
+});
 const choices = { neon: ["high", "xhigh"], carbon: ["high"], orchestrator: [] };
 type Model = keyof typeof choices;
 const select = (id: string, currentValue: string, entries: string[]) => ({
@@ -218,4 +224,208 @@ it("persists queueMode separately without opening a session or mutating Codex se
   f.save.mockImplementationOnce(() => { throw new Error("disk full"); });
   await expect(f.runtime.settingsUpdate(f.row.id, { queueMode: "steer" }, f.guard, false)).rejects.toThrow("disk full");
   expect((f.row as { antigravityQueueMode?: string }).antigravityQueueMode).toBe("queue");
+});
+
+describe("role-based default thinking effort tiering", () => {
+  function tieredFixture({
+    id = "worker-1",
+    company = { title: "Worker", canRecruit: false, directReports: [] } as Record<string, unknown> | null,
+    thoughtChoices = [
+      { value: "low", name: "Low" },
+      { value: "medium", name: "Medium" },
+      { value: "high", name: "High" },
+      { value: "xhigh", name: "Extra High" },
+    ],
+    initialModel = "neon",
+    initialEffort = "high",
+    models = {
+      neon: thoughtChoices,
+      carbon: [{ value: "high", name: "High" }],
+      orchestrator: [] as { value: string; name: string }[],
+    },
+    rejectDefaultEffort = false,
+  } = {}) {
+    const workspace = mkdtempSync(path.join(tmpdir(), "r2a-effort-"));
+    dirs.push(workspace);
+    const row = {
+      id,
+      workspace,
+      settings: { model: "codex", effort: "high", accessMode: ":workspace" },
+      antigravityModel: undefined as string | undefined,
+      antigravityEffort: undefined as string | undefined,
+      antigravityAccessMode: undefined as string | undefined,
+    };
+    const save = vi.fn();
+    const publish = vi.fn();
+    const paramsByCall: { method: string; sessionId?: string; configId?: string; value?: string }[] = [];
+    let activeModel = initialModel;
+    let activeEffort = initialEffort;
+    let activeMode = "default";
+    const buildConfig = (modelName: string, effortVal: string, modeVal: string) => {
+      const opts = (models as Record<string, { value: string; name: string }[]>)[modelName] || [];
+      return {
+        configOptions: [
+          { id: "model", type: "select", currentValue: modelName, options: Object.keys(models).map(v => ({ value: v, name: v })) },
+          ...(opts.length ? [{ id: "thought_level", type: "select", currentValue: effortVal, options: opts }] : []),
+          { id: "mode", type: "select", currentValue: modeVal, options: ["default", "auto"].map(v => ({ value: v, name: v })) },
+        ],
+      };
+    };
+    const call = vi.fn(async (method: string, params: { sessionId?: string; configId?: string; value?: string; mcpServers?: unknown[] }) => {
+      paramsByCall.push({ method, sessionId: params.sessionId, configId: params.configId, value: params.value });
+      if (method === "session/new") return { sessionId: params.mcpServers?.length ? "user" : "probe", ...buildConfig(activeModel, activeEffort, activeMode) };
+      if (method === "session/close") return {};
+      if (method === "session/set_config_option" && params.configId === "model") {
+        const nextModel = params.value || activeModel;
+        const nextOpts = (models as Record<string, { value: string; name: string }[]>)[nextModel] || [];
+        const nextEff = nextOpts.some(o => o.value === "high") ? "high" : (nextOpts[0]?.value || "");
+        if (params.sessionId === "user") { activeModel = nextModel; activeEffort = nextEff; }
+        return buildConfig(nextModel, nextEff, activeMode);
+      }
+      if (method === "session/set_config_option" && params.configId === "thought_level") {
+        if (rejectDefaultEffort && params.sessionId === "user") throw new Error("thought_level unsupported");
+        if (params.sessionId === "user" && params.value) activeEffort = params.value;
+        return buildConfig(activeModel, activeEffort, activeMode);
+      }
+      if (method === "session/set_config_option" && params.configId === "mode") {
+        if (params.sessionId === "user" && params.value) activeMode = params.value;
+        return buildConfig(activeModel, activeEffort, activeMode);
+      }
+      if (method === "session/prompt") return { stopReason: "end_turn" };
+      throw new Error("unexpected " + method);
+    });
+    const wire = { call };
+    const capabilities = { sessionCapabilities: { close: true } };
+    const runtime = new AntigravitySessionRuntime({
+      directory: workspace,
+      store: {
+        get: () => row,
+        save,
+        contextPacket: () => ({}),
+        companyContext: company === null ? undefined : () => company,
+      },
+      replyContext: { record: () => {} },
+      taskScope: () => ({}),
+      publish,
+      mcpForSession: () => ({ server: { name: "fixture" } }),
+    });
+    Object.assign(runtime, { wire, agentCapabilities: capabilities, ready: () => true, client: async () => ({ client: wire, capabilities }) });
+    const run = (requestId = "dispatch-1") => runtime.enqueue(row.id, "hello", requestId, null, [], () => {});
+    return { runtime, row, save, paramsByCall, run };
+  }
+
+  it("defaults unset non-leadership Workers to medium effort when antigravityModel is null without mutating row on disk", async () => {
+    delete process.env.OFFICE_AGY_WORKER_DEFAULT_EFFORT;
+    const f = tieredFixture({ company: { title: "Worker", canRecruit: false, directReports: [] } });
+    expect(f.row.antigravityModel).toBeUndefined();
+    expect(f.row.antigravityEffort).toBeUndefined();
+
+    await f.run("turn-1");
+    const userCalls = f.paramsByCall.filter(c => c.sessionId === "user" || c.method === "session/new");
+    expect(userCalls.map(c => [c.method, c.configId, c.value])).toEqual([
+      ["session/new", undefined, undefined],
+      ["session/set_config_option", "thought_level", "medium"],
+      ["session/set_config_option", "mode", "auto"],
+      ["session/prompt", undefined, undefined],
+    ]);
+    // Disk row is NEVER mutated; store.save is not called.
+    expect(f.row.antigravityEffort).toBeUndefined();
+    expect(f.row.antigravityModel).toBeUndefined();
+    expect(f.save).not.toHaveBeenCalled();
+
+    // settingsChoices().effective reflects applied medium effort cleanly.
+    const choices = await f.runtime.settingsChoices(f.row.id, true);
+    expect(choices.current.effort).toBeNull();
+    expect(choices.effective.effort).toBe("medium");
+    expect(choices.defaults.effort).toBe("medium");
+
+    // Second turn reuses already-applied medium effort without another thought_level RPC.
+    const beforeTurn2 = f.paramsByCall.length;
+    await f.run("turn-2");
+    expect(f.paramsByCall.slice(beforeTurn2).some(c => c.configId === "thought_level")).toBe(false);
+  });
+
+  it("matches thought_level choices case-insensitively by id or display name for specialty Workers", async () => {
+    delete process.env.OFFICE_AGY_WORKER_DEFAULT_EFFORT;
+    const f = tieredFixture({
+      company: { title: "Dev", canRecruit: false, directReports: [] },
+      thoughtChoices: [
+        { value: "THOUGHT_MED", name: "Medium" },
+        { value: "THOUGHT_HIGH", name: "High" },
+      ],
+      initialEffort: "THOUGHT_HIGH",
+    });
+    await f.run();
+    expect(f.paramsByCall).toContainEqual({ method: "session/set_config_option", sessionId: "user", configId: "thought_level", value: "THOUGHT_MED" });
+    expect((await f.runtime.settingsChoices(f.row.id, true)).effective.effort).toBe("THOUGHT_MED");
+  });
+
+  it.each([
+    ["Head title", "head-1", { title: "Head", canRecruit: true, directReports: [] }],
+    ["CEO title", "ceo-row", { title: "CEO", canRecruit: false, directReports: [] }],
+    ["CEO identity", CEO_ID, { title: "Worker", canRecruit: false, directReports: [] }],
+    ["Lead with directReports", "lead-1", { title: "Lead", canRecruit: false, directReports: [{ id: "w1" }] }],
+    ["Unavailable org", "worker-2", { unavailable: true }],
+  ])("preserves native high default for leadership (%s)", async (_label, id, company) => {
+    delete process.env.OFFICE_AGY_WORKER_DEFAULT_EFFORT;
+    const f = tieredFixture({ id, company });
+    await f.run();
+    expect(f.paramsByCall.some(c => c.configId === "thought_level")).toBe(false);
+    const choices = await f.runtime.settingsChoices(f.row.id, true);
+    expect(choices.effective.effort).toBe("high");
+    expect(choices.defaults.effort).toBeNull();
+  });
+
+  it("never overrides or mutates an explicit user-configured antigravityEffort on a Worker", async () => {
+    delete process.env.OFFICE_AGY_WORKER_DEFAULT_EFFORT;
+    const f = tieredFixture({ company: { title: "Worker", canRecruit: false, directReports: [] } });
+    await f.runtime.settingsUpdate(f.row.id, { model: "neon", effort: "xhigh" }, () => {}, false);
+    expect(f.row.antigravityEffort).toBe("xhigh");
+    await f.run();
+    expect(f.paramsByCall).toContainEqual({ method: "session/set_config_option", sessionId: "user", configId: "thought_level", value: "xhigh" });
+    expect(f.row.antigravityEffort).toBe("xhigh");
+    expect((await f.runtime.settingsChoices(f.row.id, true)).effective.effort).toBe("xhigh");
+  });
+
+  it("honors OFFICE_AGY_WORKER_DEFAULT_EFFORT custom values and disable keywords (none/off/default)", async () => {
+    process.env.OFFICE_AGY_WORKER_DEFAULT_EFFORT = "LOW";
+    const fLow = tieredFixture({ company: { title: "Worker", canRecruit: false, directReports: [] } });
+    await fLow.run();
+    expect(fLow.paramsByCall).toContainEqual({ method: "session/set_config_option", sessionId: "user", configId: "thought_level", value: "low" });
+    expect((await fLow.runtime.settingsChoices(fLow.row.id, true)).effective.effort).toBe("low");
+
+    for (const disabled of ["none", "off", "default", "OFF"]) {
+      process.env.OFFICE_AGY_WORKER_DEFAULT_EFFORT = disabled;
+      const fDisabled = tieredFixture({ company: { title: "Worker", canRecruit: false, directReports: [] } });
+      await fDisabled.run();
+      expect(fDisabled.paramsByCall.some(c => c.configId === "thought_level")).toBe(false);
+      expect((await fDisabled.runtime.settingsChoices(fDisabled.row.id, true)).effective.effort).toBe("high");
+    }
+  });
+
+  it("falls back cleanly without failing prepareTurn when the active model lacks a matching medium choice or rejects default effort", async () => {
+    delete process.env.OFFICE_AGY_WORKER_DEFAULT_EFFORT;
+    // Model with only ["high"]
+    const fCarbon = tieredFixture({ initialModel: "carbon", initialEffort: "high" });
+    await expect(fCarbon.run()).resolves.toBeDefined();
+    expect(fCarbon.paramsByCall.some(c => c.configId === "thought_level")).toBe(false);
+    expect((await fCarbon.runtime.settingsChoices(fCarbon.row.id, true)).effective.effort).toBe("high");
+
+    // Model with no thought_level choices at all
+    const fOrch = tieredFixture({ initialModel: "orchestrator", initialEffort: "" });
+    await expect(fOrch.run()).resolves.toBeDefined();
+    expect(fOrch.paramsByCall.some(c => c.configId === "thought_level")).toBe(false);
+
+    // Switching from neon (has medium) to carbon (no medium) evaluates carbon's choices after model switch
+    const fSwitch = tieredFixture({ initialModel: "neon", initialEffort: "high" });
+    await fSwitch.runtime.settingsUpdate(fSwitch.row.id, { model: "carbon" }, () => {}, false);
+    await expect(fSwitch.run()).resolves.toBeDefined();
+    expect(fSwitch.paramsByCall.filter(c => c.sessionId === "user" && c.configId === "thought_level")).toEqual([]);
+
+    // Non-disconnect rejection when applying automatic default falls back without blocking the prompt
+    const fReject = tieredFixture({ rejectDefaultEffort: true });
+    await expect(fReject.run()).resolves.toBeDefined();
+    expect(fReject.paramsByCall.some(c => c.method === "session/prompt")).toBe(true);
+    expect((await fReject.runtime.settingsChoices(fReject.row.id, true)).effective.effort).toBe("high");
+  });
 });
