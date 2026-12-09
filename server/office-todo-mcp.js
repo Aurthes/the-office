@@ -10,7 +10,7 @@ const nullableString = description => ({ type: "string", nullable: true, ...(des
 const properties = {
   id: { type: "string" },
   revision: { type: "integer" },
-  includeHistory: { type: "boolean" },
+  includeHistory: { type: "boolean", description: "Include events & closed handoff prose (default false)." },
   actorId: { type: "string" },
   name: { type: "string" },
   templateId: nullableString(),
@@ -394,16 +394,19 @@ function modelResult(name, args, result) {
   if (!result?.todo) return result;
   const todo = result.todo;
   if (name === "todo_get") {
-    if (args.includeHistory) return result;
+    if (args?.includeHistory) return result;
     const details = { ...todo }; delete details.events;
-    // Keep open work and the latest evidence on each actual reporting route.
-    // Older rounds remain addressable by ID through the explicit history read.
-    const latest = new Map();
-    for (const entry of todo.delegations || []) latest.set(JSON.stringify([entry.phaseId, entry.managerId, entry.workerId]), entry.id);
+    // Keep full details for active delegations; project closed (accepted/recalled)
+    // delegations to compact stubs unless includeHistory is requested.
     if (todo.delegations) details.delegations = todo.delegations.map(entry => {
-      if (!["accepted", "recalled"].includes(entry.state) || latest.get(JSON.stringify([entry.phaseId, entry.managerId, entry.workerId])) === entry.id) return entry;
+      if (entry.state !== "accepted" && entry.state !== "recalled") return entry;
       const { id, phaseId, managerId, workerId, state, createdAt, submittedAt } = entry;
-      return { id, phaseId, managerId, workerId, state, createdAt, submittedAt, detailsOmitted: true };
+      return {
+        id, phaseId, managerId, workerId, state, createdAt, submittedAt,
+        ...(entry.acceptedAt ? { acceptedAt: entry.acceptedAt } : {}),
+        ...(entry.recalledAt ? { recalledAt: entry.recalledAt } : {}),
+        detailsOmitted: true,
+      };
     });
     return { ...result, todo: details };
   }

@@ -152,7 +152,8 @@ describe("compact model-facing Office information", () => {
     let compact = (await call("todo_get", { id })).todo;
     expect(compact.delegations[0]).toMatchObject({ id: oldDelegation.id, state: "accepted", detailsOmitted: true });
     expect(compact.delegations[0]).not.toHaveProperty("report");
-    expect(compact.delegations[1]).toMatchObject({ state: "accepted", report: "Behavior verified; artifact: result.json" });
+    expect(compact.delegations[1]).toMatchObject({ state: "accepted", detailsOmitted: true });
+    expect(compact.delegations[1]).not.toHaveProperty("report");
     expect(compact.delegations[2]).toMatchObject({ state: "working", ...scope });
     await change("submit", "bob", { report: "Latest verified report", requestId: "second-report" });
     compact = (await call("todo_get", { id })).todo;
@@ -166,6 +167,7 @@ describe("compact model-facing Office information", () => {
     const history = await call("todo_get", { id, includeHistory: true });
     expect(history).toEqual(todos.get({ id }));
     expect(history.todo.delegations[0].report).toBe("Nested result verified");
+    expect(history.todo.delegations[1].report).toBe("Behavior verified; artifact: result.json");
     expect(history.todo.events.length).toBeGreaterThan(5);
     const list = await call("todo_list", { status: "done", limit: 1 });
     expect(list).toMatchObject({ total: 1, limit: 1, todos: [{ id, phaseCount: 2, ownerId: "alice" }] });
@@ -744,9 +746,185 @@ describe("R2-C compact todo_* MCP mutation receipts", () => {
     expect(editAppend.todo.phases[0]).toEqual({ id: phases[0].id, title: phases[0].title, status: phases[0].status, assigneeId: phases[0].assigneeId });
     expect(editAppend.todo).not.toHaveProperty("delegations");
 
-    // todo_get remains full & readable.
+    // todo_get remains full & readable (with closed delegations pruned to stubs by default).
     const fullGet = modelResult("todo_get", { id: uuid(1) }, raw);
     expect(fullGet.todo.phases).toHaveLength(6);
     expect(fullGet.todo.delegations).toHaveLength(5);
+    expect(fullGet.todo.delegations[0]).toMatchObject({ id: delegations[0].id, state: "accepted", detailsOmitted: true });
+    expect(fullGet.todo.delegations[4]).toEqual(delegations[4]);
+  });
+
+  it("prunes closed (accepted/recalled) delegations in todo_get by default, preserves active ones, supports includeHistory, and reduces size >=80%", async () => {
+    const { tools, modelResult, handle } = createRequire(import.meta.url)("../../server/office-todo-mcp.js");
+    const getTool = tools.find((tool: { name: string }) => tool.name === "todo_get");
+    expect(getTool.inputSchema.properties.includeHistory).toMatchObject({
+      type: "boolean",
+      description: expect.any(String),
+    });
+    expect(getTool.inputSchema.required).toEqual(["id"]);
+
+    const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+    const managerId = uuid(100);
+    const phases = Array.from({ length: 10 }, (_, i) => ({
+      id: uuid(200 + i),
+      title: `Phase ${i + 1}`,
+      notes: `Concise phase ${i + 1} summary.`,
+      status: i < 5 ? "done" : i === 5 ? "running" : "queued",
+      assigneeId: uuid(300 + (i % 4)),
+      acceptanceManagerId: managerId,
+      elapsedMs: i < 5 ? 60_000 : 10_000,
+    }));
+    const heavyProse = (label: string) => `${label}: ` + "Detailed historical delegation context, verification logs, and review prose. ".repeat(65);
+    const delegations = [
+      ...Array.from({ length: 5 }, (_, i) => ({
+        id: uuid(400 + i),
+        phaseId: phases[i].id,
+        managerId,
+        workerId: uuid(300 + (i % 4)),
+        state: "accepted",
+        createdAt: 1700000000000 + i * 1000,
+        submittedAt: 1700000000500 + i * 1000,
+        acceptedAt: 1700000000900 + i * 1000,
+        instructions: heavyProse(`instructions-${i}`),
+        acceptanceCriteria: heavyProse(`criteria-${i}`),
+        report: heavyProse(`report-${i}`),
+        review: { accepted: true, notes: heavyProse(`review-${i}`) },
+        questions: [{ id: `q-${i}`, summary: heavyProse(`question-${i}`) }],
+        delivery: { status: "delivered", uid: `del-${i}` },
+      })),
+      {
+        id: uuid(405),
+        phaseId: phases[5].id,
+        managerId,
+        workerId: uuid(301),
+        state: "working",
+        createdAt: 1700000010000,
+        submittedAt: null,
+        instructions: "Active phase instructions",
+        acceptanceCriteria: "Active phase criteria",
+        report: null,
+        review: null,
+        questions: [{ id: "q-active", summary: "Active question" }],
+        delivery: { status: "delivered", uid: "del-active" },
+      },
+    ];
+    const raw10Phase = {
+      todo: {
+        id: uuid(1),
+        code: "T518",
+        revision: 42,
+        title: "10-phase optimization task",
+        status: "running",
+        progress: 5,
+        executionMode: "phases",
+        documentation: "Shared task spec.",
+        phases,
+        delegations,
+        events: Array.from({ length: 20 }, (_, i) => ({ id: i, type: "event", detail: "x".repeat(120) })),
+      },
+    };
+
+    const pruned = modelResult("todo_get", { id: uuid(1) }, raw10Phase);
+    const full = modelResult("todo_get", { id: uuid(1), includeHistory: true }, raw10Phase);
+
+    expect(pruned.todo).not.toHaveProperty("events");
+    expect(pruned.todo.delegations).toHaveLength(6);
+    for (let i = 0; i < 5; i += 1) {
+      expect(pruned.todo.delegations[i]).toEqual({
+        id: delegations[i].id,
+        phaseId: delegations[i].phaseId,
+        managerId,
+        workerId: delegations[i].workerId,
+        state: "accepted",
+        createdAt: delegations[i].createdAt,
+        submittedAt: delegations[i].submittedAt,
+        acceptedAt: delegations[i].acceptedAt,
+        detailsOmitted: true,
+      });
+      for (const omitted of ["instructions", "acceptanceCriteria", "report", "review", "questions", "delivery", "recalledAt"]) {
+        expect(pruned.todo.delegations[i]).not.toHaveProperty(omitted);
+      }
+    }
+    expect(pruned.todo.delegations[5]).toEqual(delegations[5]);
+    expect(full).toEqual(raw10Phase);
+
+    // Measure before/after JSON byte size on the 10-phase task (5 accepted + 1 active delegation).
+    const beforeBytes = Buffer.byteLength(JSON.stringify(full));
+    const afterBytes = Buffer.byteLength(JSON.stringify(pruned));
+    const reduction = (beforeBytes - afterBytes) / beforeBytes;
+    expect(reduction).toBeGreaterThanOrEqual(0.8);
+
+    // Also verify recalled + review states and that handle() strips includeHistory before forwarding to gateway.
+    const mixedRaw = {
+      todo: {
+        id: uuid(2),
+        code: "T519",
+        revision: 3,
+        status: "running",
+        phases: [phases[0], phases[1]],
+        delegations: [
+          {
+            id: uuid(501),
+            phaseId: phases[0].id,
+            managerId,
+            workerId: uuid(300),
+            state: "recalled",
+            createdAt: 1700000020000,
+            submittedAt: null,
+            recalledAt: 1700000020500,
+            instructions: "Recalled instructions",
+            acceptanceCriteria: "Recalled criteria",
+            report: null,
+            review: { reason: "Recalled" },
+            questions: [{ id: "q-rec" }],
+            delivery: { status: "delivered" },
+          },
+          {
+            id: uuid(502),
+            phaseId: phases[1].id,
+            managerId,
+            workerId: uuid(301),
+            state: "review",
+            createdAt: 1700000030000,
+            submittedAt: 1700000030500,
+            instructions: "Review instructions",
+            acceptanceCriteria: "Review criteria",
+            report: "Submitted report awaiting review",
+            review: null,
+            questions: [{ id: "q-rev" }],
+            delivery: { status: "delivered" },
+          },
+        ],
+      },
+    };
+    const mixedPruned = modelResult("todo_get", { id: uuid(2) }, mixedRaw);
+    expect(mixedPruned.todo.delegations[0]).toEqual({
+      id: uuid(501),
+      phaseId: phases[0].id,
+      managerId,
+      workerId: uuid(300),
+      state: "recalled",
+      createdAt: 1700000020000,
+      submittedAt: null,
+      recalledAt: 1700000020500,
+      detailsOmitted: true,
+    });
+    expect(mixedPruned.todo.delegations[0]).not.toHaveProperty("acceptedAt");
+    expect(mixedPruned.todo.delegations[0]).not.toHaveProperty("instructions");
+    expect(mixedPruned.todo.delegations[1]).toEqual(mixedRaw.todo.delegations[1]);
+
+    const forwarded: Array<{ method: string; params: Record<string, unknown> }> = [];
+    const callMock = async (method: string, params: Record<string, unknown>) => {
+      forwarded.push({ method, params });
+      return mixedRaw;
+    };
+    const defaultRes = await handle({ id: 1, method: "tools/call", params: { name: "todo_get", arguments: { id: uuid(2), includeHistory: false } } }, { call: callMock });
+    const historyRes = await handle({ id: 2, method: "tools/call", params: { name: "todo_get", arguments: { id: uuid(2), includeHistory: true } } }, { call: callMock });
+    expect(forwarded).toEqual([
+      { method: "todo.get", params: { id: uuid(2) } },
+      { method: "todo.get", params: { id: uuid(2) } },
+    ]);
+    expect(JSON.parse(defaultRes.content[0].text).todo.delegations[0].detailsOmitted).toBe(true);
+    expect(JSON.parse(historyRes.content[0].text)).toEqual(mixedRaw);
   });
 });
