@@ -381,13 +381,16 @@ describe("codex-office-gateway Streamable HTTP /mcp integration", () => {
       const listRes = await mcpPost({ jsonrpc: "2.0", id: 3, method: "tools/list", params: {} });
       expect(listRes.status).toBe(200);
       const listJson = await listRes.json();
-      expect(listJson.result.tools).toHaveLength(32);
+      // First employee in a new department is initialized as Head (28 tools: UI-only refresh/restore omitted, leadership kept)
+      expect(listJson.result.tools).toHaveLength(28);
       expect(listJson.result.tools.some((t: { name: string }) => t.name === "todo_list")).toBe(true);
-      expect(listJson.result.tools.some((t: { name: string }) => t.name === "session_refresh")).toBe(true);
-      expect(listJson.result.tools.some((t: { name: string }) => t.name === "session_refresh_status")).toBe(true);
-      expect(listJson.result.tools.some((t: { name: string }) => t.name === "session_refresh_checkpoint")).toBe(true);
+      expect(listJson.result.tools.some((t: { name: string }) => t.name === "todo_create")).toBe(true);
+      expect(listJson.result.tools.some((t: { name: string }) => t.name === "session_refresh")).toBe(false);
+      expect(listJson.result.tools.some((t: { name: string }) => t.name === "session_refresh_status")).toBe(false);
+      expect(listJson.result.tools.some((t: { name: string }) => t.name === "session_refresh_checkpoint")).toBe(false);
       expect(listJson.result.tools.some((t: { name: string }) => t.name === "session_refresh_from")).toBe(false);
-      expect(Buffer.byteLength(JSON.stringify(listJson.result), "utf8")).toBeLessThanOrEqual(24_000);
+      expect(listJson.result.tools.some((t: { name: string }) => t.name === "todo_restore")).toBe(false);
+      expect(Buffer.byteLength(JSON.stringify(listJson.result), "utf8")).toBeLessThanOrEqual(18_000);
 
       // 4. In-process tools/call works while turn is active
       const todoListRes = await mcpPost({
