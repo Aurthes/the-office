@@ -588,4 +588,151 @@ readline.createInterface({ input: process.stdin }).on("line", line => {
     await vi.waitFor(() => expect(runtime.snapshot(row.id, 0)).toMatchObject({ turnStatus: "completed", error: null }), { timeout: 1000 });
     expect(readFileSync(promptsLog, "utf8")).toContain("Continue where you left off.");
   }, 2000);
+
+  it("classifies HTTP 400 INVALID_ARGUMENT and 4xx ACP warnings as non-retryable failures without committing prompt hashes, and retries transient 5xx warnings with bounded 15s x 3 budget", async () => {
+    const makeTurn = (text: string) => ({ chunks: new Map([["m1", { content: text }]]) });
+
+    // Direct classifier assertions: 400 / 4xx / 429 / 5xx / transport / false positives
+    expect(classifyAntigravityWarning(makeTurn("\n⚠ INVALID_ARGUMENT (code 400): Request contains an invalid argument.\n"))).toEqual({
+      phase: "action_required",
+      code: "invalid_argument",
+      message: "⚠ INVALID_ARGUMENT (code 400): Request contains an invalid argument.",
+      additionalDetails: "Refresh this session or switch models before retrying.",
+    });
+    expect(classifyAntigravityWarning(makeTurn("⚠ transport error (HTTP 400): bad request"))).toMatchObject({
+      phase: "action_required",
+      code: "invalid_argument",
+    });
+    expect(classifyAntigravityWarning(makeTurn("⚠ FAILED_PRECONDITION (code 400): Context window invalid"))).toMatchObject({
+      phase: "action_required",
+      code: "invalid_argument",
+    });
+    expect(classifyAntigravityWarning(makeTurn("⚠ PERMISSION_DENIED (code 403): Model access denied"))).toMatchObject({
+      phase: "action_required",
+      code: "permission_denied",
+    });
+    expect(classifyAntigravityWarning(makeTurn("⚠ UNIMPLEMENTED (code 422): Unsupported field"))).toMatchObject({
+      phase: "action_required",
+      code: "request_rejected",
+    });
+    expect(classifyAntigravityWarning(makeTurn("⚠ RESOURCE_EXHAUSTED (code 429): Rate limit exceeded"))).toMatchObject({
+      phase: "rate_limited",
+      code: "rate_limited",
+    });
+    expect(classifyAntigravityWarning(makeTurn("⚠ INTERNAL (code 500): Internal error encountered."))).toEqual({
+      phase: "failed",
+      code: "internal",
+      message: "⚠ INTERNAL (code 500): Internal error encountered.",
+    });
+    expect(classifyAntigravityWarning(makeTurn("⚠ UNAVAILABLE (code 503): The service is currently unavailable."))).toEqual({
+      phase: "failed",
+      code: "unavailable",
+      message: "⚠ UNAVAILABLE (code 503): The service is currently unavailable.",
+    });
+    expect(classifyAntigravityWarning(makeTurn("⚠ DEADLINE_EXCEEDED (code 504): Request timed out."))).toEqual({
+      phase: "failed",
+      code: "deadline_exceeded",
+      message: "⚠ DEADLINE_EXCEEDED (code 504): Request timed out.",
+    });
+    expect(classifyAntigravityWarning(makeTurn("⚠ transport error: unexpected EOF from upstream"))).toEqual({
+      phase: "failed",
+      code: "transport_error",
+      message: "⚠ transport error: unexpected EOF from upstream",
+    });
+
+    // False-positive guards
+    expect(classifyAntigravityWarning(makeTurn("⚠ Be careful editing file.ts on line 400."))).toBeNull();
+    expect(classifyAntigravityWarning(makeTurn("⚠ Note: internal helper foo() assumes sorted input."))).toBeNull();
+    expect(classifyAntigravityWarning(makeTurn("⚠ Port 5000 is already used by dev server."))).toBeNull();
+    expect(classifyAntigravityWarning(makeTurn("Logs showed:\n⚠ INVALID_ARGUMENT (code 400): Request contains an invalid argument."))).toBeNull();
+    expect(classifyAntigravityWarning(makeTurn("```text\n⚠ INVALID_ARGUMENT (code 400): Request contains an invalid argument.\n```"))).toBeNull();
+    expect(classifyAntigravityWarning(makeTurn("⚠ INVALID_ARGUMENT (code 400):\n\nHere is why this happened."))).toBeNull();
+
+    // Runtime end-to-end 1: HTTP 400 INVALID_ARGUMENT -> failed, red error state, actionable hint, NO auto-retry, NO commitPromptHashes
+    vi.useFakeTimers();
+    const invalidArgText = "\n⚠ INVALID_ARGUMENT (code 400): Request contains an invalid argument.\n";
+    const f400 = setupRuntime({
+      promptImpl: async (_params, runtime, wire) => {
+        runtime.frame({
+          method: "session/update",
+          params: { sessionId: "native-agy", update: { sessionUpdate: "agent_message_chunk", messageId: "w400", content: { type: "text", text: invalidArgText } } },
+        }, wire);
+        return { stopReason: "end_turn" };
+      },
+    });
+    f400.runtime.instructions = "Static workflow instructions";
+
+    await f400.runtime.send(f400.row.id, "Check status", "req-400", [], { userSend: {} });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(f400.runtime.state(f400.row.id)).toMatchObject({ status: "error", stopped: false, retrying: false });
+    expect(f400.runtime.snapshot(f400.row.id, 0)).toMatchObject({
+      activeTurnId: null,
+      turnStatus: "failed",
+      stopped: false,
+      retryStopped: false,
+      retryAt: null,
+      retrying: false,
+      retryExhausted: false,
+      error: `${invalidArgText.trim()} Refresh this session or switch models before retrying.`,
+      modelRecovery: {
+        layer: "model",
+        phase: "action_required",
+        code: "invalid_argument",
+        message: invalidArgText.trim(),
+        additionalDetails: "Refresh this session or switch models before retrying.",
+        source: "acp-warning",
+        willRetry: false,
+        attempt: null,
+        maxAttempts: null,
+        nextRetryAt: null,
+      },
+    });
+    // Prompt hashes must NOT be committed on a 400 warning turn
+    expect(JSON.parse(readFileSync(f400.persistedPath, "utf8"))).toMatchObject({
+      instructionsHash: null,
+      contextHash: null,
+      questionHash: null,
+    });
+    // Must NOT auto-retry
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(f400.prompts).toHaveLength(1);
+
+    // Runtime end-to-end 2: transient 503 UNAVAILABLE -> failed + bounded 15s x 3 auto-retry -> recovers on retry
+    let calls = 0;
+    const f503 = setupRuntime({
+      promptImpl: async (_params, runtime, wire) => {
+        calls++;
+        if (calls === 1) {
+          runtime.frame({
+            method: "session/update",
+            params: { sessionId: "native-agy", update: { sessionUpdate: "agent_message_chunk", messageId: "w503", content: { type: "text", text: "\n⚠ UNAVAILABLE (code 503): Service temporarily unavailable.\n" } } },
+          }, wire);
+          return { stopReason: "end_turn" };
+        }
+        return { stopReason: "end_turn" };
+      },
+    });
+    await f503.runtime.send(f503.row.id, "Run task", "req-503", [], { userSend: {} });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(f503.runtime.state(f503.row.id)).toMatchObject({ status: "running", stopped: false, retrying: true });
+    expect(f503.runtime.snapshot(f503.row.id, 0)).toMatchObject({
+      turnStatus: "failed",
+      retryAttempt: 1,
+      retryMaxAttempts: 3,
+      modelRecovery: {
+        layer: "model",
+        phase: "failed",
+        code: "unavailable",
+        message: "⚠ UNAVAILABLE (code 503): Service temporarily unavailable.",
+        willRetry: false,
+      },
+    });
+    await vi.advanceTimersByTimeAsync(15000);
+    expect(f503.prompts).toHaveLength(2);
+    expect((f503.prompts[1].prompt as Array<{ text: string }>)[0].text).toContain("Continue where you left off.");
+    expect(f503.runtime.snapshot(f503.row.id, 0)).toMatchObject({ turnStatus: "completed", error: null, modelRecovery: null, retryAttempt: 0 });
+    expect(f503.runtime.state(f503.row.id)).toMatchObject({ status: "idle", retrying: false });
+  });
 });

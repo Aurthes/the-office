@@ -131,8 +131,8 @@ class CodexSessionRefresh {
       try { reasons.push(...this.facts(id, trigger, mode)); } catch { reasons.push("Refresh safety facts are unavailable"); }
       return [...new Set(reasons)];
     }
-    if (!this.native.ready) reasons.push("Native backend is not ready");
-    if (fresh && row.codexThreadId) {
+    if (!this.native?.ready) reasons.push("Native backend is not ready");
+    if (fresh && row.codexThreadId && this.native?.ready) {
       try { await this.controls.attach(id); await this.controls.refreshTurn(id); }
       catch { reasons.push("Current native execution could not be verified"); }
     }

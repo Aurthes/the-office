@@ -182,3 +182,38 @@ it("prioritizes faultLabel over turnStatus failed and uses amber ! only while ac
   expect(exhaustedStatus).toHaveClass("text-rose-300");
   expect(screen.getByRole("alert")).toHaveTextContent("Automatic retry stopped after 3 attempts.");
 });
+
+it("renders Antigravity HTTP 400 INVALID_ARGUMENT with Model request failed rose ! status and actionable hint", async () => {
+  const f = fixture("agy-400-invalid-arg");
+  const rawMessage = "⚠ INVALID_ARGUMENT (code 400): Request contains an invalid argument.";
+  const hint = "Refresh this session or switch models before retrying.";
+  await act(async () => f.push({
+    activeTurnId: null,
+    turnStatus: "failed",
+    error: `${rawMessage} ${hint}`,
+    retryAt: null,
+    retrying: false,
+    retryStopped: false,
+    retryExhausted: false,
+    modelRecovery: {
+      layer: "model",
+      turnId: "turn-400",
+      phase: "action_required",
+      code: "invalid_argument",
+      source: "acp-warning",
+      message: rawMessage,
+      additionalDetails: hint,
+      willRetry: false,
+      attempt: null,
+      maxAttempts: null,
+      nextRetryAt: null,
+    },
+  }));
+  const status = screen.getByRole("status");
+  expect(status).toHaveTextContent("!Model request failed");
+  expect(status).not.toHaveTextContent("Sign-in or access");
+  expect(status).toHaveClass("text-rose-300");
+  const alert = screen.getByRole("alert");
+  expect(alert).toHaveTextContent(rawMessage);
+  expect(alert).toHaveTextContent(hint);
+});

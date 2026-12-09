@@ -6,13 +6,18 @@ const RETRY_DELAY_MS = 15000;
 const MAX_AUTO_RETRIES = 3;
 const CONTINUE_PROMPT = "Continue where you left off.";
 const NON_RETRYABLE_MODEL_PHASES = Object.freeze(["rate_limited", "action_required"]);
+const NON_RETRYABLE_MODEL_CODES = Object.freeze(["invalid_argument", "request_rejected"]);
 
 function isRecoverableTurnStatus(turnStatus) {
   return turnStatus === "failed" || turnStatus === "interrupted";
 }
 
 function isNonRetryableModelIssue(modelIssue) {
-  return Boolean(modelIssue && modelIssue.willRetry === false && NON_RETRYABLE_MODEL_PHASES.includes(modelIssue.phase));
+  return Boolean(
+    modelIssue &&
+    modelIssue.willRetry === false &&
+    (NON_RETRYABLE_MODEL_PHASES.includes(modelIssue.phase) || NON_RETRYABLE_MODEL_CODES.includes(modelIssue.code))
+  );
 }
 
 function sessionStatus({ active = false, retrying = false, turnStatus = null } = {}) {
@@ -192,6 +197,7 @@ module.exports = {
   MAX_AUTO_RETRIES,
   CONTINUE_PROMPT,
   NON_RETRYABLE_MODEL_PHASES,
+  NON_RETRYABLE_MODEL_CODES,
   isRecoverableTurnStatus,
   isNonRetryableModelIssue,
   sessionStatus,

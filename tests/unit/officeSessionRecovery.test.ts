@@ -38,12 +38,18 @@ describe("shared Office recovery policy helpers", () => {
     expect(sessionStatus({ active: false, retrying: false, turnStatus: null })).toBe("idle");
   });
 
-  it("classifies only terminal non-retryable rate_limited and action_required model issues as non-retryable", () => {
+  it("classifies terminal non-retryable rate_limited, action_required, and invalid_argument/request_rejected model issues as non-retryable", () => {
     expect(isNonRetryableModelIssue(null)).toBe(false);
     expect(isNonRetryableModelIssue({ phase: "rate_limited", willRetry: false })).toBe(true);
     expect(isNonRetryableModelIssue({ phase: "action_required", willRetry: false })).toBe(true);
+    expect(isNonRetryableModelIssue({ phase: "action_required", code: "invalid_argument", willRetry: false })).toBe(true);
+    expect(isNonRetryableModelIssue({ phase: "failed", code: "invalid_argument", willRetry: false })).toBe(true);
+    expect(isNonRetryableModelIssue({ phase: "failed", code: "request_rejected", willRetry: false })).toBe(true);
     expect(isNonRetryableModelIssue({ phase: "rate_limited", willRetry: true })).toBe(false);
     expect(isNonRetryableModelIssue({ phase: "failed", willRetry: false })).toBe(false);
+    expect(isNonRetryableModelIssue({ phase: "failed", code: "upstream_error", willRetry: false })).toBe(false);
+    expect(isNonRetryableModelIssue({ phase: "failed", code: "timeout", willRetry: false })).toBe(false);
+    expect(isNonRetryableModelIssue({ phase: "failed", code: "transport_error", willRetry: false })).toBe(false);
     expect(isNonRetryableModelIssue({ phase: "reconnecting", willRetry: true })).toBe(false);
   });
 

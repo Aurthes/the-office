@@ -113,6 +113,7 @@ const AGY_QUOTA_WARNING_RE = /\b(individual\s+quota|quota\s+(reached|exceeded|li
 const AGY_GRPC_STATUS_WARNING_RE = /^(NOT_FOUND|INTERNAL|UNAVAILABLE|DEADLINE_EXCEEDED|RESOURCE_EXHAUSTED|BAD_GATEWAY|SERVICE_UNAVAILABLE|GATEWAY_TIMEOUT|INVALID_ARGUMENT|FAILED_PRECONDITION|ABORTED|UNKNOWN|UNIMPLEMENTED|DATA_LOSS|BAD_REQUEST|TOO_MANY_REQUESTS|PERMISSION_DENIED|FORBIDDEN|UNAUTHENTICATED|UNAUTHORIZED|CONFLICT|OUT_OF_RANGE|INTERNAL_SERVER_ERROR)(?:\s*\(\s*(?:(?:code|status|http(?:\s+status)?)\s*[:=]?\s*)?([45]\d{2})\s*\))?\s*(?::(?:\s|$)|$)/;
 const AGY_CUSTOM_STATUS_CODE_WARNING_RE = /^([A-Z][A-Z0-9_]{2,})\s*\(\s*(?:code|status|http(?:\s+status)?)\s*[:=]?\s*([45]\d{2})\s*\)\s*(?::(?:\s|$)|$)/;
 const AGY_HTTP_ERROR_WARNING_RE = /^(?:(?:(?:API|model|upstream|server|request|provider|gateway)\s+)?(?:error|failed|failure)\s*\(\s*(?:code|status|http(?:\s+status)?)\s*[:=]?\s*([45]\d{2})\s*\)|HTTP(?:\s+(?:error|status))?\s+([45]\d{2}))\s*(?::(?:\s|$)|$)/i;
+const AGY_TRANSPORT_WARNING_RE = /^transport\s+error(?:\s*\([^)]*\))?\s*(?::(?:\s|$)|$)/i;
 
 const normalizeTokenUsage = raw => {
   if (!raw || typeof raw !== "object") return null;
@@ -265,8 +266,19 @@ function classifyAntigravityApiWarning(body, trimmed) {
     httpCode = grpcMatch[2] ? Number(grpcMatch[2]) : null;
   } else {
     const httpMatch = AGY_HTTP_ERROR_WARNING_RE.exec(body);
-    if (!httpMatch) return null;
-    httpCode = Number(httpMatch[1] || httpMatch[2]);
+    if (httpMatch) {
+      httpCode = Number(httpMatch[1] || httpMatch[2]);
+    } else if (AGY_TRANSPORT_WARNING_RE.test(body)) {
+      const codeMatch = /\b(?:http|status|code)\s*[:=]?\s*([45]\d{2})\b/i.exec(body);
+      httpCode = codeMatch ? Number(codeMatch[1]) : null;
+      if (/\binvalid[_\s]?argument\b|\bbad\s+request\b/i.test(body)) statusName = "INVALID_ARGUMENT";
+      else if (/\bpermission[_\s]?denied\b/i.test(body)) statusName = "PERMISSION_DENIED";
+      else if (/\bunauthenticated\b|\bunauthorized\b/i.test(body)) statusName = "UNAUTHENTICATED";
+      else if (/\bresource[_\s]?exhausted\b|\btoo\s+many\s+requests\b/i.test(body)) statusName = "RESOURCE_EXHAUSTED";
+      else if (!httpCode) return { phase: "failed", code: "transport_error", message: trimmed };
+    } else {
+      return null;
+    }
   }
   if (httpCode === 401 || statusName === "UNAUTHENTICATED" || statusName === "UNAUTHORIZED") {
     return { phase: "action_required", code: "auth_required", message: trimmed };
@@ -279,6 +291,23 @@ function classifyAntigravityApiWarning(body, trimmed) {
       phase: "rate_limited",
       code: statusName === "RESOURCE_EXHAUSTED" ? "resource_exhausted" : "rate_limited",
       message: trimmed,
+    };
+  }
+  if (httpCode === 400 || statusName === "INVALID_ARGUMENT" || statusName === "BAD_REQUEST") {
+    return {
+      phase: "action_required",
+      code: "invalid_argument",
+      message: trimmed,
+      additionalDetails: "Refresh this session or switch models before retrying.",
+    };
+  }
+  if ((httpCode !== null && httpCode >= 402 && httpCode <= 428 && httpCode !== 403 && httpCode !== 404) ||
+      statusName === "FAILED_PRECONDITION" || statusName === "UNIMPLEMENTED" || statusName === "OUT_OF_RANGE") {
+    return {
+      phase: "action_required",
+      code: "request_rejected",
+      message: trimmed,
+      additionalDetails: "Check the request or refresh this session before retrying.",
     };
   }
   const code = statusName ? statusName.toLowerCase() : `http_${httpCode}`;
@@ -302,7 +331,12 @@ function classifyAntigravityWarning(turn) {
       : /capacity/i.test(body) ? "capacity_exceeded" : "quota_exceeded";
     return { phase: "rate_limited", code, message: trimmed };
   }
-  return classifyAntigravityApiWarning(body, trimmed);
+  const apiWarning = classifyAntigravityApiWarning(body, trimmed);
+  if (apiWarning) return apiWarning;
+  if (AGY_TRANSPORT_WARNING_RE.test(body)) {
+    return { phase: "failed", code: "transport_error", message: trimmed };
+  }
+  return null;
 }
 
 class AntigravitySessionRuntime {
@@ -1150,7 +1184,7 @@ class AntigravitySessionRuntime {
       const warning = classifyAntigravityWarning(turn);
       if (warning) {
         status = "failed";
-        state.error = warning.message;
+        state.error = warning.additionalDetails ? `${warning.message} ${warning.additionalDetails}` : warning.message;
         state.recovery = {
           ...state.recovery,
           modelIssue: {
@@ -1159,6 +1193,7 @@ class AntigravitySessionRuntime {
             phase: warning.phase,
             code: warning.code,
             message: warning.message,
+            ...(warning.additionalDetails ? { additionalDetails: warning.additionalDetails } : {}),
             source: "acp-warning",
             willRetry: false,
             attempt: null,

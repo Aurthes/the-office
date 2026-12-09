@@ -3,7 +3,7 @@ import { useUiText } from "@/lib/i18n/ui-language";
 export type ModelRecovery = {
   layer: "model"; turnId: string; phase: "reconnecting" | "retrying" | "retry_observed" | "failed" | "action_required" | "rate_limited";
   code: string | null; message: string; willRetry: boolean;
-  additionalDetails?: string | null; source?: "native-error" | "native-diagnostic";
+  additionalDetails?: string | null; source?: "native-error" | "native-diagnostic" | "acp-warning";
   attempt: number | null; maxAttempts: number | null; nextRetryAt: number | null;
 };
 export type RecoveryState = {
@@ -19,7 +19,11 @@ export function recoveryLabel(state: RecoveryState | null, streamError: SessionS
   if (state?.modelRecovery) {
     if (state.retryStopped) return "Model · Recovery stopped";
     if (state.modelRecovery.phase === "retry_observed") return "Native retry observed · Current wait unconfirmed";
-    if (state.modelRecovery.phase === "action_required") return "Model · Sign-in or access needs attention";
+    if (state.modelRecovery.phase === "action_required") {
+      return state.modelRecovery.code === "invalid_argument" || state.modelRecovery.code === "request_rejected"
+        ? "Model request failed"
+        : "Model · Sign-in or access needs attention";
+    }
     if (state.modelRecovery.phase === "rate_limited") return "Model · Rate or usage limit";
     if (state.modelRecovery.phase === "retrying") return "Model request problem · Retrying…";
     return state.modelRecovery.phase === "reconnecting" ? "Model connection problem · Reconnecting…" : "Model request failed";

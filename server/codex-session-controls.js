@@ -122,7 +122,7 @@ class CodexSessionControls {
   }
   interruptNativeRetry(id, turnId, error) {
     const state = this.state(id);
-    if (this.closed || !this.client.ready || state.activeTurnId !== turnId || state.turnStatus !== "inProgress"
+    if (this.closed || !this.client?.ready || state.activeTurnId !== turnId || state.turnStatus !== "inProgress"
       || state.nativeRetryInterrupt?.turnId === turnId) return;
     const interruption = { turnId, error };
     state.nativeRetryInterrupt = interruption;

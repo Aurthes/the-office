@@ -1,4 +1,7 @@
 // @vitest-environment node
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { createRequire } from "node:module";
 import { describe, expect, it, vi } from "vitest";
 const require = createRequire(import.meta.url);
@@ -280,5 +283,86 @@ describe("version-bound reads and dispatch", () => {
     version++; controls.refreshed("employee", "new-epoch"); wait.resolve({ model: "stale", reasoningEffort: "low" }); await attaching;
     expect(controls.state("employee")).toMatchObject({ settings: { model: "original" }, historyEpoch: "new-epoch", activeTurnId: null });
     expect(controls.state("employee")).not.toBe(before); controls.close();
+  });
+  it("does not throw reading 'ready' when native is undefined on Antigravity gateway during blockers/delivery check for a legacy Codex row", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "t470-refresh-ready-"));
+    try {
+      const { OfficeDelivery } = require("../../server/office-delivery");
+      const { createTaskHandoffRefresh } = require("../../server/codex-task-handoff-refresh");
+      const row = { id: "worker-legacy", name: "Legacy Worker", workspace: dir, codexThreadId: "old-codex-thread", conversationVersion: 1, settings: { accessMode: ":workspace" } };
+      const store = {
+        data: { sessions: [row], projects: [] },
+        get: (id: string) => { if (id !== row.id) throw new Error("missing"); return row; },
+        save: vi.fn(),
+        sessionFolders: () => [dir],
+        starting: new Set(),
+        inflight: new Set(),
+        mutableOperations: new Map(),
+        pendingQuestions: () => [],
+      };
+      const controls = {
+        state: () => ({ activeTurnId: null, turnStatus: "completed", turnStateKnown: true, inputStopVersion: 0 }),
+        attach: vi.fn(async () => { throw new Error("should not attach when native is undefined"); }),
+        refreshTurn: vi.fn(),
+        approvalCount: () => 0,
+        questions: () => [],
+      };
+      const refresh = new CodexSessionRefresh({
+        store,
+        native: undefined,
+        controls,
+        states: { read: () => ({ revision: 1, sections: {} }) },
+        facts: () => [],
+        context: {},
+      });
+
+      const blockers = await refresh.blockers(row.id, null, true, "task");
+      expect(blockers).toContain("Native backend is not ready");
+      expect(controls.attach).not.toHaveBeenCalled();
+
+      // Verify OfficeDelivery + taskHandoffRefresh completes cleanly with no communication.error
+      const sent: string[] = [];
+      const task = {
+        id: "task-1",
+        ownerId: "head",
+        phases: [{ id: "phase-1", assigneeId: row.id, status: "queued" }],
+        delegations: [{ id: "handoff-1", phaseId: "phase-1", managerId: "head", workerId: row.id, state: "working", delivery: { state: "pending" } }],
+      };
+      const todos = {
+        raw: () => task,
+        rows: new Map([[task.id, task]]),
+      };
+      const deliverySource = {
+        id: "delegation-handoff-ready-1",
+        recipient: row.id,
+        taskId: task.id,
+        phaseId: "phase-1",
+        handoffId: "handoff-1",
+        hash: "source-hash-1",
+        state: "pending",
+        createdAt: Date.now(),
+        message: "Handle task 1",
+        sender: { source: "agent", id: "head", name: "Office-Head" },
+        context: { role: "worker" },
+      };
+      const delivery = new OfficeDelivery({
+        directory: dir,
+        sources: () => [deliverySource],
+        update: (_member: unknown, nextState: string) => { deliverySource.state = nextState; },
+        send: async (_id: string, message: string) => { sent.push(message); return { turnId: "turn-delivered-1" }; },
+        receipt: () => null,
+      });
+      const handoffRefresh = createTaskHandoffRefresh({ store, todos, refresh, delivery });
+      delivery.beforeSubmit = (id: string, source: Record<string, unknown>, current: () => unknown) =>
+        handoffRefresh.delivery(id, source, String(source.message), current);
+
+      await delivery.notify(row.id);
+
+      expect(delivery.summary(row.id).error).toBeUndefined();
+      expect(sent).toEqual(["Handle task 1"]);
+      expect(deliverySource.state).toBe("sent");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
