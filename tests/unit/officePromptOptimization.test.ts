@@ -13,10 +13,13 @@ const {
   WORKFLOW,
   WORKER_WORKFLOW,
   TASK_WORKFLOW,
+  HOT_MCP_SIGNATURES,
+  MANAGER_MCP_SIGNATURES,
   QUESTION_REPLY_RULE,
   TOPIC_REFRESH_RULE,
   buildWorkflowForRole,
 } = require("../../server/office-company");
+const { tools: MCP_TOOLS } = require("../../server/office-todo-mcp");
 const { OfficeTodos, compactDelegatedTask } = require("../../server/office-todos");
 const { ceo: CEO_ID } = require("../../src/lib/office/identities.json");
 const { TASK_CARD_GUIDANCE, TASK_PROGRESS_GUIDANCE } = require("../../server/office-task-authoring");
@@ -64,10 +67,14 @@ function createStoreFixture() {
 }
 
 describe("static workflow compression and role scoping", () => {
-  it("reduces WORKFLOW + TASK_WORKFLOW by >=50% to <=5,800 chars while preserving all core invariants", () => {
+  it("reduces WORKFLOW + TASK_WORKFLOW prose by >=50% to <=5,800 chars and keeps M1 signature additions within budget", () => {
+    const proseWithoutSignatures =
+      WORKFLOW.replace(` ${MANAGER_MCP_SIGNATURES}`, "").length +
+      TASK_WORKFLOW.replace(`\n${HOT_MCP_SIGNATURES}`, "").length;
+    expect(proseWithoutSignatures).toBeLessThanOrEqual(5800);
+    expect(proseWithoutSignatures).toBeLessThanOrEqual(Math.floor(11699 * 0.5));
     const total = WORKFLOW.length + TASK_WORKFLOW.length;
-    expect(total).toBeLessThanOrEqual(5800);
-    expect(total).toBeLessThanOrEqual(Math.floor(11699 * 0.5));
+    expect(total).toBeLessThanOrEqual(5742 + 800);
 
     // Core safety, Q auto-bind, refresh, and task invariants.
     expect(WORKFLOW).toContain("user instructions take priority");
@@ -795,5 +802,88 @@ describe("Codex role-scoped workflow instructions and zero duplication", () => {
     expect(headInjected).toContain("delegationMode is a default");
     expect(headInjected).not.toContain("Office company workflow:");
     expect(headRow.developerInstructionsThreadId).toBe("refreshed-head-thread");
+  });
+});
+
+describe("inline hot MCP tool signatures (M1)", () => {
+  function parseInlineSignatures(line: string) {
+    const matches = [...line.matchAll(/([a-z][a-z0-9_]*)\(([^)]*)\)/g)];
+    return matches.map(([, toolName, rawParams]) => {
+      const params = rawParams
+        .split(",")
+        .map(p => p.trim())
+        .filter(Boolean)
+        .map(p => ({ name: p.replace(/\?$/, ""), optional: p.endsWith("?") }));
+      return { toolName, params };
+    });
+  }
+
+  it("matches every inline tool name, parameter name, and required field verbatim against server/office-todo-mcp.js", () => {
+    expect(TASK_WORKFLOW).toContain(HOT_MCP_SIGNATURES);
+    expect(HOT_MCP_SIGNATURES).toContain("without reading schema files unless a call fails");
+    expect(WORKFLOW).toContain(MANAGER_MCP_SIGNATURES);
+
+    const common = parseInlineSignatures(HOT_MCP_SIGNATURES);
+    const manager = parseInlineSignatures(MANAGER_MCP_SIGNATURES);
+
+    expect(common.map(s => s.toolName)).toEqual([
+      "todo_start",
+      "todo_submit",
+      "todo_get",
+      "agent_state_save",
+      "question_context",
+      "session_send",
+    ]);
+    expect(manager.map(s => s.toolName)).toEqual([
+      "todo_create",
+      "todo_delegate",
+      "todo_review",
+      "todo_recall",
+    ]);
+
+    const toolByName = new Map<string, any>(MCP_TOOLS.map((t: any) => [t.name, t]));
+    for (const sig of [...common, ...manager]) {
+      const schema = toolByName.get(sig.toolName);
+      expect(schema, `MCP tool ${sig.toolName} must exist`).toBeDefined();
+      const props = new Set(Object.keys(schema.inputSchema?.properties || {}));
+      const required = new Set<string>(schema.inputSchema?.required || []);
+
+      const inlineRequired = new Set(sig.params.filter(p => !p.optional).map(p => p.name));
+      const inlineOptional = sig.params.filter(p => p.optional).map(p => p.name);
+
+      for (const p of sig.params) {
+        expect(props.has(p.name), `${sig.toolName}.${p.name} must exist in inputSchema.properties`).toBe(true);
+      }
+      expect([...inlineRequired].sort()).toEqual([...required].sort());
+      for (const optName of inlineOptional) {
+        expect(required.has(optName), `${sig.toolName}.${optName} marked optional must not be required`).toBe(false);
+      }
+    }
+  });
+
+  it("omits manager tool signatures from WORKER_WORKFLOW while including them in Head WORKFLOW", () => {
+    const workerTotalText = buildWorkflowForRole("Worker", { includeTaskWorkflow: true });
+    const headTotalText = buildWorkflowForRole("Head", { includeTaskWorkflow: true });
+
+    expect(workerTotalText).toContain(HOT_MCP_SIGNATURES);
+    expect(workerTotalText).not.toContain(MANAGER_MCP_SIGNATURES);
+    for (const mgrTool of ["todo_create(", "todo_delegate(", "todo_review(", "todo_recall("]) {
+      expect(WORKER_WORKFLOW).not.toContain(mgrTool);
+      expect(workerTotalText).not.toContain(mgrTool);
+      expect(WORKFLOW).toContain(mgrTool);
+      expect(headTotalText).toContain(mgrTool);
+    }
+  });
+
+  it("keeps net char additions within M1 budgets (<=500 Worker, <=800 Head)", () => {
+    const workerBefore = 4159; // WORKER_WORKFLOW (2678) + TASK_WORKFLOW (1481)
+    const headBefore = 5742; // WORKFLOW (4261) + TASK_WORKFLOW (1481)
+    const workerAfter = WORKER_WORKFLOW.length + TASK_WORKFLOW.length;
+    const headAfter = WORKFLOW.length + TASK_WORKFLOW.length;
+
+    expect(workerAfter - workerBefore).toBeGreaterThan(0);
+    expect(workerAfter - workerBefore).toBeLessThanOrEqual(500);
+    expect(headAfter - headBefore).toBeGreaterThan(0);
+    expect(headAfter - headBefore).toBeLessThanOrEqual(800);
   });
 });
