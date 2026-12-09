@@ -35,7 +35,10 @@ const configOptions = [
 fs.writeFileSync(pidFile, String(process.pid));
 process.on("SIGUSR1", () => {
   const next = pending.shift();
-  if (next) console.log(JSON.stringify({ jsonrpc: "2.0", id: next.id, result: { stopReason: "end_turn" } }));
+  if (next) {
+    log({ method: "prompt/released", id: next.id });
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: next.id, result: { stopReason: "end_turn" } }));
+  }
 });
 rl.on("line", line => {
   const frame = JSON.parse(line);
@@ -152,8 +155,14 @@ it("wires Antigravity queueMode settings and busy Queue vs Steer through codex-o
       completedResult: null,
     });
 
-    // Finish both prompts in Turn 1 cleanly.
+    // Finish both prompts in Turn 1 cleanly (wait for the first SIGUSR1 delivery
+    // so POSIX signal coalescing cannot merge two back-to-back SIGUSR1 signals).
+    const readReleased = () =>
+      fs.existsSync(logFile)
+        ? fs.readFileSync(logFile, "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line)).filter(entry => entry.method === "prompt/released")
+        : [];
     process.kill(Number(fs.readFileSync(pidFile, "utf8")), "SIGUSR1");
+    await vi.waitFor(() => expect(readReleased()).toHaveLength(1));
     process.kill(Number(fs.readFileSync(pidFile, "utf8")), "SIGUSR1");
     await vi.waitFor(async () => expect((await client.call("session.attach", { threadId })).activeTurnId).toBeNull());
 

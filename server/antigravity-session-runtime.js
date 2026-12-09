@@ -275,19 +275,56 @@ function classifyAntigravityWarning(turn) {
   });
 }
 
+function normalizeWorkspaceKey(workspace) {
+  const raw = typeof workspace === "string" && workspace.trim() ? workspace.trim() : os.homedir();
+  const resolved = path.resolve(raw);
+  try { return fs.realpathSync(resolved); } catch { return resolved; }
+}
+
+async function discoverModelCatalog(client, cwd) {
+  let sessionId;
+  try {
+    const response = await client.call("session/new", { cwd, mcpServers: [] });
+    sessionId = response.sessionId;
+    if (!sessionId) throw new Error("Antigravity did not return an isolated discovery session");
+    const model = readSelect(response, "model"), models = [];
+    for (const option of model.choices) {
+      const native = readSettings(option.id === model.selected?.id ? response :
+        await client.call("session/set_config_option", { sessionId, configId: "model", value: option.id }));
+      if (native.model !== option.id) throw new Error("Antigravity did not confirm the discovery model");
+      models.push({ ...option, efforts: native.thought.choices.map(choice => choice.id),
+        effortNames: Object.fromEntries(native.thought.choices.map(choice => [choice.id, choice.name])),
+        defaultEffort: null });
+    }
+    const access = readSelect(response, "mode");
+    return { models, current: model.selected?.id ?? null, access };
+  } finally {
+    if (sessionId && !client.failure) await client.call("session/close", { sessionId }).catch(() => {});
+  }
+}
+
 class AntigravitySessionRuntime {
   id = "antigravity";
   label = "Antigravity";
   templates = false;
-  constructor({ command, directory, store, publish, disconnected, mcpForSession, replyContext, taskScope, instructions, workContext, mcpServers = [], queueUser = null, hasQueued = null, queuedReceipt = null, maintenanceHeld = () => false, canRetry = null, resumed = null, dictationStatus = null, agyConversationsDir = DEFAULT_CONVERSATIONS_DIR, retryDelayMs = RETRY_DELAY_MS, maxAutoRetries = MAX_AUTO_RETRIES }) {
+  constructor({ command, directory, store, publish, disconnected, mcpForSession, replyContext, taskScope, instructions, workContext, mcpServers = [], queueUser = null, hasQueued = null, queuedReceipt = null, maintenanceHeld = () => false, canRetry = null, resumed = null, dictationStatus = null, agyConversationsDir = DEFAULT_CONVERSATIONS_DIR, retryDelayMs = RETRY_DELAY_MS, maxAutoRetries = MAX_AUTO_RETRIES, createClient = null }) {
     this.command = command;
     this.directory = path.join(directory, "antigravity");
     this.store = store;
     this.publish = publish; this.disconnected = disconnected;
     Object.assign(this, { mcpServers, mcpForSession, replyContext, taskScope, instructions, workContext, queueUser, hasQueued, queuedReceipt, maintenanceHeld, canRetry, resumed, dictationStatus, agyConversationsDir });
+    this.createClient = createClient || ((cmd, onMessage, onClose, options) => new AntigravityAcpClient(cmd, onMessage, onClose, options));
     this.sessions = new Map();
     this.joined = new Map();
     this.byNative = new Map();
+    this.wires = new Map();
+    this.wireMeta = new WeakMap();
+    this.workspaceGeneration = new Map();
+    this.ephemeralClients = new Set();
+    this.runtimeGeneration = 0;
+    this.started = false;
+    this.starting = null;
+    this.modelProbe = null;
     this.closed = false;
     this.scheduler = new OfficeAutoRetryScheduler({
       delayMs: retryDelayMs,
@@ -446,8 +483,84 @@ class AntigravitySessionRuntime {
     state.tokenUsage = { last: { inputTokens: fallbackUsed, outputTokens }, modelContextWindow: limit };
   }
   enabled() { return this.available(); }
-  async start() { await this.client(); }
-  ready() { return Boolean(this.wire && !this.wire.failure && this.agentCapabilities) && this.available(); }
+  workspaceKey(workspace) { return normalizeWorkspaceKey(workspace); }
+  isActiveWire(client) {
+    if (!client || client.failure) return false;
+    if (this.wire === client) return true;
+    const meta = this.wireMeta.get(client);
+    return Boolean(meta && this.wires.get(meta.key)?.client === client);
+  }
+  wireEntryFor(client) {
+    const meta = client && this.wireMeta.get(client);
+    const entry = meta && this.wires.get(meta.key);
+    return entry?.client === client ? entry : null;
+  }
+  capabilitiesForWire(client) {
+    return this.wireEntryFor(client)?.capabilities || this.agentCapabilities || {};
+  }
+  async probeInitialize() {
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "office-agy-init-"));
+    const client = this.createClient(this.command, () => {}, () => {}, { cwd });
+    this.ephemeralClients.add(client);
+    try {
+      const result = await client.call("initialize", {
+        protocolVersion: 1,
+        clientCapabilities: { elicitation: { form: {} } },
+        clientInfo: { name: "The Office", version: "1" },
+      });
+      if (result.protocolVersion !== 1) throw new Error("Unsupported Antigravity ACP protocol version");
+      return result.agentCapabilities || {};
+    } finally {
+      try { await client.close(); }
+      finally {
+        this.ephemeralClients.delete(client);
+        fs.rmSync(cwd, { recursive: true, force: true });
+      }
+    }
+  }
+  async probeModelCatalog() {
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "office-agy-models-"));
+    const client = this.createClient(this.command, () => {}, () => {}, { cwd });
+    this.ephemeralClients.add(client);
+    try {
+      const init = await client.call("initialize", {
+        protocolVersion: 1,
+        clientCapabilities: { elicitation: { form: {} } },
+        clientInfo: { name: "The Office", version: "1" },
+      });
+      if (init.protocolVersion !== 1) throw new Error("Unsupported Antigravity ACP protocol version");
+      const capabilities = init.agentCapabilities || {};
+      if (!capabilities.sessionCapabilities?.close) throw unavailable("Antigravity model options");
+      return await discoverModelCatalog(client, cwd);
+    } finally {
+      try { await client.close(); }
+      finally {
+        this.ephemeralClients.delete(client);
+        fs.rmSync(cwd, { recursive: true, force: true });
+      }
+    }
+  }
+  async start() {
+    if (this.closed) throw unavailable("Antigravity on this host");
+    if (this.connection) { await this.connection; return; }
+    if (!this.available()) throw unavailable("Antigravity on this host");
+    if (this.started && this.agentCapabilities) return;
+    if (this.starting) return this.starting;
+    this.starting = this.probeInitialize().then(capabilities => {
+      if (this.closed) return;
+      this.agentCapabilities = capabilities;
+      this.started = true;
+      this.recoverAll();
+    }).finally(() => {
+      this.starting = null;
+    });
+    return this.starting;
+  }
+  ready() {
+    if (this.closed) return false;
+    if (this.wire) return Boolean(!this.wire.failure && this.agentCapabilities) && this.available();
+    return Boolean(this.started && this.agentCapabilities) && this.available();
+  }
   readDictationStatus() {
     const status = typeof this.dictationStatus === "function" ? this.dictationStatus() : this.dictationStatus;
     return status ? {
@@ -470,39 +583,38 @@ class AntigravitySessionRuntime {
     if (!this.quotaPending) this.quotaPending = readAntigravityQuota(this.command).finally(() => { this.quotaPending = null; });
     return this.quotaPending;
   }
-  settingsReady() { return this.ready() && Boolean(this.wire && !this.wire.failure); }
+  settingsReady() {
+    if (!this.ready()) return false;
+    if (this.wire) return !this.wire.failure;
+    return true;
+  }
   modelCatalog() {
-    const wire = this.wire;
-    if (!this.settingsReady() || !this.agentCapabilities.sessionCapabilities?.close) throw unavailable("Antigravity model options");
-    if (this.modelProbe?.wire === wire) return this.modelProbe.result;
-    const result = (async () => {
-      const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "office-agy-models-"));
-      let sessionId;
-      try {
-        const response = await wire.call("session/new", { cwd, mcpServers: [] });
-        sessionId = response.sessionId;
-        if (!sessionId) throw new Error("Antigravity did not return an isolated discovery session");
-        const model = readSelect(response, "model"), models = [];
-        for (const option of model.choices) {
-          const native = readSettings(option.id === model.selected?.id ? response :
-            await wire.call("session/set_config_option", { sessionId, configId: "model", value: option.id }));
-          if (native.model !== option.id) throw new Error("Antigravity did not confirm the discovery model");
-          models.push({ ...option, efforts: native.thought.choices.map(choice => choice.id),
-            effortNames: Object.fromEntries(native.thought.choices.map(choice => [choice.id, choice.name])),
-            defaultEffort: null });
+    if (!this.settingsReady() || !this.agentCapabilities?.sessionCapabilities?.close) throw unavailable("Antigravity model options");
+    if (this.wire) {
+      const wire = this.wire;
+      if (this.modelProbe?.wire === wire) return this.modelProbe.result;
+      const result = (async () => {
+        const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "office-agy-models-"));
+        try {
+          return await discoverModelCatalog(wire, cwd);
+        } finally {
+          fs.rmSync(cwd, { recursive: true, force: true });
         }
-        const access = readSelect(response, "mode");
-        return { models, current: model.selected?.id ?? null, access };
-      } finally {
-        try { if (sessionId) await wire.call("session/close", { sessionId }); }
-        finally { fs.rmSync(cwd, { recursive: true, force: true }); }
-      }
-    })().catch(error => {
-      if (this.modelProbe?.wire === wire) this.modelProbe = null;
+      })().catch(error => {
+        if (this.modelProbe?.wire === wire) this.modelProbe = null;
+        throw error;
+      });
+      this.modelProbe = { wire, result };
+      return result;
+    }
+    if (this.modelProbe?.pooled) return this.modelProbe.result;
+    const probe = { pooled: true, result: null };
+    probe.result = this.probeModelCatalog().catch(error => {
+      if (this.modelProbe === probe) this.modelProbe = null;
       throw error;
     });
-    this.modelProbe = { wire, result };
-    return result;
+    this.modelProbe = probe;
+    return probe.result;
   }
   queueModeOf(row) {
     return isQueueMode(row?.antigravityQueueMode) ? row.antigravityQueueMode : DEFAULT_QUEUE_MODE;
@@ -523,7 +635,9 @@ class AntigravitySessionRuntime {
   }
   joinedSettings(id) {
     const state = this.sessions.get(id);
-    return this.wire && state && this.joined.get(state.key) === this.wire ? state.nativeSettings : null;
+    if (!state) return null;
+    const joined = this.joined.get(state.key);
+    return this.isActiveWire(joined) ? state.nativeSettings : null;
   }
   async settingsUpdate(id, input, guard, isBound) {
     if (!input || !Object.keys(input).length || !Object.entries(input).every(([key, val]) =>
@@ -577,7 +691,9 @@ class AntigravitySessionRuntime {
     const client = await this.open(row, state);
     const assertCurrent = () => {
       guard();
-      if (client !== this.wire || client.failure || this.joined.get(state.key) !== client) throw new Error("Antigravity disconnected before settings were confirmed. No prompt was sent.");
+      if (!this.isActiveWire(client) || this.joined.get(state.key) !== client) {
+        throw Object.assign(new Error("Antigravity disconnected before settings were confirmed. No prompt was sent."), { wireDisconnected: true });
+      }
     };
     assertCurrent();
     // Reconfirm an explicitly selected model before changing its Thinking Level.
@@ -610,7 +726,13 @@ class AntigravitySessionRuntime {
     }
     return client;
   }
-  admissionState(id) { return { stop: this.data(this.store.get(id)).stopVersion, generation: this.wire }; }
+  admissionState(id) {
+    const row = this.store.get(id);
+    const stop = this.data(row).stopVersion;
+    if (this.wire !== undefined) return { stop, generation: this.wire };
+    const key = this.workspaceKey(row?.workspace);
+    return { stop, generation: `${this.runtimeGeneration}:${this.workspaceGeneration.get(key) || 0}` };
+  }
   async requireInputAccount() { if (!this.ready()) throw unavailable("Antigravity on this host"); }
   async canAuthenticateInput() { return this.ready(); }
   hasUnsettledExecution(id) {
@@ -661,10 +783,14 @@ class AntigravitySessionRuntime {
     if (previous) {
       this.sessions.delete(id);
       this.joined.delete(previous.key);
-      if (previous.nativeId && this.byNative.get(previous.nativeId)?.id === id) {
-        this.byNative.delete(previous.nativeId);
+      if (previous.nativeId) {
+        if (this.byNative.get(previous.nativeId)?.id === id) this.byNative.delete(previous.nativeId);
+        const entry = this.wireEntryFor(previous.wire);
+        if (entry?.byNative.get(previous.nativeId)?.id === id) entry.byNative.delete(previous.nativeId);
       }
       previous.bridge?.close?.();
+      previous.bridge = null;
+      previous.wire = null;
     }
     this.publish({ type: "sessionChanged", threadId: id });
   }
@@ -704,43 +830,114 @@ class AntigravitySessionRuntime {
     return { threadId, name: row.name, archived: Boolean(row.archived), messageId: item.id,
       messages: this.decorateItems(row, [item]), olderOffset: null, newerOffset: null };
   }
-  async client() {
-    if (!this.available()) throw unavailable("Antigravity on this host");
+  onWireClosed(key, source) {
+    const entry = this.wires.get(key);
+    if (!entry || entry.client !== source) return;
+    this.wires.delete(key);
+    this.workspaceGeneration.set(key, (this.workspaceGeneration.get(key) || 0) + 1);
+    const affectedStateKeys = new Set();
+    for (const [stateKey, joinedClient] of this.joined.entries()) {
+      if (joinedClient === source) {
+        this.joined.delete(stateKey);
+        affectedStateKeys.add(stateKey);
+      }
+    }
+    const affectedIds = [];
+    for (const [id, state] of this.sessions.entries()) {
+      if (affectedStateKeys.has(state.key) || state.wire === source) {
+        affectedStateKeys.add(state.key);
+        state.bridge?.close?.();
+        state.bridge = null;
+        state.wire = null;
+        affectedIds.push(id);
+      }
+    }
+    for (const [nativeId, row] of entry.byNative.entries()) {
+      if (this.byNative.get(nativeId)?.id === row.id) this.byNative.delete(nativeId);
+    }
+    for (const [nativeId, row] of this.byNative.entries()) {
+      const state = this.sessions.get(row.id);
+      if (!state || affectedStateKeys.has(state.key)) {
+        this.byNative.delete(nativeId);
+      }
+    }
+    if (!this.closed) {
+      if (!this.available()) this.disconnected?.();
+      for (const id of affectedIds) {
+        const state = this.sessions.get(id);
+        if (state && !state.turn) {
+          state.version++;
+          this.publish({ type: "sessionChanged", threadId: id });
+        }
+      }
+    }
+  }
+  async client(workspace) {
+    if (this.closed) throw unavailable("Antigravity on this host");
     if (this.connection) return this.connection;
-    const client = new AntigravityAcpClient(this.command, (frame, source) => this.frame(frame, source), source => {
-      if (this.wire !== source) return;
-      this.wire = null; this.connection = null; this.modelProbe = null; this.agentCapabilities = null; this.disconnected?.(); this.joined.clear(); this.byNative.clear();
-      for (const state of this.sessions.values()) { state.bridge?.close(); state.bridge = null; }
-    });
-    this.wire = this.process = client;
-    this.connection = client.call("initialize", { protocolVersion: 1, clientCapabilities: { elicitation: { form: {} } },
+    if (!this.available()) throw unavailable("Antigravity on this host");
+    const key = this.workspaceKey(workspace);
+    const existing = this.wires.get(key);
+    if (existing && !existing.client.failure) return existing.connection;
+    const entry = { key, client: null, connection: null, capabilities: null, byNative: new Map() };
+    const client = this.createClient(
+      this.command,
+      (frame, source) => this.frame(frame, source),
+      source => this.onWireClosed(key, source),
+    );
+    entry.client = client;
+    this.wireMeta.set(client, { key });
+    entry.connection = client.call("initialize", { protocolVersion: 1, clientCapabilities: { elicitation: { form: {} } },
       clientInfo: { name: "The Office", version: "1" } }).then(result => {
       if (result.protocolVersion !== 1) throw new Error("Unsupported Antigravity ACP protocol version");
-      this.agentCapabilities = result.agentCapabilities || {};
-      if (!this.closed && this.wire === client && !client.failure) this.recoverAll();
-      return { client, capabilities: this.agentCapabilities };
-    }).catch(error => { client.close(); throw error; });
-    return this.connection;
+      const capabilities = result.agentCapabilities || {};
+      const wasStarted = this.started;
+      entry.capabilities = capabilities;
+      this.agentCapabilities = capabilities;
+      this.started = true;
+      if (!this.closed && this.wires.get(key)?.client === client && !client.failure) {
+        if (!wasStarted) this.recoverAll();
+        else this.recoverWorkspace(key);
+      }
+      return { client, capabilities };
+    }).catch(error => {
+      if (client.failure && error && typeof error === "object") error.wireDisconnected = true;
+      if (this.wires.get(key)?.client === client) this.wires.delete(key);
+      void client.close();
+      throw error;
+    });
+    this.wires.set(key, entry);
+    return entry.connection;
   }
   async open(row, state) {
-    const { client, capabilities } = await this.client();
-    if (this.joined.get(state.key) === client) return client;
-    state.bridge ||= this.mcpForSession(row.id);
-    const params = { cwd: row.workspace, mcpServers: [state.bridge.server, ...this.mcpServers] };
-    let result;
-    if (state.nativeId) {
-      if (!capabilities.sessionCapabilities?.resume) throw unavailable("resume");
-      result = await client.call("session/resume", { ...params, sessionId: state.nativeId });
-    } else {
-      result = await client.call("session/new", params);
-      if (typeof result.sessionId !== "string" || !result.sessionId) throw new Error("Antigravity did not return a conversation ID");
-      state.nativeId = result.sessionId;
-      this.save(state);
+    let client;
+    try {
+      const opened = await this.client(row.workspace);
+      client = opened.client;
+      const capabilities = opened.capabilities;
+      if (this.joined.get(state.key) === client) return client;
+      state.bridge ||= this.mcpForSession(row.id);
+      state.wire = client;
+      const params = { cwd: row.workspace, mcpServers: [state.bridge.server, ...this.mcpServers] };
+      let result;
+      if (state.nativeId) {
+        if (!capabilities.sessionCapabilities?.resume) throw unavailable("resume");
+        result = await client.call("session/resume", { ...params, sessionId: state.nativeId });
+      } else {
+        result = await client.call("session/new", params);
+        if (typeof result.sessionId !== "string" || !result.sessionId) throw new Error("Antigravity did not return a conversation ID");
+        state.nativeId = result.sessionId;
+        this.save(state);
+      }
+      this.joined.set(state.key, client);
+      this.byNative.set(state.nativeId, row);
+      this.wireEntryFor(client)?.byNative.set(state.nativeId, row);
+      this.applyReadback(row, state, result);
+      return client;
+    } catch (error) {
+      if (client?.failure && error && typeof error === "object") error.wireDisconnected = true;
+      throw error;
     }
-    this.joined.set(state.key, client);
-    this.byNative.set(state.nativeId, row);
-    this.applyReadback(row, state, result);
-    return client;
   }
   history(id, p = {}) {
     const row = this.store.get(id), size = 40;
@@ -1071,7 +1268,7 @@ class AntigravitySessionRuntime {
       if (!turn.stopped) state.error = error.message;
       // Losing the wire leaves native execution interrupted and recoverable via
       // Continue ("Continue where you left off."), never replaying the original input.
-      if (turn.client?.failure || !this.wire || this.wire.failure) turn.disconnected = true;
+      if (turn.client?.failure || error?.wireDisconnected || (this.wire ? Boolean(this.wire.failure) : !this.ready())) turn.disconnected = true;
       if (!written && guard) state.items.splice(state.items.indexOf(operation.input), 1);
     } finally {
       turn.pending.delete(operation);
@@ -1214,6 +1411,14 @@ class AntigravitySessionRuntime {
   }
   scheduleRecovery(id) { void this.recover(id); }
   cancelRecovery(id) { this.scheduler.cancelRetry(id); }
+  recoverWorkspace(key) {
+    if (this.closed || typeof this.store?.list !== "function") return;
+    for (const row of this.store.list()) {
+      if ((row.runtimeProvider === "antigravity" || this.sessions.has(row.id)) && this.workspaceKey(row.workspace) === key) {
+        void this.recover(row.id).catch(() => {});
+      }
+    }
+  }
   recoverAll() {
     if (this.closed || typeof this.store?.list !== "function") return;
     for (const row of this.store.list()) {
@@ -1260,13 +1465,17 @@ class AntigravitySessionRuntime {
     return { status: "submitted" };
   }
   frame(frame, source) {
-    if (source !== this.wire || source.failure) return;
-    const params = frame.params || {}, row = this.byNative.get(params.sessionId);
-    const state = row && this.data(row), turn = state?.turn;
+    if (!this.isActiveWire(source)) return;
+    const params = frame.params || {};
+    const wireEntry = this.wireEntryFor(source);
+    const row = wireEntry ? wireEntry.byNative.get(params.sessionId) : this.byNative.get(params.sessionId);
+    const state = row && this.data(row);
+    if (state && this.joined.has(state.key) && this.joined.get(state.key) !== source) return;
+    const turn = state?.turn;
     if (frame.method === "session/request_permission" && frame.id !== undefined) {
       if (!turn || turn.stopped) return source.answer(frame.id, { outcome: { outcome: "cancelled" } });
       this.confirmSingle(row, turn);
-      const automatic = autoOfficePermission({ capabilities: this.agentCapabilities, settings: state.nativeSettings,
+      const automatic = autoOfficePermission({ capabilities: this.capabilitiesForWire(source), settings: state.nativeSettings,
         bridge: state.bridge, actorId: row.id, request: params });
       if (automatic) return source.answer(frame.id, { outcome: { outcome: "selected", optionId: automatic.optionId } });
       const requestId = crypto.randomUUID(), options = Array.isArray(params.options) ? params.options : [];
@@ -1393,16 +1602,53 @@ class AntigravitySessionRuntime {
     this.scheduler.cancelRetry(row.id, { notify: false });
     this.scheduler.clearHandled(row.id);
     const state = this.sessions.get(row.id), client = this.joined.get(state?.key);
-    state?.bridge?.close();
-    if (!state?.nativeId || !client || client.failure) return;
+    state?.bridge?.close?.();
+    if (state) state.bridge = null;
+    if (!state?.nativeId || !client || client.failure) {
+      if (state) {
+        this.joined.delete(state.key);
+        if (state.nativeId) {
+          if (this.byNative.get(state.nativeId)?.id === row.id) this.byNative.delete(state.nativeId);
+          const entry = this.wireEntryFor(client || state.wire);
+          if (entry?.byNative.get(state.nativeId)?.id === row.id) entry.byNative.delete(state.nativeId);
+        }
+        state.wire = null;
+      }
+      this.sessions.delete(row.id);
+      return;
+    }
     await client.call("session/close", { sessionId: state.nativeId }).catch(() => {});
-    this.joined.delete(state.key); this.byNative.delete(state.nativeId); this.sessions.delete(row.id);
+    this.joined.delete(state.key);
+    if (this.byNative.get(state.nativeId)?.id === row.id) this.byNative.delete(state.nativeId);
+    const entry = this.wireEntryFor(client);
+    if (entry?.byNative.get(state.nativeId)?.id === row.id) entry.byNative.delete(state.nativeId);
+    state.wire = null;
+    this.sessions.delete(row.id);
   }
   async close() {
     this.closed = true;
+    this.runtimeGeneration++;
     this.scheduler.close();
-    const wire = this.process;
-    if (wire) await wire.close();
+    this.modelProbe = null;
+    const toClose = new Set();
+    if (this.process && typeof this.process.close === "function") toClose.add(this.process);
+    if (this.wire && typeof this.wire.close === "function") toClose.add(this.wire);
+    for (const entry of this.wires.values()) {
+      if (entry.client && typeof entry.client.close === "function") toClose.add(entry.client);
+    }
+    for (const client of this.ephemeralClients) {
+      if (client && typeof client.close === "function") toClose.add(client);
+    }
+    this.wires.clear();
+    this.ephemeralClients.clear();
+    this.joined.clear();
+    this.byNative.clear();
+    for (const state of this.sessions.values()) {
+      state.bridge?.close?.();
+      state.bridge = null;
+      state.wire = null;
+    }
+    await Promise.allSettled([...toClose].map(wire => wire.close()));
   }
 }
-module.exports = { AntigravitySessionRuntime, classifyAntigravityWarning, parseElicitationRequest, buildElicitationContent };
+module.exports = { AntigravitySessionRuntime, normalizeWorkspaceKey, classifyAntigravityWarning, parseElicitationRequest, buildElicitationContent };

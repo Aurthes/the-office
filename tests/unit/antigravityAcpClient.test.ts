@@ -83,4 +83,37 @@ describe("AntigravityAcpClient", () => {
       else process.env.LC_ACP_TEST = prevLc;
     }
   }, 5000); // Local subprocess contract, no external backend connection.
+
+  it("honors an optional spawn cwd while defaulting to os.homedir()", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "agy-acp-cwd-"));
+    const customCwd = mkdtempSync(join(tmpdir(), "agy-acp-custom-cwd-"));
+    let client: InstanceType<typeof AntigravityAcpClient> | undefined;
+    try {
+      const executable = join(directory, "mock-agy");
+      writeFileSync(
+        executable,
+        [
+          "#!/usr/bin/env node",
+          "const { createInterface } = require('node:readline');",
+          "const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });",
+          "rl.on('line', line => {",
+          "  const msg = JSON.parse(line);",
+          "  if (msg.method === 'inspect') {",
+          "    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { cwd: process.cwd() } }) + '\\n');",
+          "  }",
+          "});",
+          "",
+        ].join("\n"),
+        { mode: 0o700 },
+      );
+
+      client = new AntigravityAcpClient(executable, () => {}, () => {}, { cwd: customCwd });
+      const result = await client.call("inspect", {}, 5000);
+      expect(result.cwd).toContain("agy-acp-custom-cwd-");
+    } finally {
+      await client?.close();
+      rmSync(directory, { recursive: true, force: true });
+      rmSync(customCwd, { recursive: true, force: true });
+    }
+  }, 5000);
 });
