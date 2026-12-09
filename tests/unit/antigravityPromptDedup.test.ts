@@ -98,6 +98,7 @@ function createFixture(options: {
   const capabilities = { sessionCapabilities: { resume: true, close: true }, promptCapabilities: {} };
   const runtime = new AntigravitySessionRuntime({
     directory,
+    agyConversationsDir: path.join(directory, "agy-conversations"),
     store: {
       get: () => row,
       list: () => [row],
@@ -297,7 +298,7 @@ describe("Antigravity per-turn prompt deduplication", () => {
               sessionId: "native-agy-1",
               update: {
                 sessionUpdate: "agent_message_chunk",
-                content: { type: "text", text: "⚠ You have reached your individual quota limit." },
+                content: { type: "text", text: "⚠ RESOURCE_EXHAUSTED (code 429): Individual quota limit reached." },
               },
             },
           }, rt.wire);

@@ -149,6 +149,7 @@ describe("Antigravity shared recovery parity", () => {
     const makeRuntime = () => {
       const instance = new AntigravitySessionRuntime({
         directory,
+        agyConversationsDir: join(directory, "agy-conversations"),
         publish,
         maintenanceHeld: options.maintenanceHeld,
         store: { get: () => row, list: () => [row], contextPacket: () => ({ contextText: "", questionText: "" }) },
@@ -165,25 +166,28 @@ describe("Antigravity shared recovery parity", () => {
     return { directory, persistedPath, row, wire, prompts, publish, get runtime() { return runtime; }, restart: async () => { await runtime.close(); runtime = makeRuntime(); return runtime; } };
   }
 
-  it("classifies standalone AGY quota and auth warning chunks as non-retryable failed turns without false positives", async () => {
-    // Direct classifier checks
+  it("classifies standalone canonical AGY 429/401 fallback warning chunks as non-retryable failed turns without prose false positives", async () => {
+    // Direct fallback classifier checks (canonical HTTP/gRPC codes only; prose-only strings return null without SQLite DB)
     const makeTurn = (text: string) => ({ chunks: new Map([["m1", { content: text }]]) });
-    expect(classifyAntigravityWarning(makeTurn("\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h7m53s.\n"))).toMatchObject({
+    expect(classifyAntigravityWarning(makeTurn("\n⚠ RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 1h7m53s.\n"))).toMatchObject({
       phase: "rate_limited",
-      code: "quota_exceeded",
+      code: "resource_exhausted",
     });
-    expect(classifyAntigravityWarning(makeTurn("⚠ Please sign in again to continue."))).toMatchObject({
+    expect(classifyAntigravityWarning(makeTurn("⚠ UNAUTHENTICATED (code 401): Please sign in again to continue."))).toMatchObject({
       phase: "action_required",
       code: "auth_required",
     });
+    // Prose-only strings without canonical HTTP/gRPC codes must NOT trigger fallback regexes
+    expect(classifyAntigravityWarning(makeTurn("⚠ Individual quota reached. Please upgrade your subscription."))).toBeNull();
+    expect(classifyAntigravityWarning(makeTurn("⚠ Please sign in again to continue."))).toBeNull();
     // Negative cases: ordinary assistant replies mentioning ⚠ or quota must NOT trigger
-    expect(classifyAntigravityWarning(makeTurn("In production logs, AGY emitted:\n⚠ Individual quota reached."))).toBeNull();
-    expect(classifyAntigravityWarning(makeTurn("⚠ Quota warning summary:\n\nHere is how we handle quota limits in Office."))).toBeNull();
+    expect(classifyAntigravityWarning(makeTurn("In production logs, AGY emitted:\n⚠ RESOURCE_EXHAUSTED (code 429): Individual quota reached."))).toBeNull();
+    expect(classifyAntigravityWarning(makeTurn("⚠ RESOURCE_EXHAUSTED (code 429):\n\nHere is how we handle quota limits in Office."))).toBeNull();
     expect(classifyAntigravityWarning(makeTurn("⚠ Be careful editing quota.ts because line 12 parses JSON."))).toBeNull();
-    expect(classifyAntigravityWarning(makeTurn("```text\n⚠ Individual quota reached.\n```"))).toBeNull();
+    expect(classifyAntigravityWarning(makeTurn("```text\n⚠ RESOURCE_EXHAUSTED (code 429): Individual quota reached.\n```"))).toBeNull();
 
     vi.useFakeTimers();
-    const warningText = "\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h7m53s.\n";
+    const warningText = "\n⚠ RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 1h7m53s.\n";
     const f = setupRuntime({
       promptImpl: async (_params, runtime, wire) => {
         runtime.frame({
@@ -210,7 +214,8 @@ describe("Antigravity shared recovery parity", () => {
       modelRecovery: {
         layer: "model",
         phase: "rate_limited",
-        code: "quota_exceeded",
+        code: "resource_exhausted",
+        source: "acp-warning",
         message: warningText.trim(),
         willRetry: false,
         attempt: null,
@@ -616,6 +621,10 @@ readline.createInterface({ input: process.stdin }).on("line", line => {
       code: "request_rejected",
     });
     expect(classifyAntigravityWarning(makeTurn("⚠ RESOURCE_EXHAUSTED (code 429): Rate limit exceeded"))).toMatchObject({
+      phase: "rate_limited",
+      code: "resource_exhausted",
+    });
+    expect(classifyAntigravityWarning(makeTurn("⚠ HTTP 429: Too many requests"))).toMatchObject({
       phase: "rate_limited",
       code: "rate_limited",
     });

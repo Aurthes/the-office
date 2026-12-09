@@ -14,6 +14,13 @@ const { autoOfficePermission } = require("./office-tool-permissions");
 const { workAction, currentWorkActivity } = require("./codex-work-activity");
 const { conversation } = require("./codex-conversations");
 const {
+  DEFAULT_CONVERSATIONS_DIR,
+  extractCanonicalFromText,
+  classifyCanonicalError,
+  readLatestAgyStepIndex,
+  inspectAgyTurnOutcome,
+} = require("./antigravity-step-errors");
+const {
   RETRY_DELAY_MS,
   MAX_AUTO_RETRIES,
   isNonRetryableModelIssue,
@@ -107,13 +114,6 @@ function defaultAccessMode(row, choices = []) {
   if (row.settings?.accessMode !== ":read-only" && choices.some(choice => choice.id === "auto")) return "auto";
   return null;
 }
-
-const AGY_AUTH_WARNING_RE = /\b(sign\s*in|log\s*in|logged\s*out|authentication\s+(required|failed|expired)|not\s+authenticated|unauthenticated|unauthorized|session\s+expired|invalid\s+credentials|re-?authenticate)\b/i;
-const AGY_QUOTA_WARNING_RE = /\b(individual\s+quota|quota\s+(reached|exceeded|limit|exhausted)|rate\s*limit(\s+reached|\s+exceeded|\s+hit)?|too\s+many\s+requests|(at|reached|exceeded)\s+capacity|capacity\s+(reached|exceeded|limit)|usage\s+limit(\s+reached|\s+exceeded)?|upgrade\s+your\s+subscription)\b/i;
-const AGY_GRPC_STATUS_WARNING_RE = /^(NOT_FOUND|INTERNAL|UNAVAILABLE|DEADLINE_EXCEEDED|RESOURCE_EXHAUSTED|BAD_GATEWAY|SERVICE_UNAVAILABLE|GATEWAY_TIMEOUT|INVALID_ARGUMENT|FAILED_PRECONDITION|ABORTED|UNKNOWN|UNIMPLEMENTED|DATA_LOSS|BAD_REQUEST|TOO_MANY_REQUESTS|PERMISSION_DENIED|FORBIDDEN|UNAUTHENTICATED|UNAUTHORIZED|CONFLICT|OUT_OF_RANGE|INTERNAL_SERVER_ERROR)(?:\s*\(\s*(?:(?:code|status|http(?:\s+status)?)\s*[:=]?\s*)?([45]\d{2})\s*\))?\s*(?::(?:\s|$)|$)/;
-const AGY_CUSTOM_STATUS_CODE_WARNING_RE = /^([A-Z][A-Z0-9_]{2,})\s*\(\s*(?:code|status|http(?:\s+status)?)\s*[:=]?\s*([45]\d{2})\s*\)\s*(?::(?:\s|$)|$)/;
-const AGY_HTTP_ERROR_WARNING_RE = /^(?:(?:(?:API|model|upstream|server|request|provider|gateway)\s+)?(?:error|failed|failure)\s*\(\s*(?:code|status|http(?:\s+status)?)\s*[:=]?\s*([45]\d{2})\s*\)|HTTP(?:\s+(?:error|status))?\s+([45]\d{2}))\s*(?::(?:\s|$)|$)/i;
-const AGY_TRANSPORT_WARNING_RE = /^transport\s+error(?:\s*\([^)]*\))?\s*(?::(?:\s|$)|$)/i;
 
 const normalizeTokenUsage = raw => {
   if (!raw || typeof raw !== "object") return null;
@@ -257,63 +257,7 @@ function buildElicitationContent(fields, answers) {
   return content;
 }
 
-function classifyAntigravityApiWarning(body, trimmed) {
-  let statusName = null;
-  let httpCode = null;
-  const grpcMatch = AGY_GRPC_STATUS_WARNING_RE.exec(body) || AGY_CUSTOM_STATUS_CODE_WARNING_RE.exec(body);
-  if (grpcMatch) {
-    statusName = grpcMatch[1];
-    httpCode = grpcMatch[2] ? Number(grpcMatch[2]) : null;
-  } else {
-    const httpMatch = AGY_HTTP_ERROR_WARNING_RE.exec(body);
-    if (httpMatch) {
-      httpCode = Number(httpMatch[1] || httpMatch[2]);
-    } else if (AGY_TRANSPORT_WARNING_RE.test(body)) {
-      const codeMatch = /\b(?:http|status|code)\s*[:=]?\s*([45]\d{2})\b/i.exec(body);
-      httpCode = codeMatch ? Number(codeMatch[1]) : null;
-      if (/\binvalid[_\s]?argument\b|\bbad\s+request\b/i.test(body)) statusName = "INVALID_ARGUMENT";
-      else if (/\bpermission[_\s]?denied\b/i.test(body)) statusName = "PERMISSION_DENIED";
-      else if (/\bunauthenticated\b|\bunauthorized\b/i.test(body)) statusName = "UNAUTHENTICATED";
-      else if (/\bresource[_\s]?exhausted\b|\btoo\s+many\s+requests\b/i.test(body)) statusName = "RESOURCE_EXHAUSTED";
-      else if (!httpCode) return { phase: "failed", code: "transport_error", message: trimmed };
-    } else {
-      return null;
-    }
-  }
-  if (httpCode === 401 || statusName === "UNAUTHENTICATED" || statusName === "UNAUTHORIZED") {
-    return { phase: "action_required", code: "auth_required", message: trimmed };
-  }
-  if (httpCode === 403 || statusName === "PERMISSION_DENIED" || statusName === "FORBIDDEN") {
-    return { phase: "action_required", code: "permission_denied", message: trimmed };
-  }
-  if (httpCode === 429 || statusName === "RESOURCE_EXHAUSTED" || statusName === "TOO_MANY_REQUESTS") {
-    return {
-      phase: "rate_limited",
-      code: statusName === "RESOURCE_EXHAUSTED" ? "resource_exhausted" : "rate_limited",
-      message: trimmed,
-    };
-  }
-  if (httpCode === 400 || statusName === "INVALID_ARGUMENT" || statusName === "BAD_REQUEST") {
-    return {
-      phase: "action_required",
-      code: "invalid_argument",
-      message: trimmed,
-      additionalDetails: "Refresh this session or switch models before retrying.",
-    };
-  }
-  if ((httpCode !== null && httpCode >= 402 && httpCode <= 428 && httpCode !== 403 && httpCode !== 404) ||
-      statusName === "FAILED_PRECONDITION" || statusName === "UNIMPLEMENTED" || statusName === "OUT_OF_RANGE") {
-    return {
-      phase: "action_required",
-      code: "request_rejected",
-      message: trimmed,
-      additionalDetails: "Check the request or refresh this session before retrying.",
-    };
-  }
-  const code = statusName ? statusName.toLowerCase() : `http_${httpCode}`;
-  return { phase: "failed", code, message: trimmed };
-}
-
+// Fallback classifier used ONLY when agy's structured SQLite DB is missing/unreadable.
 function classifyAntigravityWarning(turn) {
   const chunks = [...(turn?.chunks?.values?.() || [])].filter(item => typeof item?.content === "string" && item.content.trim());
   const finalChunk = chunks.at(-1);
@@ -322,33 +266,25 @@ function classifyAntigravityWarning(turn) {
   if (!trimmed || trimmed.length > 400 || trimmed.includes("\n\n") || trimmed.includes("```") || trimmed.split("\n").length > 2) return null;
   const match = /^⚠\uFE0F?\s+(.+)$/s.exec(trimmed);
   if (!match) return null;
-  const body = match[1];
-  if (AGY_AUTH_WARNING_RE.test(body)) {
-    return { phase: "action_required", code: "auth_required", message: trimmed };
-  }
-  if (AGY_QUOTA_WARNING_RE.test(body)) {
-    const code = /rate\s*limit|too\s+many\s+requests/i.test(body) ? "rate_limited"
-      : /capacity/i.test(body) ? "capacity_exceeded" : "quota_exceeded";
-    return { phase: "rate_limited", code, message: trimmed };
-  }
-  const apiWarning = classifyAntigravityApiWarning(body, trimmed);
-  if (apiWarning) return apiWarning;
-  if (AGY_TRANSPORT_WARNING_RE.test(body)) {
-    return { phase: "failed", code: "transport_error", message: trimmed };
-  }
-  return null;
+  const parsed = extractCanonicalFromText(match[1]);
+  if (!parsed) return null;
+  return classifyCanonicalError({
+    httpCode: parsed.httpCode,
+    grpcStatus: parsed.grpcStatus,
+    message: trimmed,
+  });
 }
 
 class AntigravitySessionRuntime {
   id = "antigravity";
   label = "Antigravity";
   templates = false;
-  constructor({ command, directory, store, publish, disconnected, mcpForSession, replyContext, taskScope, instructions, workContext, mcpServers = [], queueUser = null, hasQueued = null, queuedReceipt = null, maintenanceHeld = () => false, canRetry = null, resumed = null, dictationStatus = null, retryDelayMs = RETRY_DELAY_MS, maxAutoRetries = MAX_AUTO_RETRIES }) {
+  constructor({ command, directory, store, publish, disconnected, mcpForSession, replyContext, taskScope, instructions, workContext, mcpServers = [], queueUser = null, hasQueued = null, queuedReceipt = null, maintenanceHeld = () => false, canRetry = null, resumed = null, dictationStatus = null, agyConversationsDir = DEFAULT_CONVERSATIONS_DIR, retryDelayMs = RETRY_DELAY_MS, maxAutoRetries = MAX_AUTO_RETRIES }) {
     this.command = command;
     this.directory = path.join(directory, "antigravity");
     this.store = store;
     this.publish = publish; this.disconnected = disconnected;
-    Object.assign(this, { mcpServers, mcpForSession, replyContext, taskScope, instructions, workContext, queueUser, hasQueued, queuedReceipt, maintenanceHeld, canRetry, resumed, dictationStatus });
+    Object.assign(this, { mcpServers, mcpForSession, replyContext, taskScope, instructions, workContext, queueUser, hasQueued, queuedReceipt, maintenanceHeld, canRetry, resumed, dictationStatus, agyConversationsDir });
     this.sessions = new Map();
     this.joined = new Map();
     this.byNative = new Map();
@@ -1056,6 +992,13 @@ class AntigravitySessionRuntime {
     }
     return changed;
   }
+  resolveTurnError(state, turn) {
+    const outcome = inspectAgyTurnOutcome(state.nativeId, turn.agyStepBefore, {
+      conversationsDir: this.agyConversationsDir,
+    });
+    if (outcome.known) return outcome.error;
+    return classifyAntigravityWarning(turn);
+  }
   async run(row, state, turn, operation, guard) {
     let result, failure, written = false;
     try {
@@ -1091,12 +1034,19 @@ class AntigravitySessionRuntime {
       operation.runtimeDispatch?.onDispatch?.();
       written = true;
       turn.written = true;
+      if (turn.agyStepBefore === undefined) {
+        turn.agyStepBefore = readLatestAgyStepIndex(state.nativeId, { conversationsDir: this.agyConversationsDir });
+      }
       const response = await turn.client.call("session/prompt",
         { sessionId: state.nativeId, prompt: [{ type: "text", text: text.join("\n\n") }, ...operation.blocks] }, 0);
       if (!stopReasons.has(response.stopReason)) throw new Error("Antigravity returned no recognized prompt outcome");
       result = response;
       if (response.usage) this.recordPromptUsage(state, turn, response.usage);
-      if (result.stopReason !== "cancelled" && !classifyAntigravityWarning(turn)) {
+      const turnError = result.stopReason === "end_turn" ? this.resolveTurnError(state, turn) : null;
+      if (result.stopReason === "end_turn" && (!turn.latest || operation.order >= turn.latest.order)) {
+        turn.resolvedError = turnError;
+      }
+      if (result.stopReason !== "cancelled" && !turnError) {
         const committed = this.commitPromptHashes(state, turn, operation.order, nativeId, {
           ...(sendInstructions ? { instructionsHash } : {}),
           ...(sendContext ? { contextHash } : {}),
@@ -1181,7 +1131,7 @@ class AntigravitySessionRuntime {
     } else if (reason === "cancelled" || (turn.stopped && !reason)) {
       status = "interrupted";
     } else if (reason === "end_turn" && !turn.stopped) {
-      const warning = classifyAntigravityWarning(turn);
+      const warning = turn.resolvedError !== undefined ? turn.resolvedError : this.resolveTurnError(state, turn);
       if (warning) {
         status = "failed";
         state.error = warning.additionalDetails ? `${warning.message} ${warning.additionalDetails}` : warning.message;
@@ -1194,7 +1144,7 @@ class AntigravitySessionRuntime {
             code: warning.code,
             message: warning.message,
             ...(warning.additionalDetails ? { additionalDetails: warning.additionalDetails } : {}),
-            source: "acp-warning",
+            source: warning.source || "acp-warning",
             willRetry: false,
             attempt: null,
             maxAttempts: null,

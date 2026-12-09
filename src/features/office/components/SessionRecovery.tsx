@@ -3,7 +3,7 @@ import { useUiText } from "@/lib/i18n/ui-language";
 export type ModelRecovery = {
   layer: "model"; turnId: string; phase: "reconnecting" | "retrying" | "retry_observed" | "failed" | "action_required" | "rate_limited";
   code: string | null; message: string; willRetry: boolean;
-  additionalDetails?: string | null; source?: "native-error" | "native-diagnostic" | "acp-warning";
+  additionalDetails?: string | null; source?: "native-error" | "native-diagnostic" | "acp-warning" | "agy-db";
   attempt: number | null; maxAttempts: number | null; nextRetryAt: number | null;
 };
 export type RecoveryState = {
