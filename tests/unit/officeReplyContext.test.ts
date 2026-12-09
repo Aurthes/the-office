@@ -236,11 +236,17 @@ it("publishes incoming batch context before dispatch and retains each handoff af
     { deliveryId: "one", sender: { id: "a", name: "A" }, taskId: "task-a", phaseId: "phase-a", handoffId: "handoff-a", questions: [question] },
     { deliveryId: "two", sender: { id: "b", name: "B" }, taskId: "task-b", phaseId: "phase-b", handoffId: "handoff-b", questions: [question] },
   ];
+  const compactDeliveries = [
+    { deliveryId: "one", sender: { id: "a", name: "A" }, taskId: "task-a", phaseId: "phase-a", handoffId: "handoff-a", questions: [{ id: question.id, summary: question.summary }] },
+    { deliveryId: "two", sender: { id: "b", name: "B" }, taskId: "task-b", phaseId: "phase-b", handoffId: "handoff-b", questions: [{ id: question.id, summary: question.summary }] },
+  ];
   context.prepare("head", "batch-request", { questions: [question], deliveries });
-  expect(context.forModel("head", "batch-request").context).toMatchObject({ deliveries });
+  expect(context.forModel("head", "batch-request").context).toMatchObject({ deliveries: compactDeliveries });
   expect(context.forModel("head", "batch-request").context.taskId).toBeUndefined();
   context.record("head", user("batch", "**From agent: A**", "received"), "batch-request");
-  expect(new OfficeReplyContext(root).forModel("head").context.deliveries).toEqual(deliveries);
+  const restored = new OfficeReplyContext(root);
+  expect(restored.forModel("head").context.deliveries).toEqual(compactDeliveries);
+  expect(restored.state("head").context.deliveries).toEqual(deliveries);
 });
 
 it("auto-binds routine single-question replies with normalized <=120 char summary and reuses the same Q within the turn", () => {
@@ -336,4 +342,90 @@ it("caps forModel knownQuestions to 3 recent non-trivial deduplicated non-select
   expect(model.knownQuestions).toHaveLength(3);
   // Explicit discovery state still retains up to 12 known Qs.
   expect(context.state("head").knownQuestions.length).toBeGreaterThan(3);
+});
+
+it("compacts forModel deliveries by >=65% while preserving full server-side provenance and source resolution", async () => {
+  const { root, context } = fixture();
+  const longInitial = "Audit all Office workflow prompts, MCP tool schemas, question context injections, and guided refresh thresholds for token inefficiency. ".repeat(4).trim();
+  const longClarification = "Proceed with implementing all recommended token-efficiency optimizations in parallel across workers and verify byte savings with unit tests. ".repeat(4).trim();
+  context.record("ceo", user("u-root", longInitial, "t-root"));
+  const rootQ = (await define(context, "ceo", "Audit Office workflow, AGENTS.md, and context injections for token inefficiency")).opened.q;
+  context.record("ceo", user("u-mid", longClarification, "t-mid"));
+  const midQ = (await define(context, "ceo", "Implement all recommended token-efficiency optimizations across Office Gateway and MCP", { parentQuestionId: rootQ })).opened.q;
+  const leafQ = (await define(context, "ceo", "Execute all token-efficiency optimizations in parallel across workers", { parentQuestionId: midQ })).opened.q;
+  const fullQuestion = context.describeQuestion(leafQ);
+  expect(fullQuestion.sources).toHaveLength(2);
+  expect(fullQuestion.parents).toHaveLength(2);
+
+  const rawDelivery = {
+    taskId: "0d6e501a-59d5-4f9a-aa09-806f732edcb0",
+    taskTitle: "Office Token-Efficiency Optimization (Prompts, MCP/Q, Refresh Thresholds, agy Isolation, AGENTS.md)",
+    questions: [fullQuestion],
+    phaseId: "dd24743c-4f7f-4507-8940-860c1dda2a6e",
+    phaseTitle: "R3-2: Slim questionContext.context.deliveries[] in forModel()",
+    notice: { revision: 53 },
+    managerId: "78bad9e9-4dc9-493d-8d8d-dfeb70142ac9",
+    workerId: "88153b5f-579c-4d3f-8523-4ffbe409e090",
+    role: "reviewer",
+    handoffState: "review",
+    returnedForChanges: false,
+    deliveryId: "delegation-be9a0900-e60c-4be1-985b-c6f12a7ced4b",
+    sender: { source: "agent", id: "88153b5f-579c-4d3f-8523-4ffbe409e090", name: "worker1" },
+    handoffId: "8ea5aaaa-5a48-4484-a84f-300aa7ddbce7",
+  };
+  const returnedDelivery = {
+    ...rawDelivery,
+    deliveryId: "delegation-return-0001",
+    role: "worker",
+    handoffState: "working",
+    returnedForChanges: true,
+  };
+
+  context.prepare("head", "submit-req", { questions: [fullQuestion], deliveries: [rawDelivery] });
+  const pendingModel = context.forModel("head", "submit-req");
+  expect(pendingModel.context.deliveries).toEqual([
+    {
+      taskId: rawDelivery.taskId,
+      taskTitle: rawDelivery.taskTitle,
+      phaseId: rawDelivery.phaseId,
+      phaseTitle: rawDelivery.phaseTitle,
+      handoffId: rawDelivery.handoffId,
+      role: "reviewer",
+      handoffState: "review",
+      notice: { revision: 53 },
+      deliveryId: rawDelivery.deliveryId,
+      sender: { id: "88153b5f-579c-4d3f-8523-4ffbe409e090", name: "worker1" },
+      questions: [{ id: leafQ, summary: fullQuestion.summary }],
+    },
+  ]);
+  const serializedPending = JSON.stringify(pendingModel.context.deliveries[0]);
+  expect(serializedPending).not.toContain("sources");
+  expect(serializedPending).not.toContain("parents");
+  expect(serializedPending).not.toContain("createdBy");
+  expect(serializedPending).not.toContain("createdAt");
+  expect(serializedPending).not.toContain("parentQuestionId");
+  expect(serializedPending).not.toContain("managerId");
+  expect(serializedPending).not.toContain("workerId");
+  expect(serializedPending).not.toContain("returnedForChanges");
+  expect(serializedPending).not.toContain('"source":"agent"');
+
+  // Verify >=65% JSON byte reduction on realistic worker-submission delivery.
+  const beforeBytes = Buffer.byteLength(JSON.stringify(rawDelivery));
+  const afterBytes = Buffer.byteLength(serializedPending);
+  const reduction = (beforeBytes - afterBytes) / beforeBytes;
+  expect(reduction).toBeGreaterThanOrEqual(0.65);
+
+  // Verify returnedForChanges: true is preserved when true.
+  context.prepare("worker1", "return-req", { questions: [fullQuestion], deliveries: [returnedDelivery] });
+  expect(context.forModel("worker1", "return-req").context.deliveries[0].returnedForChanges).toBe(true);
+
+  // Record the handoff and verify full provenance & server-side question_context resolution remain intact.
+  context.record("head", user("submission", "**From agent: worker1**\n\nSubmitted R3-2", "review-turn"), "submit-req");
+  context.record("head", answer("review-reply", "review-turn"));
+  const restored = new OfficeReplyContext(root);
+  expect(restored.state("head").context.deliveries).toEqual([rawDelivery]);
+  expect(restored.decorate("head", [answer("review-reply", "review-turn")])[0].replyContext.questions[0]).toEqual(fullQuestion);
+  const resolved = await restored.context("head", { answering: [leafQ] });
+  expect(resolved.context.questions[0].sources).toEqual(fullQuestion.sources);
+  expect(resolved.context.questions[0].parents).toEqual(fullQuestion.parents);
 });
