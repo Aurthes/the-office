@@ -146,3 +146,76 @@ it("cuts continuation JSON byte size by >=35% for a 3-task agentState",()=>{
  const reduction=(rawBytes-compactBytes)/rawBytes;
  expect(reduction).toBeGreaterThanOrEqual(0.35);
 });
+
+it("clips long phase.notes to <=200 chars in context() while preserving full notes in read()",()=>{
+ const f=fixture();
+ const longNotes=("Current stage:   running benchmark.\n\tDone: verified   baseline metrics. ").repeat(40);
+ expect(longNotes.length).toBeGreaterThan(2000);
+ const full={
+  version:1,
+  tasks:[{
+   taskId:"00000000-0000-4000-8000-000000000401",
+   code:"T401",
+   title:"Long notes task",
+   revision:3,
+   roles:["Assignee"],
+   phases:[
+    {id:"p-long",title:"Long phase",status:"paused",notes:longNotes},
+    {id:"p-ws",title:"Whitespace phase",status:"paused",notes:"   \n\t  "},
+   ],
+   waitingFor:[],
+   source:"task://00000000-0000-4000-8000-000000000401",
+   next:DEFAULT_CONTINUATION_NEXT,
+  }],
+ };
+ f.states.saveContinuation(id,{revision:0,continuation:full});
+ expect(f.states.read(id).continuation.tasks[0].phases[0].notes).toBe(longNotes);
+ const ctx=f.states.context(id);
+ const clipped=ctx.continuation.tasks[0].phases[0].notes;
+ expect(clipped.length).toBeLessThanOrEqual(200);
+ expect(clipped.endsWith("…")).toBe(true);
+ expect(clipped).not.toMatch(/[\r\n\t]| {2}/);
+ expect(ctx.continuation.tasks[0].phases[1]).not.toHaveProperty("notes");
+});
+
+it("filters inactive tasks in context(), omits empty continuation without historySource, and fails safe if isTaskActive throws",()=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),"agent-state-filter-"));roots.push(root);
+ const dir=path.join(root,"states");
+ const agent=(key:string)=>{if(key!==id)throw Error("Missing employee");};
+ const activeId="00000000-0000-4000-8000-000000000501";
+ const doneId="00000000-0000-4000-8000-000000000502";
+ const makeTask=(taskId:string,code:string)=>({
+  taskId,code,title:`Task ${code}`,revision:2,roles:["Owner"],
+  phases:[{id:`p-${code}`,title:"Phase",status:"paused",notes:"note"}],
+  waitingFor:[],source:`task://${taskId}`,next:DEFAULT_CONTINUATION_NEXT,
+ });
+
+ // Case 1: filters out done task, keeps active task, read() preserves both.
+ const mixed=new AgentStates(dir,agent,{isTaskActive:(taskId:string)=>taskId!==doneId});
+ mixed.saveContinuation(id,{revision:0,continuation:{version:1,tasks:[makeTask(activeId,"T501"),makeTask(doneId,"T502")]}});
+ expect(mixed.read(id).continuation.tasks.map((t:{taskId:string})=>t.taskId)).toEqual([activeId,doneId]);
+ expect(mixed.context(id).continuation.tasks.map((t:{taskId:string})=>t.taskId)).toEqual([activeId]);
+
+ // Case 2: all tasks filtered out and no historySource -> continuation omitted in context().
+ const noneActive=new AgentStates(dir,agent,{isTaskActive:()=>false});
+ const emptyCtx=noneActive.context(id);
+ expect(emptyCtx.status).toBe("available");
+ expect(emptyCtx).not.toHaveProperty("continuation");
+ expect(noneActive.read(id).continuation.tasks).toHaveLength(2);
+
+ // Case 3: all tasks filtered out WITH historySource -> keeps historySource with tasks: [].
+ const withHistory=compactContinuation({
+  version:1,
+  historySource:{employeeId:id,conversationVersion:2,turnId:"turn-1"},
+  tasks:[makeTask(doneId,"T502")],
+ },{isTaskActive:()=>false});
+ expect(withHistory).toEqual({
+  version:1,
+  historySource:{employeeId:id,conversationVersion:2,turnId:"turn-1"},
+  tasks:[],
+ });
+
+ // Case 4: throwing isTaskActive fails safe and keeps tasks.
+ const throwing=new AgentStates(dir,agent,{isTaskActive:()=>{throw new Error("todos unavailable");}});
+ expect(throwing.context(id).continuation.tasks.map((t:{taskId:string})=>t.taskId)).toEqual([activeId,doneId]);
+});

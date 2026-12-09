@@ -26,26 +26,48 @@ function continuation(value, status = 400) {
     || value.historySource && (!str(value.historySource.employeeId) || !Number.isSafeInteger(value.historySource.conversationVersion) || value.historySource.conversationVersion < 1 || !(value.historySource.turnId === null || str(value.historySource.turnId)))) fail(status, "Saved task continuation is invalid.");
   return value;
 }
-function compactContinuation(value) {
+const DEFAULT_MAX_PHASE_NOTE_CHARS = 200;
+function clipPhaseNote(notes, maxChars = DEFAULT_MAX_PHASE_NOTE_CHARS) {
+  const normalized = String(notes || "").replace(/\s+/g, " ").trim();
+  if (!normalized) return "";
+  if (!Number.isFinite(maxChars) || maxChars <= 0 || normalized.length <= maxChars) return normalized;
+  if (maxChars === 1) return "…";
+  return `${normalized.slice(0, maxChars - 1).trimEnd()}…`;
+}
+function compactContinuation(value, { isTaskActive, maxPhaseNoteChars = DEFAULT_MAX_PHASE_NOTE_CHARS } = {}) {
   if (!value) return value;
+  const filterTasks = typeof isTaskActive === "function";
+  const safeIsTaskActive = taskId => {
+    try { return isTaskActive(taskId) !== false; }
+    catch { return true; }
+  };
+  const tasks = (filterTasks ? value.tasks.filter(t => safeIsTaskActive(t.taskId)) : value.tasks).map(t => ({
+    taskId: t.taskId,
+    code: t.code,
+    title: t.title,
+    revision: t.revision,
+    roles: t.roles,
+    phases: t.phases.map(p => {
+      const notes = clipPhaseNote(p.notes, maxPhaseNoteChars);
+      return { id: p.id, title: p.title, status: p.status, ...(notes ? { notes } : {}) };
+    }),
+    ...(t.waitingFor && t.waitingFor.length ? { waitingFor: t.waitingFor } : {}),
+    ...(t.source && t.source !== `task://${t.taskId}` ? { source: t.source } : {}),
+    ...(t.next && t.next !== DEFAULT_CONTINUATION_NEXT ? { next: t.next } : {}),
+  }));
+  if (!tasks.length && !value.historySource) return null;
   return {
     version: value.version,
     ...(value.historySource ? { historySource: value.historySource } : {}),
-    tasks: value.tasks.map(t => ({
-      taskId: t.taskId,
-      code: t.code,
-      title: t.title,
-      revision: t.revision,
-      roles: t.roles,
-      phases: t.phases.map(p => ({ id: p.id, title: p.title, status: p.status, ...(p.notes ? { notes: p.notes } : {}) })),
-      ...(t.waitingFor && t.waitingFor.length ? { waitingFor: t.waitingFor } : {}),
-      ...(t.source && t.source !== `task://${t.taskId}` ? { source: t.source } : {}),
-      ...(t.next && t.next !== DEFAULT_CONTINUATION_NEXT ? { next: t.next } : {}),
-    })),
+    tasks,
   };
 }
 class AgentStates {
-  constructor(directory, agent) { this.directory = directory; this.agent = agent; }
+  constructor(directory, agent, options = {}) {
+    this.directory = directory;
+    this.agent = agent;
+    this.isTaskActive = typeof options?.isTaskActive === "function" ? options.isTaskActive : null;
+  }
   check(id) {
     if (typeof id !== "string" || !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(id)) fail(400, "A stable Office employee ID is required.");
     this.agent(id); // Resolve Office identity, never a display name or native ID.
@@ -96,7 +118,11 @@ class AgentStates {
   context(id) {
     try {
       const state = this.read(id);
-      return { status: "available", ...state, ...(state.continuation ? { continuation: compactContinuation(state.continuation) } : {}) };
+      const compacted = state.continuation ? compactContinuation(state.continuation, { isTaskActive: this.isTaskActive }) : null;
+      const out = { status: "available", ...state };
+      if (compacted) out.continuation = compacted;
+      else delete out.continuation;
+      return out;
     }
     catch { return { id, status: "unavailable", message: "Agent State could not be read. Do not assume a saved memory exists." }; }
   }

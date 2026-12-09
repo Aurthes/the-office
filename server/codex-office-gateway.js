@@ -491,7 +491,14 @@ store.developerInstructions = (_row, companyContext) => buildCodexWorkflowForRol
   userDeveloperInstructions: native?.userDeveloperInstructions || "",
 });
 store.managerWorkflowDelta = (_row, companyContext) => codexManagerWorkflowDeltaForRole(companyContext);
-const agentStates = new AgentStates(path.join(directory, "agent-states"), id => store.get(id));
+const agentStates = new AgentStates(path.join(directory, "agent-states"), id => store.get(id), {
+  isTaskActive: taskId => {
+    try {
+      const row = todos?.raw?.(taskId);
+      return !row || (row.status !== "done" && !row.archived);
+    } catch { return true; }
+  },
+});
 store.agentStateContext = id => agentStates.context(id);
 store.initializePosition = (session, title) => company.initializePosition(session, title, async (key, id, position) => {
   // Use the existing settings owner/API, rather than adding a second file writer.
