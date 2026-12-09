@@ -22,6 +22,13 @@ const { ceo: CEO_ID } = require("../../src/lib/office/identities.json");
 const { TASK_CARD_GUIDANCE, TASK_PROGRESS_GUIDANCE } = require("../../server/office-task-authoring");
 const { CodexOfficeStore, diffContextSlices } = require("../../server/codex-office-store");
 const { fixedInventory, packetParts } = require("../../server/office-management-measurements");
+const {
+  CODEX_SKILL_POINTER,
+  nativeWorkerWorkflow,
+  nativeWorkflow,
+  buildCodexWorkflowForRole,
+  codexManagerWorkflowDeltaForRole,
+} = require("../../server/codex-office-gateway");
 
 const roots: string[] = [];
 afterEach(() => {
@@ -639,5 +646,154 @@ describe("R2-D compact company & delegatedTasks payloads", () => {
       state: "working",
       delivery: "sent",
     });
+  });
+});
+
+describe("Codex role-scoped workflow instructions and zero duplication", () => {
+  it("scopes Codex Worker vs Head instructions, trims legacy skill pointer, and keeps fixedInventory exact", () => {
+    const legacyPointer = "\nUse the native office-collaboration skill for current collaboration and department Head guidance. It supersedes earlier Office collaboration and department Head text in conversation history.";
+    const legacyTotal = (WORKFLOW + legacyPointer + "\n" + TASK_WORKFLOW).length;
+
+    const workerInstructions = buildCodexWorkflowForRole({ title: "Worker", directReports: [] });
+    const headInstructions = buildCodexWorkflowForRole({ title: "Head", canRecruit: true });
+    const ceoInstructions = buildCodexWorkflowForRole({ title: "CEO" });
+
+    expect(CODEX_SKILL_POINTER).toContain("office-collaboration");
+    expect(CODEX_SKILL_POINTER.length).toBeLessThan(legacyPointer.length);
+
+    expect(workerInstructions).toBe(`${nativeWorkerWorkflow}\n${TASK_WORKFLOW}`);
+    expect(headInstructions).toBe(`${nativeWorkflow}\n${TASK_WORKFLOW}`);
+    expect(ceoInstructions).toBe(headInstructions);
+
+    // Worker saves >=1,500 chars vs Head and >=1,650 chars vs legacy global instructions.
+    expect(headInstructions.length - workerInstructions.length).toBeGreaterThanOrEqual(1500);
+    expect(legacyTotal - workerInstructions.length).toBeGreaterThanOrEqual(1650);
+
+    // Worker omits CEO/Head delegation, review, recall, and recruitment rules.
+    expect(workerInstructions).toContain("office-collaboration");
+    expect(workerInstructions).toContain("Office task workflow:");
+    expect(workerInstructions).not.toContain("todo_delegate");
+    expect(workerInstructions).not.toContain("todo_review");
+    expect(workerInstructions).not.toContain("todo_recall");
+    expect(workerInstructions).not.toContain("todo_recruit");
+    expect(workerInstructions).not.toContain("delegationMode is a default");
+
+    // Head/CEO keeps full manager guidance with zero duplicated workflow sections.
+    expect(headInstructions).toContain("todo_delegate");
+    expect(headInstructions).toContain("todo_review");
+    expect(headInstructions.split("Office company workflow:").length - 1).toBe(1);
+    expect(headInstructions.split("Office task workflow:").length - 1).toBe(1);
+    expect(headInstructions.split("office-collaboration").length - 1).toBe(1);
+
+    // User-authored developer_instructions is preserved cleanly when present.
+    const withUser = buildCodexWorkflowForRole({ title: "Worker" }, { userDeveloperInstructions: "Custom user rule." });
+    expect(withUser).toBe(`Custom user rule.\n${workerInstructions}`);
+
+    // Management measurements fixedInventory reconciles exact UTF-8 bytes for both Worker and Head.
+    for (const wf of [nativeWorkerWorkflow, nativeWorkflow]) {
+      const inv = fixedInventory(wf, TASK_WORKFLOW);
+      expect(inv.reduce((sum: number, item: { bytes: number }) => sum + item.bytes, 0))
+        .toBe(Buffer.byteLength(`${wf}\n${TASK_WORKFLOW}`, "utf8"));
+      expect(inv.find((item: { component: string }) => item.component === "shared").bytes).toBeGreaterThan(0);
+    }
+
+    // Manager delta is empty for Workers and non-empty for Heads/CEO.
+    expect(codexManagerWorkflowDeltaForRole({ title: "Worker", directReports: [] })).toBe("");
+    const delta = codexManagerWorkflowDeltaForRole({ title: "Head" });
+    expect(delta.length).toBeGreaterThan(1500);
+    expect(delta).toContain("todo_delegate");
+    expect(delta).not.toContain("Office company workflow:");
+  });
+
+  it("passes role-scoped developerInstructions on thread/start without duplicating workflow in thread/inject_items", async () => {
+    const f = createStoreFixture();
+    f.row.codexThreadId = undefined as any;
+    const headRow = {
+      id: "head-1",
+      name: "Office-Head",
+      projectId: null,
+      workspace: f.workspace,
+      settings: { accessMode: ":workspace", model: null, effort: null },
+      status: "idle",
+    };
+    f.store.data.sessions = [f.row, headRow];
+    let nextThread = 0;
+    f.client.call = vi.fn(async (method: string) => {
+      if (method === "thread/start") return { thread: { id: `native-${++nextThread}` }, model: "model-a" };
+      if (method === "turn/start") return { turn: { id: "turn-1" } };
+      return {};
+    });
+
+    f.store.companyContext = (id: string) =>
+      id === "head-1"
+        ? { agentId: id, title: "Head", canRecruit: true, directReports: [{ id: f.row.id }] }
+        : { agentId: id, title: "Worker", canRecruit: false, directReports: [] };
+    f.store.developerInstructions = (_row: unknown, company: unknown) => buildCodexWorkflowForRole(company);
+    f.store.managerWorkflowDelta = (_row: unknown, company: unknown) => codexManagerWorkflowDeltaForRole(company);
+
+    // Worker turn/start -> thread/start gets WORKER_WORKFLOW + skill pointer + TASK_WORKFLOW.
+    await f.store.call("turn/start", { threadId: f.row.id, input: [] });
+    // Head turn/start -> thread/start gets full WORKFLOW + skill pointer + TASK_WORKFLOW.
+    await f.store.call("turn/start", { threadId: headRow.id, input: [] });
+
+    const starts = f.client.call.mock.calls.filter(([method]) => method === "thread/start");
+    expect(starts).toHaveLength(2);
+
+    const workerParams = starts[0][1] as any;
+    const headParams = starts[1][1] as any;
+    expect(workerParams).not.toHaveProperty("company");
+    expect(headParams).not.toHaveProperty("company");
+    expect(workerParams.developerInstructions).toBe(`${nativeWorkerWorkflow}\n${TASK_WORKFLOW}`);
+    expect(headParams.developerInstructions).toBe(`${nativeWorkflow}\n${TASK_WORKFLOW}`);
+    expect(headParams.developerInstructions.length - workerParams.developerInstructions.length).toBeGreaterThanOrEqual(1500);
+
+    // Neither Worker nor Head injects duplicate manager workflow delta into thread/inject_items.
+    const injections = f.client.call.mock.calls.filter(([method]) => method === "thread/inject_items");
+    expect(injections).toHaveLength(2);
+    for (const [, params] of injections) {
+      const injectedText = (params as any).items.map((i: any) => i.content[0].text).join("\n");
+      expect(injectedText).not.toContain("delegationMode is a default");
+      expect(injectedText).not.toContain("Office company workflow:");
+    }
+  });
+
+  it("injects manager workflow delta once for a refreshed Head thread created outside ensureThread, and never for a refreshed Worker", async () => {
+    const f = createStoreFixture();
+    // Simulate threads created by codex-session-refresh (codexThreadId present, contextThreadId null, developerInstructionsThreadId unset).
+    f.row.codexThreadId = "refreshed-worker-thread";
+    const headRow: any = {
+      id: "head-1",
+      name: "Office-Head",
+      projectId: null,
+      workspace: f.workspace,
+      codexThreadId: "refreshed-head-thread",
+      settings: { accessMode: ":workspace", model: null, effort: null },
+      status: "idle",
+    };
+    f.store.data.sessions = [f.row, headRow];
+    f.store.companyContext = (id: string) =>
+      id === "head-1"
+        ? { agentId: id, title: "Head", canRecruit: true, directReports: [{ id: f.row.id }] }
+        : { agentId: id, title: "Worker", canRecruit: false, directReports: [] };
+    f.store.developerInstructions = (_row: unknown, company: unknown) => buildCodexWorkflowForRole(company);
+    f.store.managerWorkflowDelta = (_row: unknown, company: unknown) => codexManagerWorkflowDeltaForRole(company);
+
+    // Refreshed Worker turn 1: no manager delta injected.
+    await f.store.call("turn/start", { threadId: f.row.id, input: [] });
+    // Refreshed Head turn 1: injects manager delta once alongside project context.
+    await f.store.call("turn/start", { threadId: headRow.id, input: [] });
+    // Refreshed Head turn 2: no re-injection.
+    await f.store.call("turn/start", { threadId: headRow.id, input: [] });
+
+    const injections = f.client.call.mock.calls.filter(([method]) => method === "thread/inject_items");
+    expect(injections).toHaveLength(2);
+
+    const workerInjected = (injections[0][1] as any).items.map((i: any) => i.content[0].text).join("\n");
+    expect(workerInjected).not.toContain("delegationMode is a default");
+
+    const headInjected = (injections[1][1] as any).items.map((i: any) => i.content[0].text).join("\n");
+    expect(headInjected).toContain("delegationMode is a default");
+    expect(headInjected).not.toContain("Office company workflow:");
+    expect(headRow.developerInstructionsThreadId).toBe("refreshed-head-thread");
   });
 });

@@ -44,7 +44,21 @@ const { OfficeTodos, activeDelegation, handlingAgentId, isPhaseTask, isTaskMetad
 const { OfficeSchedules } = require("./office-schedules");
 const { CodexSessionComposer } = require("./codex-session-composer");
 const { CodexMessageSearch } = require("./codex-message-search");
-const { OfficeCompany, WORKFLOW, TASK_WORKFLOW, buildWorkflowForRole } = require("./office-company");
+const { OfficeCompany, WORKFLOW, WORKER_WORKFLOW, TASK_WORKFLOW, buildWorkflowForRole } = require("./office-company");
+const CODEX_SKILL_POINTER = "\nUse the native office-collaboration skill for collaboration and Head guidance.";
+const nativeWorkerWorkflow = WORKER_WORKFLOW + CODEX_SKILL_POINTER;
+const nativeWorkflow = WORKFLOW + CODEX_SKILL_POINTER;
+const CODEX_MANAGER_WORKFLOW_DELTA = WORKFLOW.slice(WORKER_WORKFLOW.length).trim();
+
+function buildCodexWorkflowForRole(company, { includeTaskWorkflow = true, userDeveloperInstructions = "" } = {}) {
+  const roleWorkflow = buildWorkflowForRole(company, { includeTaskWorkflow: false });
+  const body = `${roleWorkflow}${CODEX_SKILL_POINTER}${includeTaskWorkflow ? `\n${TASK_WORKFLOW}` : ""}`;
+  return userDeveloperInstructions ? `${userDeveloperInstructions}\n${body}` : body;
+}
+
+function codexManagerWorkflowDeltaForRole(company) {
+  return buildWorkflowForRole(company, { includeTaskWorkflow: false }) === WORKFLOW ? CODEX_MANAGER_WORKFLOW_DELTA : "";
+}
 const { OfficeDelegation, taskNotification, directMessage } = require("./office-delegation");
 const { OfficeReplyContext, taskReplyContext, sourceOf } = require("./office-reply-context");
 const { gatewayMethods } = require("./office-todo-mcp");
@@ -113,13 +127,12 @@ const reservation = new BackendReservation(directory, () => backendBlockers({ na
 const features = { dictation: false, dictationHTTP: true, voice: selectedBackend === "codex", prediction: false, terminal: false, schedules: true, todos: true, composer: selectedBackend === "codex", accountVersion: 0 };
 const broadcast = (event, payload) => { const frame = JSON.stringify({ type: "event", event, seq: seq++, payload }); for (const ws of clients) if (ws.readyState === WebSocket.OPEN) ws.send(frame); };
 function changed() { if (!rosterTimer) rosterTimer = setTimeout(() => { rosterTimer = null; broadcast("roster.updated", { ts: Date.now() }); }, 150); }
-const nativeWorkflow = WORKFLOW + "\nUse the native office-collaboration skill for current collaboration and department Head guidance. It supersedes earlier Office collaboration and department Head text in conversation history.";
 const nativeHome = process.env.CLAW3D_OFFICE_CODEX_HOME || path.join(directory, "codex");
 const openCodex = () => new (require("./codex-office-client").CodexOfficeClient)({
   onScopeMetadata: value => tokenUsage?.observeScope(value),
   onNativeRetry: value => { const id = controls?.nativeRetry(value); if (id) stream?.changed(id); },
   onScopeGap: reason => tokenUsage?.scopeGap(reason),
-  additionalInstructions: nativeWorkflow + "\n" + TASK_WORKFLOW,
+  additionalInstructions: `${nativeWorkerWorkflow}\n${TASK_WORKFLOW}`,
   skillRoots: [path.join(__dirname, "codex-skills")],
   env: { ...codexEnvironment, OFFICE_TASK_GATEWAY_URL: mcpAddress, OFFICE_TASK_GATEWAY_TOKEN: codexToolToken },
   configOverrides: [
@@ -159,7 +172,8 @@ tokenUsage = new OfficeTokenUsage({ directory, home: nativeHome, sessions: () =>
   resolveSource: async (threadId, native) => (await codexUsageCall(native, "thread/read", { threadId, includeTurns: false })).thread?.path,
 });
 if (tokenUsage.management.enabled) {
-  for (const item of fixedInventory(nativeWorkflow, TASK_WORKFLOW)) tokenUsage.management.record({ kind: "inventory", operation: "suppliedToNative", ...item });
+  for (const item of fixedInventory(nativeWorkerWorkflow, TASK_WORKFLOW)) tokenUsage.management.record({ kind: "inventory", operation: "suppliedToNative", role: "Worker", ...item });
+  for (const item of fixedInventory(nativeWorkflow, TASK_WORKFLOW)) tokenUsage.management.record({ kind: "inventory", operation: "suppliedToNative", role: "Head", ...item });
   store.managementMeasurements = tokenUsage.management;
 }
 // Display lookup only, using already loaded records; no I/O or native RPC.
@@ -472,6 +486,11 @@ store.questionContext = (id, requestId) => {
 };
 const company = new OfficeCompany(store);
 store.companyContext = id => company.forTurn(id);
+store.developerInstructions = (_row, companyContext) => buildCodexWorkflowForRole(companyContext, {
+  includeTaskWorkflow: true,
+  userDeveloperInstructions: native?.userDeveloperInstructions || "",
+});
+store.managerWorkflowDelta = (_row, companyContext) => codexManagerWorkflowDeltaForRole(companyContext);
 const agentStates = new AgentStates(path.join(directory, "agent-states"), id => store.get(id));
 store.agentStateContext = id => agentStates.context(id);
 store.initializePosition = (session, title) => company.initializePosition(session, title, async (key, id, position) => {
@@ -1044,4 +1063,4 @@ runtime.start().then(() => {
 }
 
 if (require.main === module) startOfficeGateway();
-module.exports = { startOfficeGateway };
+module.exports = { startOfficeGateway, CODEX_SKILL_POINTER, nativeWorkerWorkflow, nativeWorkflow, buildCodexWorkflowForRole, codexManagerWorkflowDeltaForRole };
