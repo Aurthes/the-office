@@ -57,6 +57,7 @@ class OfficeGuidedRefresh {
       interruptTimeoutMs,
     });
     this.active = new Map();
+    if (refresh && typeof refresh === "object") refresh.guided = this;
     for (const row of refresh.store.data.sessions) {
       for (const op of Object.values(row.refreshOperations || {})) {
         if (op.guided && UNFINISHED_STATUSES.has(op.status)) {
@@ -71,6 +72,7 @@ class OfficeGuidedRefresh {
         if (op.guided && ["uncertain", "failed", "cancelled"].includes(current?.status)) {
           if (op.injectionRequestId) refresh.settleTrigger(row.id, op.injectionRequestId);
           if (op.stateUpdateRequestId) refresh.settleTrigger(row.id, op.stateUpdateRequestId);
+          if (op.triggerRequestId) refresh.settleTrigger(row.id, op.triggerRequestId);
         }
       }
     }
@@ -87,7 +89,16 @@ class OfficeGuidedRefresh {
     if (!REQUEST_ID_RE.test(p.requestId || "")) {
       throw new Error("Choose a stable guided refresh request ID (1–80 letters, digits, _ or -)");
     }
-    const hash = crypto.createHash("sha256").update(JSON.stringify(["guided", row.id])).digest("hex");
+    const skipInjection = p.skipInjection === true;
+    const allowBusy = p.allowBusy !== false;
+    const triggerRequestId = typeof p.triggerRequestId === "string" && p.triggerRequestId ? p.triggerRequestId : null;
+    const taskId = typeof p.taskId === "string" && p.taskId ? p.taskId : null;
+    const triggerReason = typeof p.triggerReason === "string" && p.triggerReason ? p.triggerReason : null;
+    const isHandoff = skipInjection || !allowBusy || Boolean(triggerRequestId || taskId || triggerReason);
+    const hashPayload = isHandoff
+      ? ["guided", row.id, { skipInjection, allowBusy, triggerRequestId, taskId, triggerReason }]
+      : ["guided", row.id];
+    const hash = crypto.createHash("sha256").update(JSON.stringify(hashPayload)).digest("hex");
     const old = row.refreshOperations?.[p.requestId];
     if (old) {
       if (!old.guided || old.guidedHash !== hash) throw new Error("Guided refresh request ID conflict");
@@ -130,6 +141,9 @@ class OfficeGuidedRefresh {
       oldNativeThreadId: currentNativeId(row),
       stateUpdateRequestId: `${p.requestId}-state`,
       injectionRequestId: `${p.requestId}-inject`,
+      ...(triggerRequestId ? { triggerRequestId } : {}),
+      ...(taskId ? { taskId } : {}),
+      ...(triggerReason ? { triggerReason } : {}),
       wasBusy: false,
     };
     try {
@@ -140,7 +154,9 @@ class OfficeGuidedRefresh {
     }
     const running = { fence };
     this.active.set(row.id, running);
-    running.promise = this.run(row, fence, op).finally(() => {
+    const validateAdmission = typeof p.validateAdmission === "function" ? p.validateAdmission : null;
+    const handoffOptions = { skipInjection, allowBusy, triggerRequestId, taskId, triggerReason, validateAdmission };
+    running.promise = this.run(row, fence, op, handoffOptions).finally(() => {
       this.active.delete(row.id);
       if (refresh.fences.get(row.id) === fence) refresh.fences.delete(row.id);
       refresh.changed(row.id, row.refreshOperations?.[p.requestId]);
@@ -173,7 +189,9 @@ class OfficeGuidedRefresh {
     return false;
   }
 
-  async run(row, fence, op) {
+  async run(row, fence, op, handoffOptions = {}) {
+    const allowBusy = handoffOptions.allowBusy !== false;
+    const skipInjection = handoffOptions.skipInjection === true;
     const { refresh } = this;
     const { controls } = refresh;
     const id = row.id;
@@ -199,6 +217,9 @@ class OfficeGuidedRefresh {
       const current = refresh.inputBoundary(id);
       if (fence.cancelled || fence.stopped || current.stop !== boundary.stop || current.generation !== boundary.generation) {
         throw fail("Stop or runtime change cancelled guided refresh");
+      }
+      if (!fence.committed && handoffOptions.validateAdmission && !handoffOptions.validateAdmission()) {
+        throw fail("Task admission changed before refresh commit");
       }
     };
     const stopAgyTurn = async turnId => {
@@ -262,12 +283,15 @@ class OfficeGuidedRefresh {
       const state = readState();
       const pendingRetry = Boolean(state.retry || state.retrying || fence.pendingRetry);
       const hardReasons = rawReasons.filter(reason =>
-        reason !== "Current execution is active or unconfirmed" &&
-        reason !== "An approval or question is unresolved" &&
-        !(pendingRetry && !state.pendingSends && !state.startDispatch && !state.autoStarting &&
+        (allowBusy ? reason !== "Current execution is active or unconfirmed" : true) &&
+        (allowBusy ? reason !== "An approval or question is unresolved" : true) &&
+        !(allowBusy && pendingRetry && !state.pendingSends && !state.startDispatch && !state.autoStarting &&
           !state.editCommit && !state.editUncertain &&
           !refresh.store.starting?.has(id) && !refresh.store.inflight?.has(id) &&
           reason === "A send, retry, edit or native startup is in flight"));
+      if (!allowBusy && (state.activeTurnId || state.busy || pendingRetry)) {
+        hardReasons.push("Current execution is active or unconfirmed");
+      }
       if (this.delivery?.isSending?.(id)) {
         hardReasons.push("A native delivery is currently sending; wait for it to finish before refresh");
       }
@@ -281,7 +305,11 @@ class OfficeGuidedRefresh {
         }
       }
       if (hardReasons.length) {
-        return finish("blocked", { phase: "blocked", reasons: [...new Set(hardReasons)] });
+        return finish("blocked", {
+          phase: "blocked",
+          reasons: [...new Set(hardReasons)],
+          oldConversationUsable: currentNativeId(row) === op.oldNativeThreadId,
+        });
       }
       guard();
 
@@ -468,7 +496,8 @@ class OfficeGuidedRefresh {
         guard,
         inject: async () => {},
         beforeCommit: async () => {},
-        dispatchRequestId: op.injectionRequestId,
+        ...(handoffOptions.taskId ? { taskId: handoffOptions.taskId } : {}),
+        dispatchRequestId: skipInjection ? handoffOptions.triggerRequestId : op.injectionRequestId,
       };
       const result = await refresh.run(
         row,
@@ -492,6 +521,21 @@ class OfficeGuidedRefresh {
       fence.committed = true;
       savedPendingQuestions = null;
       guard();
+
+      if (skipInjection) {
+        return finish("completed", {
+          phase: "completed",
+          conversationVersion: version(row),
+          stateRevision: snap.stateRevision,
+          stateUpdate,
+          injection: {
+            status: "skipped",
+            mode: "handoff",
+            reason: handoffOptions.triggerReason || "delegated_handoff_pending",
+          },
+          wasBusy,
+        });
+      }
 
       // Step 3: Immediate injection on the new conversation (continue if wasBusy, else prime).
       const injectionMode = wasBusy ? "continue" : "prime";
@@ -548,11 +592,18 @@ class OfficeGuidedRefresh {
         reason: String(error?.message || error).slice(0, 1000),
         stateUpdate,
         wasBusy,
+        oldConversationUsable: currentNativeId(row) === op.oldNativeThreadId,
       });
     } finally {
       fence.dispatchRequestId = null;
       settleScheduledRun?.();
-      refresh.settleTrigger(id, op.injectionRequestId);
+      if (skipInjection) {
+        if (!fence.committed && handoffOptions.triggerRequestId) {
+          refresh.settleTrigger(id, handoffOptions.triggerRequestId);
+        }
+      } else {
+        refresh.settleTrigger(id, op.injectionRequestId);
+      }
     }
   }
 }

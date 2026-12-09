@@ -2,6 +2,7 @@
 const crypto = require("node:crypto");
 const { ACCESS } = require("./codex-office-store");
 const { version, conversations } = require("./codex-conversations");
+const { contextUsageSummary } = require("./codex-session-refresh-facts");
 const digest = value => crypto.createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const error = (message, code = "SESSION_REFRESH_INVALID") => Object.assign(new Error(message), { code });
 const identity = (value, name) => { if (typeof value !== "string" || !value || value.length > 100 || ["__proto__", "prototype", "constructor"].includes(value)) throw error(`A stable ${name} is required`); return value; };
@@ -46,6 +47,36 @@ class CodexSessionRefresh {
     const row = this.store.get(id);
     if (this.isAgy(row)) return this.adapterOf(id)?.state?.(id) || {};
     return this.controls.state(id);
+  }
+  readTokenUsage(id) {
+    const row = this.store.get(id);
+    if (this.isAgy(row)) {
+      const adapter = this.adapterOf(id);
+      if (!adapter) return null;
+      const fromState = adapter.state?.(id)?.tokenUsage;
+      if (fromState) return fromState;
+      try {
+        const fromData = adapter.data?.(row)?.tokenUsage;
+        if (fromData) return fromData;
+      } catch { /* Fall through to sessions/snapshot. */ }
+      const fromSessions = adapter.sessions?.get?.(id)?.tokenUsage;
+      if (fromSessions) return fromSessions;
+      try {
+        return adapter.snapshot?.(id, 0)?.tokenUsage ?? null;
+      } catch {
+        return null;
+      }
+    }
+    const state = this.controls?.state?.(id);
+    if (state?.tokenUsage) return state.tokenUsage;
+    try {
+      return this.controls?.snapshot?.(id)?.tokenUsage ?? null;
+    } catch {
+      return null;
+    }
+  }
+  contextUsage(id) {
+    return contextUsageSummary(this.readTokenUsage(id));
   }
   held(id) { return this.fences.has(id); }
   inputBoundary(id) { return { version: version(this.store.get(id)), ...this.admissionState(id) }; }
@@ -153,10 +184,12 @@ class CodexSessionRefresh {
     const blockers = await this.blockers(id, null, !this.held(id), "manual");
     const automaticBlockers = await this.blockers(id, null, false, "task");
     const messageBlockers = await this.blockers(id, null, false, "message");
+    const contextUsage = this.contextUsage(id);
     return { threadId: id, conversationVersion: version(row), nativeThreadId: currentNativeId(row),
       stateRevision: this.states.context(id).revision ?? null, lastTurnId: this.readState(id).lastTurnId || row.lastTurnId || null,
       checkpoint: row.refreshCheckpoint || null, operation: requestId ? row.refreshOperations?.[requestId] || null : Object.values(row.refreshOperations || {}).at(-1) || null,
       preparing: this.held(id), nextRequest: row.refreshNextRequest || null, blockers, automaticBlockers, messageBlockers,
+      ...contextUsage,
       conversations: sessionConversations(row).map(({ turnIds, ...entry }) => ({ ...entry, turnCount: turnIds?.length ?? null })) };
   }
   put(row, op) {
@@ -214,7 +247,7 @@ class CodexSessionRefresh {
       }
       if (fence.cancelled) throw error("Refresh was cancelled before preparation; the original conversation remains current.", "SESSION_REFRESH_CANCELLED");
       if (reasons.length) return this.put(row, { ...op, status: "blocked", reasons: [...new Set(reasons)], finishedAt: this.now(), oldConversationUsable: true });
-      const preserved = this.context.preserveState?.(row.id, snap.saved, p.mode === "task" ? p.taskId : undefined);
+      const preserved = this.context.preserveState?.(row.id, snap.saved, p.mode === "task" ? p.taskId : continuation?.taskId);
       if (preserved) snap = this.snapshot(row.id);
       const guard = () => {
         continuation?.guard();
@@ -270,8 +303,8 @@ class CodexSessionRefresh {
           contextThreadId: null,
           questionConversationVersion: snap.version,
           refreshCheckpoint: cp ? { ...cp, ...(p.mode === "automatic" ? { consumedBy: p.triggerRequestId } : { invalidated: true }) } : null,
-          ...(p.mode === "task" ? { lastTaskAdmission: { taskId: p.taskId, operationId: op.id } } : {}),
-          refreshNextRequest: continuation ? { id: continuation.dispatchRequestId, operationId: op.id, version: nextVersion } : ["automatic", "task"].includes(p.mode) ? { id: p.triggerRequestId, operationId: op.id, version: nextVersion } : null,
+          ...(p.mode === "task" || continuation?.taskId ? { lastTaskAdmission: { taskId: p.taskId || continuation.taskId, operationId: op.id } } : {}),
+          refreshNextRequest: continuation ? (continuation.dispatchRequestId ? { id: continuation.dispatchRequestId, operationId: op.id, version: nextVersion } : null) : ["automatic", "task"].includes(p.mode) ? { id: p.triggerRequestId, operationId: op.id, version: nextVersion } : null,
           refreshOperations: { ...row.refreshOperations, [op.id]: done },
         });
         try { this.store.save({ durable: true }); committed = true; }
@@ -317,8 +350,8 @@ class CodexSessionRefresh {
         recovery: { ...row.recovery, attempts: 0, modelIssue: null }, hasTurns: false, attemptedTurn: false, status: "idle", turnStatus: null, lastTurnId: null, completionKey: null, pendingQuestions: [],
         projectContext: null, questionContextHash: null, contextThreadId: null, questionConversationVersion: snap.version,
         refreshCheckpoint: cp ? { ...cp, ...(p.mode === "automatic" ? { consumedBy: p.triggerRequestId } : { invalidated: true }) } : null,
-        ...(p.mode === "task" ? { lastTaskAdmission: { taskId: p.taskId, operationId: op.id } } : {}),
-        refreshNextRequest: continuation ? { id: continuation.dispatchRequestId, operationId: op.id, version: nextVersion } : ["automatic", "task"].includes(p.mode) ? { id: p.triggerRequestId, operationId: op.id, version: nextVersion } : null,
+        ...(p.mode === "task" || continuation?.taskId ? { lastTaskAdmission: { taskId: p.taskId || continuation.taskId, operationId: op.id } } : {}),
+        refreshNextRequest: continuation ? (continuation.dispatchRequestId ? { id: continuation.dispatchRequestId, operationId: op.id, version: nextVersion } : null) : ["automatic", "task"].includes(p.mode) ? { id: p.triggerRequestId, operationId: op.id, version: nextVersion } : null,
         refreshOperations: { ...row.refreshOperations, [op.id]: done } });
       try { this.store.save({ durable: true }); committed = true; }
       catch (failure) { for (const key of Object.keys(row)) delete row[key]; Object.assign(row, before); throw failure; }

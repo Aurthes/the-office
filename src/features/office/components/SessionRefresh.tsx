@@ -9,6 +9,82 @@ import { useUiText } from "@/lib/i18n/ui-language";
 
 export type RefreshIntent = { checkpointId: string; independentNewTopic: true };
 
+export const DEFAULT_HIGH_CONTEXT_TOKENS = 150_000;
+
+export type SessionTokenUsage = {
+  last?: {
+    inputTokens?: number;
+    input_tokens?: number;
+    cachedInputTokens?: number;
+    cached_input_tokens?: number;
+    cacheReadTokens?: number;
+    cache_read_tokens?: number;
+    cache_read_input_tokens?: number;
+    cacheCreationInputTokens?: number;
+    cache_creation_input_tokens?: number;
+    cacheWriteTokens?: number;
+    cache_write_tokens?: number;
+    outputTokens?: number;
+    output_tokens?: number;
+    totalTokens?: number;
+    total_tokens?: number;
+    used?: number;
+  };
+  total?: Record<string, unknown>;
+  modelContextWindow?: number | null;
+  totalContextTokens?: number | null;
+  highContextThreshold?: number;
+  highContext?: boolean;
+};
+
+const nonNegativeInt = (value: unknown): number | null =>
+  typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.round(value) : null;
+
+export function computeTotalContextTokens(usage: SessionTokenUsage | null | undefined): number | null {
+  if (!usage || typeof usage !== "object") return null;
+  const direct = nonNegativeInt(usage.totalContextTokens);
+  if (direct !== null) return direct;
+  const sample = usage.last && typeof usage.last === "object"
+    ? usage.last
+    : ("last" in usage || "total" in usage) ? null : (usage as SessionTokenUsage["last"]);
+  if (!sample) return null;
+
+  const used = nonNegativeInt(sample.used);
+  if (used !== null) return used;
+
+  const input = nonNegativeInt(sample.inputTokens ?? sample.input_tokens);
+  const cachedSubset = nonNegativeInt(sample.cachedInputTokens ?? sample.cached_input_tokens);
+  const cacheRead = nonNegativeInt(sample.cacheReadTokens ?? sample.cache_read_tokens ?? sample.cache_read_input_tokens);
+  const cacheCreate = nonNegativeInt(
+    sample.cacheCreationInputTokens ?? sample.cache_creation_input_tokens ?? sample.cacheWriteTokens ?? sample.cache_write_tokens,
+  );
+
+  if (input !== null) {
+    if (cacheRead !== null || cacheCreate !== null) {
+      return input + (cacheRead ?? 0) + (cacheCreate ?? 0);
+    }
+    return cachedSubset !== null ? Math.max(input, cachedSubset) : input;
+  }
+  if (cacheRead !== null || cacheCreate !== null) {
+    return (cacheRead ?? 0) + (cacheCreate ?? 0);
+  }
+  if (cachedSubset !== null) return cachedSubset;
+
+  const total = nonNegativeInt(sample.totalTokens ?? sample.total_tokens);
+  if (total !== null) {
+    const output = nonNegativeInt(sample.outputTokens ?? sample.output_tokens);
+    return output !== null && total >= output ? total - output : total;
+  }
+  return null;
+}
+
+export function formatCompactTokens(tokens: number): string {
+  if (!Number.isFinite(tokens) || tokens < 0) return "0";
+  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`;
+  if (tokens >= 1_000) return `${Math.round(tokens / 1_000)}k`;
+  return String(Math.round(tokens));
+}
+
 type GuidedPhase = "interrupting" | "updating_state" | "refreshing" | "injecting" | "completed" | "failed";
 type StateUpdate = {
   status: "updated" | "unchanged" | "skipped";
@@ -47,6 +123,9 @@ type Status = {
   checkpoint: { id: string; version: number; invalidated?: boolean; consumedBy?: string } | null;
   operation: Operation | null;
   nextRequest?: { id: string } | null;
+  totalContextTokens?: number | null;
+  highContextThreshold?: number;
+  highContext?: boolean;
   conversations: { version: number; current: boolean; retiredAt?: number; turnCount?: number }[];
 };
 type State = { id: string; revision: number; sections: Record<string, string>; continuation?: TaskContinuation };
@@ -152,6 +231,97 @@ function deriveSteps(op: Operation, t: (text: string) => string) {
     { key: "refresh", label: t("Refresh conversation"), state: step2State, detail: step2Detail, amber: false },
     { key: "inject", label: t("Inject into fresh session"), state: step3State, detail: step3Detail, amber: step3Amber },
   ];
+}
+
+export function HighContextRefreshCue({
+  client,
+  threadId,
+  tokenUsage,
+  totalContextTokens,
+  highContext,
+  highContextThreshold = DEFAULT_HIGH_CONTEXT_TOKENS,
+  disabled = false,
+}: {
+  client: SessionClient;
+  threadId: string;
+  tokenUsage?: SessionTokenUsage | null;
+  totalContextTokens?: number | null;
+  highContext?: boolean;
+  highContextThreshold?: number;
+  disabled?: boolean;
+}) {
+  const t = useUiText();
+  const [refreshingThread, setRefreshingThread] = useState<string | null>(null);
+  const [externalRefreshingThread, setExternalRefreshingThread] = useState<string | null>(null);
+  const alive = useRef(true);
+  const owner = useRef(threadId);
+
+  useEffect(() => {
+    alive.current = true;
+    owner.current = threadId;
+    return () => { alive.current = false; };
+  }, [threadId]);
+
+  useEffect(() => {
+    if (!client.onEvent) return;
+    return client.onEvent(event => {
+      if (event.event !== "session.refresh") return;
+      const payload = event.payload as { threadId?: string; operation?: Operation } | undefined;
+      if (!payload || payload.threadId !== threadId || !alive.current || owner.current !== threadId) return;
+      const op = payload.operation;
+      if (!op) return;
+      if (IN_PROGRESS_STATUSES.has(op.status)) {
+        setExternalRefreshingThread(threadId);
+      } else if (TERMINAL_STATUSES.has(op.status)) {
+        setExternalRefreshingThread(prev => (prev === threadId ? null : prev));
+      }
+    });
+  }, [client, threadId]);
+
+  const tokens = totalContextTokens ?? computeTotalContextTokens(tokenUsage);
+  const threshold = tokenUsage?.highContextThreshold ?? highContextThreshold;
+  const isHigh = highContext ?? tokenUsage?.highContext ?? (tokens !== null && tokens >= threshold);
+  const isRefreshing = refreshingThread === threadId || externalRefreshingThread === threadId;
+
+  if (!isHigh || tokens === null || isRefreshing) return null;
+
+  const severe = tokens >= threshold * 2;
+  const compact = formatCompactTokens(tokens);
+  const trigger = async () => {
+    if (disabled || isRefreshing) return;
+    setRefreshingThread(threadId);
+    try {
+      await client.call("session.refresh.guided", { threadId, requestId: crypto.randomUUID() });
+    } catch {
+      // Errors remain inspectable via the Refresh session dialog receipt.
+    } finally {
+      if (alive.current && owner.current === threadId) {
+        setRefreshingThread(prev => (prev === threadId ? null : prev));
+      }
+    }
+  };
+
+  return (
+    <button
+      type="button"
+      data-high-context-cue="true"
+      data-severity={severe ? "high" : "warn"}
+      disabled={disabled}
+      onClick={() => void trigger()}
+      title={t("High context ({tokens} tokens, threshold {threshold}). Click to save Agent State and refresh.", {
+        tokens: tokens.toLocaleString(),
+        threshold: formatCompactTokens(threshold),
+      })}
+      className={
+        severe
+          ? "inline-flex h-7 shrink-0 items-center gap-1 rounded-full border border-rose-400/45 bg-rose-500/15 px-2.5 text-[11px] font-medium text-rose-200 transition hover:bg-rose-500/25 disabled:cursor-not-allowed disabled:opacity-50"
+          : "inline-flex h-7 shrink-0 items-center gap-1 rounded-full border border-amber-400/40 bg-amber-500/15 px-2.5 text-[11px] font-medium text-amber-200 transition hover:bg-amber-500/25 disabled:cursor-not-allowed disabled:opacity-50"
+      }
+    >
+      <RefreshCw size={11} aria-hidden="true" />
+      <span>{compact} · {t("Refresh")}</span>
+    </button>
+  );
 }
 
 // An overlay keeps the composer, file preview and Workspace mounted. A lost
@@ -319,6 +489,11 @@ export function SessionRefresh({
     : displayedOperation?.status === "uncertain" ? t("Refresh outcome uncertain")
     : t("Refresh failed");
 
+  const contextTokens = status?.totalContextTokens ?? null;
+  const contextThreshold = status?.highContextThreshold ?? DEFAULT_HIGH_CONTEXT_TOKENS;
+  const highContext = Boolean(status?.highContext && contextTokens !== null);
+  const severeContext = highContext && contextTokens !== null && contextTokens >= contextThreshold * 2;
+
   return (
     <section
       ref={root}
@@ -350,6 +525,28 @@ export function SessionRefresh({
                 <p className="text-xs font-medium opacity-75">
                   {t("Conversation")} v{status.conversationVersion} · {t("Agent State")} r{saved?.revision ?? status.stateRevision ?? "?"}
                 </p>
+                {highContext && !pending && !hardBlocked ? (
+                  <button
+                    type="button"
+                    data-high-context-cue="true"
+                    data-severity={severeContext ? "high" : "warn"}
+                    onClick={() => void act()}
+                    title={t("High context ({tokens} tokens, threshold {threshold}). Click to save Agent State and refresh.", {
+                      tokens: contextTokens!.toLocaleString(),
+                      threshold: formatCompactTokens(contextThreshold),
+                    })}
+                    className={
+                      severeContext
+                        ? "inline-flex items-center gap-1 rounded-full border border-rose-400/45 bg-rose-500/15 px-2.5 py-0.5 text-xs font-medium text-rose-200 transition hover:bg-rose-500/25"
+                        : "inline-flex items-center gap-1 rounded-full border border-amber-400/40 bg-amber-500/15 px-2.5 py-0.5 text-xs font-medium text-amber-200 transition hover:bg-amber-500/25"
+                    }
+                  >
+                    <RefreshCw size={12} aria-hidden="true" />
+                    <span>{formatCompactTokens(contextTokens!)} · {t("Refresh")}</span>
+                  </button>
+                ) : contextTokens !== null ? (
+                  <span className="text-xs opacity-60">{formatCompactTokens(contextTokens)}</span>
+                ) : null}
               </div>
               <p className="opacity-90">
                 {t("Automatically saves Agent State, refreshes to a clean conversation, and re-injects State (works regardless of busy status or active tasks).")}

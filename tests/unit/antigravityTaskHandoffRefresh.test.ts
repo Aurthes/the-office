@@ -10,6 +10,9 @@ import { ExistingSessionPanel } from "@/features/office/components/ExistingSessi
 const require = createRequire(import.meta.url);
 const { createTaskHandoffRefresh, alreadyHandled } = require("../../server/codex-task-handoff-refresh");
 const { OfficeDelivery, hash } = require("../../server/office-delivery");
+const { CodexSessionRefresh } = require("../../server/codex-session-refresh");
+const { OfficeGuidedRefresh } = require("../../server/office-guided-refresh");
+const { refreshFacts } = require("../../server/codex-session-refresh-facts");
 const { TOPIC_REFRESH_RULE } = require("../../server/office-company");
 
 const dirs: string[] = [];
@@ -50,6 +53,8 @@ function makeFixture({
   blockersImpl = async () => [] as string[],
   refreshImpl = async () => ({ status: "completed" }) as Record<string, unknown>,
   assertInputBoundaryImpl = () => {},
+  contextUsage = { totalContextTokens: 40_000 as number | null, highContextThreshold: 150_000, highContext: false },
+  guidedRefresh = undefined as { request: ReturnType<typeof vi.fn> } | undefined,
 } = {}) {
   const workerId = "worker-1";
   const task: TaskRecord = {
@@ -91,6 +96,8 @@ function makeFixture({
     inputBoundary: vi.fn(() => ({ version: 3, stop: 0, generation: 1 })),
     assertInputBoundary: vi.fn(assertInputBoundaryImpl),
     blockers: vi.fn(blockersImpl),
+    contextUsage: vi.fn(() => contextUsage),
+    settleTrigger: vi.fn(),
     states: { read: vi.fn(() => ({ revision: 7, sections: { focus: "", decisions: "", followUp: "", links: "" } })) },
     refresh: vi.fn(refreshImpl),
     put: vi.fn((row: Record<string, unknown>, op: Record<string, unknown>) => {
@@ -112,8 +119,8 @@ function makeFixture({
     message: "Please implement Track 3",
     context: { role: "worker", returnedForChanges: false },
   };
-  const handoffRefresh = createTaskHandoffRefresh({ store, todos, refresh, delivery, waiting });
-  return { workerId, task, sessionRow, store, todos, delivery, waiting, refresh, source, handoffRefresh };
+  const handoffRefresh = createTaskHandoffRefresh({ store, todos, refresh, guidedRefresh, delivery, waiting });
+  return { workerId, task, sessionRow, store, todos, delivery, waiting, refresh, guidedRefresh, source, handoffRefresh };
 }
 
 describe("codex-task-handoff-refresh", () => {
@@ -263,6 +270,249 @@ describe("codex-task-handoff-refresh", () => {
     expect(await cancelled.handoffRefresh.delivery(cancelled.workerId, cancelled.source, "msg", () => cancelled.source)).toBe(false);
     expect(cancelled.refresh.put).toHaveBeenCalledWith(cancelled.sessionRow, expect.objectContaining({ status: "failed", triggerCancelled: true }));
     expect(cancelled.waiting).toHaveBeenCalledOnce();
+  });
+
+  it("auto-triggers guided refresh on high-context (>=150k) idle phase handoff even for an already-handled task, skips below threshold, and NEVER auto-refreshes ordinary user chat", async () => {
+    const phase2TaskOverrides: Partial<TaskRecord> = {
+      phases: [
+        { id: "phase-1", assigneeId: "worker-1", elapsedMs: 5000, lastStartedAt: 500 },
+        { id: "phase-2", assigneeId: "worker-1", elapsedMs: 0, lastStartedAt: null },
+      ],
+      delegations: [
+        { id: "handoff-prev", phaseId: "phase-1", managerId: "head-1", workerId: "worker-1", state: "accepted", createdAt: 500, delivery: { state: "sent" } },
+        { id: "handoff-2", phaseId: "phase-2", managerId: "head-1", workerId: "worker-1", state: "working", createdAt: 2000, delivery: { state: "pending" } },
+      ],
+    };
+
+    // (a) Below 150k on new phase of existing task -> skips refresh.
+    const lowGuided = { request: vi.fn(async () => ({ status: "completed" })) };
+    const low = makeFixture({
+      taskOverrides: phase2TaskOverrides,
+      rowOverrides: { lastTaskAdmission: { taskId: "task-1", operationId: "op-phase-1" } },
+      contextUsage: { totalContextTokens: 149_999, highContextThreshold: 150_000, highContext: false },
+      guidedRefresh: lowGuided,
+    });
+    const phase2Source = { ...low.source, id: "deliv-phase-2", phaseId: "phase-2", handoffId: "handoff-2" };
+    expect(await low.handoffRefresh.delivery(low.workerId, phase2Source, "Start phase 2", () => phase2Source)).toBe(true);
+    expect(low.refresh.blockers).not.toHaveBeenCalled();
+    expect(lowGuided.request).not.toHaveBeenCalled();
+
+    // (b) At >= 150k on new phase of existing task -> triggers guided refresh (save Agent State + refresh, skipInjection, allowBusy:false).
+    const highGuided = { request: vi.fn(async () => ({ status: "completed", conversationVersion: 4 })) };
+    const high = makeFixture({
+      taskOverrides: phase2TaskOverrides,
+      rowOverrides: { lastTaskAdmission: { taskId: "task-1", operationId: "op-phase-1" } },
+      contextUsage: { totalContextTokens: 185_000, highContextThreshold: 150_000, highContext: true },
+      guidedRefresh: highGuided,
+    });
+    expect(await high.handoffRefresh.delivery(high.workerId, phase2Source, "Start phase 2", () => phase2Source)).toBe(true);
+    expect(highGuided.request).toHaveBeenCalledWith(expect.objectContaining({
+      threadId: high.workerId,
+      skipInjection: true,
+      allowBusy: false,
+      triggerRequestId: "deliv-phase-2",
+      taskId: "task-1",
+      triggerReason: "high_context_handoff",
+    }));
+    expect(high.refresh.refresh).not.toHaveBeenCalled();
+
+    // (c) At >= 150k on ordinary human chat message (no taskId) -> NEVER auto-refreshes!
+    const humanGuided = { request: vi.fn(async () => ({ status: "completed" })) };
+    const human = makeFixture({
+      contextUsage: { totalContextTokens: 250_000, highContextThreshold: 150_000, highContext: true },
+      guidedRefresh: humanGuided,
+    });
+    const ordinaryHuman = {
+      id: "human-msg-1",
+      recipient: human.workerId,
+      hash: "h-human",
+      state: "pending",
+      message: "Quick question about the deployment",
+      sender: { source: "user", name: "You" },
+      context: null,
+    };
+    expect(await human.handoffRefresh.delivery(human.workerId, ordinaryHuman, ordinaryHuman.message, () => ordinaryHuman)).toBe(true);
+    expect(human.refresh.blockers).not.toHaveBeenCalled();
+    expect(humanGuided.request).not.toHaveBeenCalled();
+    expect(human.refresh.refresh).not.toHaveBeenCalled();
+  });
+
+  it("integrates OfficeDelivery + CodexSessionRefresh + OfficeGuidedRefresh end-to-end on a >=150k phase handoff", async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "office-hc-handoff-e2e-"));
+    dirs.push(directory);
+    const workerId = "agy-worker";
+    const row: Record<string, unknown> = {
+      id: workerId,
+      name: "Worker",
+      runtimeProvider: "antigravity",
+      agyBinding: "binding-v1",
+      settings: { accessMode: ":workspace" },
+      workspace: "/work",
+      conversationVersion: 1,
+      historyEpoch: "epoch-0",
+      previousConversations: [],
+      refreshOperations: {},
+      pendingQuestions: [],
+      recovery: {},
+      lastTaskAdmission: { taskId: "task-1", operationId: "op-phase-1" },
+    };
+    const saved = { revision: 2, sections: { focus: "Phase 1 done", decisions: "", followUp: "", links: "" } };
+    const runtimeState: Record<string, unknown> = {
+      activeTurnId: null,
+      lastTurnId: "turn-old",
+      turnStatus: "completed",
+      turnVersion: 1,
+      inputStopVersion: 0,
+      approvalCount: 0,
+      waitingForInput: false,
+      retry: null,
+      retrying: false,
+      busy: false,
+      starting: false,
+      stopped: false,
+      error: null,
+      turnKnown: true,
+      recovery: { stopped: false },
+    };
+    let currentUsage: Record<string, unknown> | null = { last: { inputTokens: 190_000, outputTokens: 200 }, modelContextWindow: 1_048_576 };
+    const events: string[] = [];
+    const adapter = {
+      ready: () => true,
+      state: () => ({ ...runtimeState }),
+      data: () => ({ tokenUsage: currentUsage }),
+      turnIds: () => ({ turnIds: ["turn-old"], inProgress: false, bindingKey: row.agyBinding, hasItems: true }),
+      cancelRecovery: () => {},
+      refreshed: () => {
+        runtimeState.lastTurnId = null;
+        runtimeState.turnStatus = null;
+        runtimeState.turnVersion = Number(runtimeState.turnVersion) + 1;
+        currentUsage = null;
+      },
+    };
+    const runtime = {
+      forId: () => adapter,
+      admissionState: () => ({ stop: runtimeState.inputStopVersion, generation: 1 }),
+      send: async (_id: string, text: string, requestId: string) => {
+        events.push(`runtime.send:${requestId}`);
+        if (requestId.endsWith("-state")) {
+          saved.revision += 1;
+          saved.sections.focus = "Saved before phase 2 refresh";
+        }
+        return { status: "submitted", turnId: `turn-${events.length}`, text };
+      },
+    };
+    const task = {
+      id: "task-1",
+      code: "T518",
+      executionMode: "phases",
+      ownerId: "head-1",
+      phases: [
+        { id: "phase-1", status: "done", assigneeId: workerId, elapsedMs: 1000, lastStartedAt: 500 },
+        { id: "phase-2", status: "queued", assigneeId: workerId, elapsedMs: 0, lastStartedAt: null },
+      ],
+      delegations: [
+        { id: "handoff-1", phaseId: "phase-1", managerId: "head-1", workerId, state: "accepted", createdAt: 500, delivery: { state: "sent" } },
+        { id: "handoff-2", phaseId: "phase-2", managerId: "head-1", workerId, state: "working", createdAt: 2000, delivery: { state: "pending" } },
+      ],
+    };
+    const phase2Source = {
+      id: "deliv-phase-2",
+      recipient: workerId,
+      sender: { source: "agent", id: "head-1", name: "Head" },
+      taskId: "task-1",
+      phaseId: "phase-2",
+      handoffId: "handoff-2",
+      message: "Execute phase 2",
+      hash: hash("Execute phase 2"),
+      createdAt: 2000,
+      state: "pending",
+      context: { role: "worker", returnedForChanges: false },
+    };
+    const store = {
+      data: { sessions: [row] },
+      get: () => row,
+      save: () => {},
+      companyContext: () => ({ role: "Worker" }),
+      todoContext: () => ({ active: true }),
+      sessionFolders: () => ["/work"],
+      starting: new Set(),
+      inflight: new Map(),
+      mutableOperations: new Map(),
+      pendingQuestions: () => [],
+    };
+    const todos = { rows: new Map([["task-1", task]]), raw: () => task };
+    const delivery = new OfficeDelivery({
+      directory,
+      sources: () => [phase2Source],
+      update: (_member: unknown, nextState: string) => {
+        phase2Source.state = nextState;
+        task.delegations[1].delivery = { state: nextState };
+      },
+      send: async (_id: string, message: string) => {
+        events.push(`delivery.send:v${row.conversationVersion}:r${saved.revision}:${message}`);
+        return { turnId: "turn-phase-2" };
+      },
+      receipt: async () => null,
+    });
+    const refresh = new CodexSessionRefresh({
+      store,
+      native: null,
+      controls: null,
+      runtime,
+      states: { read: () => ({ ...saved, sections: { ...saved.sections } }), context: () => ({ ...saved }) },
+      facts: (id: string, trigger: unknown, mode: string) =>
+        refreshFacts(
+          {
+            store,
+            controls: {},
+            userSends: { unavailable: false, blocked: () => false, pending: () => [] },
+            delivery,
+            delegation: { inflight: new Map() },
+            schedules: { data: { tasks: [] } },
+            voice: { active: null },
+            workspace: { starts: new Map(), snapshot: () => null },
+            todos,
+            reservation: { held: false },
+            stopping: () => false,
+          },
+          id,
+          trigger,
+          mode,
+        ),
+      context: { taskIds: () => ["task-1"] },
+      committed: () => {
+        adapter.refreshed();
+        events.push(`committed:v${row.conversationVersion}`);
+      },
+      now: () => 5000,
+    });
+    new OfficeGuidedRefresh({
+      refresh,
+      replyContext: { current: () => null },
+      account: async () => ({ loggedIn: true }),
+      delivery,
+      now: () => 5000,
+      delay: async () => {},
+    });
+    // Note: createTaskHandoffRefresh automatically discovers refresh.guided without extra gateway wiring!
+    const handoffRefresh = createTaskHandoffRefresh({ store, todos, refresh, delivery });
+    delivery.beforeSubmit = (id: string, source: { message: string }, current: () => unknown) =>
+      handoffRefresh.delivery(id, source, source.message, current);
+    delivery.claimRefreshTrigger = (id: string, orig: string, disp: string) => refresh.claimTrigger(id, orig, disp);
+    delivery.settleRefreshTrigger = (id: string, reqId: string) => refresh.settleTrigger(id, reqId);
+
+    await delivery.notify(workerId);
+
+    expect(row.conversationVersion).toBe(2);
+    expect(row.agyBinding).not.toBe("binding-v1");
+    expect(saved.revision).toBe(3);
+    expect(row.refreshNextRequest).toBeNull();
+    expect(phase2Source.state).toBe("sent");
+    expect(events).toEqual([
+      expect.stringMatching(/^runtime\.send:task-.*-state$/),
+      "committed:v2",
+      "delivery.send:v2:r3:Execute phase 2",
+    ]);
   });
 });
 

@@ -1,7 +1,7 @@
 "use client";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Headphones, Mic, Paperclip, PencilLine, Play, Square, X } from "lucide-react";
-import type { RefreshIntent } from "./SessionRefresh";
+import type { RefreshIntent, SessionTokenUsage } from "./SessionRefresh";
 import { SessionSettings, type QueueMode, type SettingsTarget } from "./SessionSettings";
 import { SessionContextUsage } from "./SessionContextUsage";
 import { useSessionVoice, type SessionVoiceController } from "./useSessionVoice";
@@ -46,7 +46,7 @@ const attachmentDrafts = new Map<string, Upload[]>();
 type TurnEdit = { token: string; turnId: string; inputCount: number; originalText: string; originalUploads: Upload[]; outcome?: string };
 const turnEditDrafts = new Map<string, TurnEdit>();
 
-export function SessionControls({ client, threadId, runtimeLabel, settingsTarget, connected: gatewayConnected, active = true, onItems, onHistorySync, onHistoryReset, onActiveTurnChange, onRecoveryChange, onWorkActivityChange, onSendState, voice: sharedVoice, onOpenThread, onRenamed, onFork, refreshIntent, onRefreshIntentConsumed }: {
+export function SessionControls({ client, threadId, runtimeLabel, settingsTarget, connected: gatewayConnected, active = true, onItems, onHistorySync, onHistoryReset, onActiveTurnChange, onRecoveryChange, onWorkActivityChange, onTokenUsageChange, onSendState, voice: sharedVoice, onOpenThread, onRenamed, onFork, refreshIntent, onRefreshIntentConsumed }: {
   client: SessionClient;
   active?: boolean; runtimeLabel?: string; settingsTarget?: SettingsTarget; connected?: boolean;
   refreshIntent?: RefreshIntent;
@@ -57,6 +57,7 @@ export function SessionControls({ client, threadId, runtimeLabel, settingsTarget
   onActiveTurnChange?: (turnId: string | null) => void;
   onRecoveryChange?: (label: string | null) => void;
   onWorkActivityChange?: (activity: WorkActivity | null) => void;
+  onTokenUsageChange?: (usage: SessionTokenUsage | null) => void;
   onSendState?: (threadId: string, item: LiveSessionItem) => void;
   voice?: SessionVoiceController;
   onOpenThread?: (id: string) => void | Promise<void>;
@@ -76,6 +77,7 @@ export function SessionControls({ client, threadId, runtimeLabel, settingsTarget
   // layout until the owner supplies its next authoritative snapshot.
   useEffect(() => { if (state?.connected) onActiveTurnChange?.(state.activeTurnId); }, [onActiveTurnChange, state?.connected, state?.activeTurnId]);
   useEffect(() => { onWorkActivityChange?.(state?.connected && state.workActivity?.turnId === state.activeTurnId ? state.workActivity : null); }, [state, onWorkActivityChange]);
+  useEffect(() => { onTokenUsageChange?.(state?.connected ? (state.tokenUsage ?? null) : null); }, [onTokenUsageChange, state?.connected, state?.tokenUsage]);
   const [retrySeconds, setRetrySeconds] = useState(0);
   useEffect(() => {
     if (!state?.retryAt) return;

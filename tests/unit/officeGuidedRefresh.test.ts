@@ -626,4 +626,84 @@ describe("OfficeGuidedRefresh", () => {
     expect(gatewaySource).toContain("delivery.retireUncertainBatches?.(id);");
     expect(gatewaySource).toContain('"session.refresh.guided"');
   });
+
+  it("supports handoff mode (skipInjection + allowBusy:false): saves Agent State, refreshes, skips prime, reserves trigger, and never interrupts busy turns", async () => {
+    // 1. Idle Antigravity handoff mode: runs Step 1 (agent_state_save), commits fresh binding, skips Step 3 prime, reserves triggerRequestId.
+    const idleAgy = createAgyFixture({ busy: false });
+    expect(idleAgy.refresh.guided).toBe(idleAgy.guided);
+    const agyRes = await idleAgy.guided.request({
+      threadId: "agy-worker",
+      requestId: "handoff-agy-1",
+      skipInjection: true,
+      allowBusy: false,
+      triggerRequestId: "deliv-phase-2",
+      taskId: "task-1",
+      triggerReason: "high_context_handoff",
+    });
+    expect(agyRes).toMatchObject({
+      status: "completed",
+      phase: "completed",
+      conversationVersion: 2,
+      stateRevision: 4,
+      stateUpdate: { status: "updated", beforeRevision: 3, afterRevision: 4 },
+      injection: { status: "skipped", mode: "handoff", reason: "high_context_handoff" },
+    });
+    expect(idleAgy.sends).toHaveLength(1);
+    expect(idleAgy.sends[0].requestId).toBe("handoff-agy-1-state");
+    expect(idleAgy.row.refreshNextRequest).toEqual({
+      id: "deliv-phase-2",
+      operationId: "handoff-agy-1",
+      version: 2,
+    });
+    expect(idleAgy.row.lastTaskAdmission).toEqual({
+      taskId: "task-1",
+      operationId: "handoff-agy-1",
+    });
+
+    // 2. Busy Antigravity with allowBusy:false -> blocks without interrupting active turn.
+    const busyAgy = createAgyFixture({ busy: true });
+    const busyRes = await busyAgy.guided.request({
+      threadId: "agy-worker",
+      requestId: "handoff-busy-1",
+      skipInjection: true,
+      allowBusy: false,
+      triggerRequestId: "deliv-busy",
+      taskId: "task-1",
+      triggerReason: "high_context_handoff",
+    });
+    expect(busyRes.status).toBe("blocked");
+    expect(busyRes.reasons).toContain("Current execution is active or unconfirmed");
+    expect(busyAgy.stopCalls).toHaveLength(0);
+    expect(busyAgy.sends).toHaveLength(0);
+    expect(busyAgy.row.agyBinding).toBe("binding-old");
+
+    // 3. Recalled handoff mid-Step 1 (validateAdmission becomes false) cancels before commit without stranding refreshNextRequest.
+    let valid = true;
+    const recalled = createAgyFixture({
+      busy: false,
+      onSend: async () => {
+        valid = false;
+        const turnId = "turn-recalled-state";
+        recalled.state.lastTurnId = turnId;
+        recalled.state.activeTurnId = null;
+        recalled.state.busy = false;
+        recalled.state.turnStatus = "completed";
+        recalled.state.turnVersion = Number(recalled.state.turnVersion) + 1;
+        return { status: "submitted", turnId };
+      },
+    });
+    const recallRes = await recalled.guided.request({
+      threadId: "agy-worker",
+      requestId: "handoff-recall-1",
+      skipInjection: true,
+      allowBusy: false,
+      triggerRequestId: "deliv-recalled",
+      taskId: "task-1",
+      triggerReason: "high_context_handoff",
+      validateAdmission: () => valid,
+    });
+    expect(recallRes.status).toBe("cancelled");
+    expect(recalled.row.agyBinding).toBe("binding-old");
+    expect(recalled.row.refreshNextRequest ?? null).toBeNull();
+  });
 });

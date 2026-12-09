@@ -2,6 +2,7 @@
 const crypto = require("node:crypto");
 const { activeDelegation, isPhaseTask, taskOwnerId } = require("./office-todos");
 const { version } = require("./codex-conversations");
+const { contextUsageSummary } = require("./codex-session-refresh-facts");
 
 const TRANSIENT_BLOCKERS = new Set([
   "Current execution is active or unconfirmed",
@@ -29,7 +30,9 @@ function alreadyHandled(task, id, currentHandoff) {
   }) || (!isPhaseTask(task) && !task.activity && task.assigneeId === id && Boolean(task.lastStartedAt || task.elapsedMs));
 }
 
-function createTaskHandoffRefresh({ store, todos, refresh, delivery, waiting = () => {} }) {
+function createTaskHandoffRefresh({ store, todos, refresh, guidedRefresh, delivery, waiting = () => {} }) {
+  const getGuided = () => guidedRefresh ?? refresh?.guided ?? null;
+  const readContextUsage = id => (typeof refresh?.contextUsage === "function" ? refresh.contextUsage(id) : contextUsageSummary(null));
   const settle = (id, source, result, cached = false) => {
     if (!result) return true;
     if (result.triggerCancelled) {
@@ -58,16 +61,22 @@ function createTaskHandoffRefresh({ store, todos, refresh, delivery, waiting = (
 
   return {
     async delivery(id, source, _message, current) {
+      // CRITICAL invariant: ordinary human chat messages (no taskId) and
+      // non-worker/return deliveries are NEVER silently auto-refreshed here.
       if (!source.taskId || source.context?.role !== "worker" || source.context.returnedForChanges) return true;
       const task = todos.raw(source.taskId);
       const entry = activeDelegation(task, source.phaseId);
       if (!entry || entry.state !== "working" || entry.workerId !== id) return true;
       const row = store.get(id);
-      if (row.lastTaskAdmission?.taskId === task.id) return true;
-      if (alreadyHandled(task, id, source.handoffId || entry.id)) return true;
-      // Another pending worker delegation is queued for this worker; skip
-      // refresh so two pending admissions never strand each other.
+      const usage = readContextUsage(id);
+      const highContext = Boolean(usage?.highContext);
+      const isNewTask = row.lastTaskAdmission?.taskId !== task.id && !alreadyHandled(task, id, source.handoffId || entry.id);
+      if (!isNewTask && !highContext) return true;
+      // Another pending worker delegation is queued for this worker (on another
+      // task or another phase of this task); skip refresh so competing pending
+      // admissions never strand each other.
       if ([...todos.rows.values()].some(t => t.id !== task.id && (t.delegations || []).some(h => h.state === "working" && h.workerId === id && h.delivery?.state === "pending"))) return true;
+      if ((task.delegations || []).some(h => h.id !== entry.id && h.phaseId !== source.phaseId && h.state === "working" && h.workerId === id && h.delivery?.state === "pending")) return true;
 
       const operationId = "task-" + crypto.createHash("sha256").update(JSON.stringify([id, task.id, source.id])).digest("hex").slice(0, 48);
       const previous = row.refreshOperations?.[operationId];
@@ -129,6 +138,25 @@ function createTaskHandoffRefresh({ store, todos, refresh, delivery, waiting = (
           // call, backend not ready, pending user input): skip refresh so
           // delivery proceeds in the current conversation without stranding.
           return true;
+        }
+
+        const guided = highContext ? getGuided() : null;
+        if (guided && typeof guided.request === "function") {
+          const result = await guided.request({
+            threadId: id,
+            requestId: operationId,
+            skipInjection: true,
+            allowBusy: false,
+            triggerRequestId: source.id,
+            taskId: task.id,
+            triggerReason: "high_context_handoff",
+            validateAdmission: admission.valid,
+          });
+          if (!admission.valid()) {
+            refresh.settleTrigger?.(id, source.id);
+            return false;
+          }
+          return settle(id, source, result);
         }
 
         const saved = refresh.states.read(id);

@@ -1,7 +1,8 @@
 import React from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { SessionRefresh } from "../../src/features/office/components/SessionRefresh";
+import { HighContextRefreshCue, SessionRefresh } from "../../src/features/office/components/SessionRefresh";
+import { ExistingSessionPanel } from "../../src/features/office/components/ExistingSessionPanel";
 import type { SessionClient } from "../../src/features/office/components/SessionControls";
 import { setUiLanguage } from "../../src/lib/i18n/ui-language";
 
@@ -22,6 +23,9 @@ type MockStatus = {
   checkpoint: null;
   operation: Record<string, unknown> | null;
   nextRequest?: { id: string } | null;
+  totalContextTokens?: number | null;
+  highContextThreshold?: number;
+  highContext?: boolean;
   conversations: Array<{ version: number; current: boolean; retiredAt?: number; turnCount?: number }>;
 };
 
@@ -379,5 +383,147 @@ describe("SessionRefresh simplified one-click guided UI", () => {
     expect(screen.getByText("注入到新会话")).toBeInTheDocument();
     expect(screen.getByText("已跳过状态更新 — 已使用既有员工状态完成刷新")).toBeInTheDocument();
     expect(f.call).toHaveBeenCalledWith("session.refresh.guided", { threadId: "emp-1", requestId: expect.any(String) });
+  });
+
+  it("renders a compact one-click high-context cue in SessionRefresh when highContext is true and invokes session.refresh.guided", async () => {
+    const f = setup({
+      status: {
+        totalContextTokens: 185_000,
+        highContextThreshold: 150_000,
+        highContext: true,
+      },
+    });
+
+    const cue = await screen.findByRole("button", { name: "185k · Refresh" });
+    expect(cue).toHaveAttribute("data-high-context-cue", "true");
+    expect(cue).toHaveAttribute("data-severity", "warn");
+
+    fireEvent.click(cue);
+    await waitFor(() => expect(f.call).toHaveBeenCalledWith("session.refresh.guided", { threadId: "emp-1", requestId: expect.any(String) }));
+  });
+
+  it("hides the high-context cue when highContext is false or preparing, and uses severe styling at >= 2x threshold", async () => {
+    setup({
+      status: {
+        totalContextTokens: 120_000,
+        highContextThreshold: 150_000,
+        highContext: false,
+      },
+    });
+    await waitFor(() => expect(screen.getByText("120k")).toBeInTheDocument());
+    expect(screen.queryByRole("button", { name: /120k · Refresh/ })).toBeNull();
+    cleanup();
+
+    setup({
+      status: {
+        totalContextTokens: 320_000,
+        highContextThreshold: 150_000,
+        highContext: true,
+      },
+    });
+    const severeCue = await screen.findByRole("button", { name: "320k · Refresh" });
+    expect(severeCue).toHaveAttribute("data-severity", "high");
+    cleanup();
+
+    setup({
+      status: {
+        totalContextTokens: 210_000,
+        highContextThreshold: 150_000,
+        highContext: true,
+        preparing: true,
+      },
+    });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Refresh session" })).toBeDisabled());
+    expect(screen.queryByRole("button", { name: /210k · Refresh/ })).toBeNull();
+  });
+
+  it("renders HighContextRefreshCue for header usage without double-counting cachedInputTokens, hides during WS refresh, and triggers guided refresh", async () => {
+    const events = new Set<(event: { event: string; payload?: unknown }) => void>();
+    let resolveGuided!: (value: unknown) => void;
+    const call = vi.fn((method: string) => {
+      if (method === "session.refresh.guided") {
+        return new Promise(resolve => { resolveGuided = resolve; });
+      }
+      return Promise.resolve({});
+    });
+    const client: SessionClient = {
+      call,
+      onEvent: handler => {
+        events.add(handler);
+        return () => { events.delete(handler); };
+      },
+    };
+
+    // Below 150k with cachedInputTokens subset must NOT double-count or show cue.
+    const low = render(React.createElement(HighContextRefreshCue, {
+      client,
+      threadId: "emp-1",
+      tokenUsage: { last: { inputTokens: 110_000, cachedInputTokens: 90_000 } },
+    }));
+    expect(low.container.querySelector('[data-high-context-cue="true"]')).toBeNull();
+    low.unmount();
+
+    // At 210k -> renders compact "210k · Refresh" cue.
+    render(React.createElement(HighContextRefreshCue, {
+      client,
+      threadId: "emp-1",
+      tokenUsage: { last: { inputTokens: 210_000, cachedInputTokens: 160_000 } },
+    }));
+    const cue = screen.getByRole("button", { name: "210k · Refresh" });
+    expect(cue).toBeInTheDocument();
+
+    // Incoming WS refresh event hides the cue while refreshing, then restores on terminal failure.
+    await act(async () => {
+      events.forEach(handler => handler({ event: "session.refresh", payload: { threadId: "emp-1", operation: { id: "ext-1", status: "preparing" } } }));
+    });
+    expect(screen.queryByRole("button", { name: "210k · Refresh" })).toBeNull();
+
+    await act(async () => {
+      events.forEach(handler => handler({ event: "session.refresh", payload: { threadId: "emp-1", operation: { id: "ext-1", status: "failed" } } }));
+    });
+    const restored = screen.getByRole("button", { name: "210k · Refresh" });
+    fireEvent.click(restored);
+    await waitFor(() => expect(call).toHaveBeenCalledWith("session.refresh.guided", { threadId: "emp-1", requestId: expect.any(String) }));
+    expect(screen.queryByRole("button", { name: "210k · Refresh" })).toBeNull();
+
+    await act(async () => { resolveGuided({ status: "completed" }); });
+  });
+
+  it("displays the compact high-context cue in ExistingSessionPanel header when live session tokenUsage >= 150k", async () => {
+    const call = vi.fn(async (method: string) => {
+      if (method === "session.inspect") {
+        return {
+          id: "agy-header-1",
+          name: "AGY Worker",
+          workspace: "/repo",
+          project: "Office",
+          status: "idle",
+          runtime: "office",
+          runtimeLabel: "Antigravity",
+          controlsAvailable: true,
+          capabilities: { nativeConversationTools: false, refresh: true, queue: true },
+        };
+      }
+      if (method === "session.history") return { threadId: "agy-header-1", messages: [], nextCursor: null };
+      if (method === "session.attach") {
+        return {
+          connected: true,
+          version: 1,
+          items: [],
+          approvals: [],
+          activeTurnId: null,
+          tokenUsage: { last: { inputTokens: 210_000, outputTokens: 120 }, modelContextWindow: 1_048_576 },
+        };
+      }
+      if (method === "session.refresh.guided") {
+        return { status: "completed", phase: "completed" };
+      }
+      return { connected: true, items: [], approvals: [], activeTurnId: null };
+    });
+
+    render(React.createElement(ExistingSessionPanel, { client: { call }, threadId: "agy-header-1" }));
+    const cue = await screen.findByRole("button", { name: "210k · Refresh" });
+    fireEvent.click(cue);
+    await waitFor(() => expect(call).toHaveBeenCalledWith("session.refresh.guided", { threadId: "agy-header-1", requestId: expect.any(String) }));
   });
 });

@@ -1,7 +1,13 @@
 // @vitest-environment node
 import { createRequire } from "node:module";
 import { expect, it } from "vitest";
-const { refreshFacts } = createRequire(import.meta.url)("../../server/codex-session-refresh-facts.js");
+const {
+  refreshFacts,
+  DEFAULT_HIGH_CONTEXT_TOKENS,
+  highContextThreshold,
+  computeTotalContextTokens,
+  contextUsageSummary,
+} = createRequire(import.meta.url)("../../server/codex-session-refresh-facts.js");
 function fixture() {
   const deps = {
     store: { get: () => ({ refreshCheckpoint: null as unknown }) }, controls: {}, userSends: { unavailable: false, blocked: (() => false) as (id: string) => boolean },
@@ -115,4 +121,93 @@ it("ignoreUncertainDeliveries skips stale uncertain receipts while still blockin
   expect(liveReasons.join(";")).toContain("belongs to this conversation");
   expect(liveReasons.join(";")).toContain("inbox message or task report");
   expect(liveReasons.join(";")).toContain("native delivery receipt is unconfirmed");
+});
+
+it("computes highContextThreshold with safe bounds and defaults to 150,000", () => {
+  expect(DEFAULT_HIGH_CONTEXT_TOKENS).toBe(150_000);
+  expect(highContextThreshold({})).toBe(150_000);
+  expect(highContextThreshold({ OFFICE_HIGH_CONTEXT_TOKENS: "" })).toBe(150_000);
+  expect(highContextThreshold({ OFFICE_HIGH_CONTEXT_TOKENS: "abc" })).toBe(150_000);
+  expect(highContextThreshold({ OFFICE_HIGH_CONTEXT_TOKENS: "0" })).toBe(150_000);
+  expect(highContextThreshold({ OFFICE_HIGH_CONTEXT_TOKENS: "-500" })).toBe(150_000);
+  expect(highContextThreshold({ OFFICE_HIGH_CONTEXT_TOKENS: "200000" })).toBe(200_000);
+  expect(highContextThreshold({ OFFICE_HIGH_CONTEXT_TOKENS: "500" })).toBe(10_000);
+  expect(highContextThreshold({ OFFICE_HIGH_CONTEXT_TOKENS: "99999999" })).toBe(10_000_000);
+});
+
+it("computes totalContextTokens uniformly for Codex and Antigravity without double-counting", () => {
+  // Codex: cachedInputTokens is a subset of inputTokens — must NOT double-count, and ignores cumulative total.
+  expect(computeTotalContextTokens({
+    last: { inputTokens: 185_000, cachedInputTokens: 140_000, outputTokens: 500, totalTokens: 185_500 },
+    total: { inputTokens: 900_000, outputTokens: 10_000 },
+    modelContextWindow: 272_000,
+  })).toBe(185_000);
+
+  // Antigravity normalized usage_update shape: last.inputTokens is already total context occupancy.
+  expect(computeTotalContextTokens({
+    last: { inputTokens: 210_000, outputTokens: 150 },
+    modelContextWindow: 1_048_576,
+  })).toBe(210_000);
+
+  // Anthropic-style additive cache_read_tokens + cache_creation_input_tokens.
+  expect(computeTotalContextTokens({
+    last: { input_tokens: 12_000, cache_read_tokens: 148_000, cache_creation_input_tokens: 5_000 },
+  })).toBe(165_000);
+
+  // Raw ACP usage_update shape.
+  expect(computeTotalContextTokens({ used: 152_000, size: 1_048_576 })).toBe(152_000);
+
+  // Cumulative-only object without `last` returns null.
+  expect(computeTotalContextTokens({ total: { inputTokens: 500_000 } })).toBeNull();
+  expect(computeTotalContextTokens(null)).toBeNull();
+
+  // Threshold evaluation.
+  expect(contextUsageSummary({ last: { inputTokens: 149_999 } }, {})).toEqual({
+    totalContextTokens: 149_999,
+    highContextThreshold: 150_000,
+    highContext: false,
+  });
+  expect(contextUsageSummary({ last: { inputTokens: 150_000 } }, {})).toEqual({
+    totalContextTokens: 150_000,
+    highContextThreshold: 150_000,
+    highContext: true,
+  });
+  expect(contextUsageSummary({ last: { inputTokens: 120_000 } }, { OFFICE_HIGH_CONTEXT_TOKENS: "100000" })).toEqual({
+    totalContextTokens: 120_000,
+    highContextThreshold: 100_000,
+    highContext: true,
+  });
+});
+
+it("checks other active phases of the same phase-mode task on task-mode admission", () => {
+  const f = fixture();
+  const source = { id: "source-p2", hash: "hash-p2", taskId: "task-1", phaseId: "phase-2", recipient: "worker", state: "pending" };
+  f.deps.delivery.sources = () => [source];
+  const task = {
+    id: "task-1",
+    code: "T518",
+    executionMode: "phases",
+    ownerId: "head",
+    phases: [
+      { id: "phase-1", status: "running", assigneeId: "worker" },
+      { id: "phase-2", status: "queued", assigneeId: "worker" },
+    ],
+    delegations: [
+      { id: "h1", phaseId: "phase-1", managerId: "head", workerId: "worker", state: "working" },
+      { id: "h2", phaseId: "phase-2", managerId: "head", workerId: "worker", state: "working" },
+    ],
+  };
+  f.deps.todos.rows.set("task-1", task);
+  const trigger = {
+    requestId: source.id,
+    sourceHash: source.hash,
+    taskAdmission: { taskId: "task-1", phaseId: "phase-2", valid: () => true },
+  };
+  // Phase 1 is still running -> blocks phase-2 auto-refresh.
+  expect(f.reasons(trigger, "task")).toContain("Current task responsibility in T518");
+
+  // Once Phase 1 is done -> phase-2 admission is clear.
+  task.phases[0].status = "done";
+  task.delegations[0].state = "accepted";
+  expect(f.reasons(trigger, "task")).toEqual([]);
 });
