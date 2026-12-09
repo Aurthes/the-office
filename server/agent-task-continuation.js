@@ -1,6 +1,7 @@
 "use strict";
 const { currentTasksByAgent } = require("../src/lib/office/current-task-responsibility");
 const { taskOwnerId } = require("./office-todos");
+const { DEFAULT_CONTINUATION_NEXT } = require("./agent-state");
 // Authoritative task facts only. Authored conclusions remain in the four State
 // sections; task documents/history stay at their original read-only sources.
 function taskContinuation(todos, id, incomingTaskId) {
@@ -17,7 +18,7 @@ function taskContinuation(todos, id, incomingTaskId) {
       const worker = source.phases.find(p => p.id === phase.id)?.assigneeId;
       if (worker && worker !== id && !waitingFor.some(w => w.phaseId === phase.id)) waitingFor.push({ employeeId: worker, employeeName: names.get(worker) || worker, phaseId: phase.id, kind: "Await worker report" });
     }
-    return { taskId: t.id, code: t.code, title: t.title, revision: source.revision, roles: t.roles || [], phases, waitingFor, source: `task://${t.id}`, next: "Read this task's current documentation and phase before resuming; preserve its recorded responsibilities." };
+    return { taskId: t.id, code: t.code, title: t.title, revision: source.revision, roles: t.roles || [], phases, waitingFor, source: `task://${t.id}`, next: DEFAULT_CONTINUATION_NEXT };
   }) };
 }
 function preserveTaskState({ todos, states, store, controls, runtime }, id, saved, incomingTaskId) {

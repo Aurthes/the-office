@@ -3,6 +3,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { readAgentNote, saveAgentNote } = require("./agent-notes");
 const KEYS = ["focus", "decisions", "followUp", "links"];
+const DEFAULT_CONTINUATION_NEXT = "Read this task's current documentation and phase before resuming; preserve its recorded responsibilities.";
 const MAX_CHARS = 6000, MAX_BYTES = 18000, MAX_SECTION = 2400;
 const EMPTY = () => Object.fromEntries(KEYS.map(key => [key, ""]));
 const fail = (status, message) => { throw Object.assign(new Error(message), { status }); };
@@ -24,6 +25,24 @@ function continuation(value, status = 400) {
       || !Array.isArray(t.waitingFor) || t.waitingFor.some(w => !w || !str(w.employeeId) || !(w.phaseId === null || str(w.phaseId)) || !str(w.kind) || w.employeeName !== undefined && !str(w.employeeName)))
     || value.historySource && (!str(value.historySource.employeeId) || !Number.isSafeInteger(value.historySource.conversationVersion) || value.historySource.conversationVersion < 1 || !(value.historySource.turnId === null || str(value.historySource.turnId)))) fail(status, "Saved task continuation is invalid.");
   return value;
+}
+function compactContinuation(value) {
+  if (!value) return value;
+  return {
+    version: value.version,
+    ...(value.historySource ? { historySource: value.historySource } : {}),
+    tasks: value.tasks.map(t => ({
+      taskId: t.taskId,
+      code: t.code,
+      title: t.title,
+      revision: t.revision,
+      roles: t.roles,
+      phases: t.phases.map(p => ({ id: p.id, title: p.title, status: p.status, ...(p.notes ? { notes: p.notes } : {}) })),
+      ...(t.waitingFor && t.waitingFor.length ? { waitingFor: t.waitingFor } : {}),
+      ...(t.source && t.source !== `task://${t.taskId}` ? { source: t.source } : {}),
+      ...(t.next && t.next !== DEFAULT_CONTINUATION_NEXT ? { next: t.next } : {}),
+    })),
+  };
 }
 class AgentStates {
   constructor(directory, agent) { this.directory = directory; this.agent = agent; }
@@ -75,8 +94,11 @@ class AgentStates {
     return this.read(id);
   }
   context(id) {
-    try { return { status: "available", ...this.read(id) }; }
+    try {
+      const state = this.read(id);
+      return { status: "available", ...state, ...(state.continuation ? { continuation: compactContinuation(state.continuation) } : {}) };
+    }
     catch { return { id, status: "unavailable", message: "Agent State could not be read. Do not assume a saved memory exists." }; }
   }
 }
-module.exports = { AgentStates, KEYS, MAX_CHARS, MAX_BYTES, MAX_SECTION };
+module.exports = { AgentStates, KEYS, MAX_CHARS, MAX_BYTES, MAX_SECTION, DEFAULT_CONTINUATION_NEXT, compactContinuation };

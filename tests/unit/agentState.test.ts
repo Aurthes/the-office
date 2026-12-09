@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 const require = createRequire(import.meta.url);
-const { AgentStates } = require("../../server/agent-state");
+const { AgentStates, DEFAULT_CONTINUATION_NEXT, compactContinuation } = require("../../server/agent-state");
 const { readAgentNote, saveAgentNote } = require("../../server/agent-notes");
 const id = "10000000-0000-4000-8000-000000000001", other = "20000000-0000-4000-8000-000000000002";
 const roots: string[] = [];
@@ -53,4 +53,96 @@ it("reads saved state after an actual isolated writer process exits",()=>{
  execFileSync(process.execPath,["-e",script,modulePath,f.dir,id,"write",JSON.stringify(content())],{encoding:"utf8"});
  const value=JSON.parse(execFileSync(process.execPath,["-e",script,modulePath,f.dir,id,"read"],{encoding:"utf8"}));
  expect(value).toMatchObject({id,revision:1,sections:content()});
+});
+
+it("compacts model-facing continuation in context() while keeping full stored continuation in read()",()=>{
+ const f=fixture();
+ const full={
+  version:1,
+  historySource:{employeeId:id,conversationVersion:3,turnId:"turn-9"},
+  tasks:[
+   {
+    taskId:"00000000-0000-4000-8000-000000000101",
+    code:"T101",
+    title:"Paused task with defaults",
+    revision:5,
+    roles:["Owner"],
+    phases:[{id:"p1",title:"Phase 1",status:"paused",notes:""}],
+    waitingFor:[],
+    source:"task://00000000-0000-4000-8000-000000000101",
+    next:DEFAULT_CONTINUATION_NEXT,
+   },
+   {
+    taskId:"00000000-0000-4000-8000-000000000102",
+    code:"T102",
+    title:"Task with custom fields",
+    revision:2,
+    roles:["Assignee"],
+    phases:[
+     {id:"p2a",title:"Done phase",status:"paused",notes:""},
+     {id:"p2b",title:"Annotated phase",status:"paused",notes:"Keep constraint"},
+    ],
+    waitingFor:[{employeeId:other,employeeName:"Worker",phaseId:"p2b",kind:"Await worker report"}],
+    source:"task://00000000-0000-4000-8000-000000000102",
+    next:"Verify benchmark before resuming",
+   },
+  ],
+ };
+ f.states.saveContinuation(id,{revision:0,continuation:full});
+ // read() preserves the full backward-compatible stored shape
+ expect(f.states.read(id).continuation).toEqual(full);
+ // context() projects a compact model-facing continuation
+ const ctx=f.states.context(id);
+ expect(ctx.status).toBe("available");
+ expect(ctx.continuation).toEqual({
+  version:1,
+  historySource:{employeeId:id,conversationVersion:3,turnId:"turn-9"},
+  tasks:[
+   {
+    taskId:"00000000-0000-4000-8000-000000000101",
+    code:"T101",
+    title:"Paused task with defaults",
+    revision:5,
+    roles:["Owner"],
+    phases:[{id:"p1",title:"Phase 1",status:"paused"}],
+   },
+   {
+    taskId:"00000000-0000-4000-8000-000000000102",
+    code:"T102",
+    title:"Task with custom fields",
+    revision:2,
+    roles:["Assignee"],
+    phases:[
+     {id:"p2a",title:"Done phase",status:"paused"},
+     {id:"p2b",title:"Annotated phase",status:"paused",notes:"Keep constraint"},
+    ],
+    waitingFor:[{employeeId:other,employeeName:"Worker",phaseId:"p2b",kind:"Await worker report"}],
+    next:"Verify benchmark before resuming",
+   },
+  ],
+ });
+ expect(compactContinuation({version:1,tasks:[{...full.tasks[0],source:"custom://ref"}]}).tasks[0].source).toBe("custom://ref");
+});
+
+it("cuts continuation JSON byte size by >=35% for a 3-task agentState",()=>{
+ const f=fixture();
+ const tasks=[1,2,3].map(n=>{
+  const taskId=`00000000-0000-4000-8000-00000000020${n}`;
+  return {
+   taskId,
+   code:`T20${n}`,
+   title:`Paused optimization task ${n}`,
+   revision:n+1,
+   roles:["Owner"],
+   phases:[{id:`00000000-0000-4000-8000-00000000030${n}`,title:`Phase ${n}`,status:"paused",notes:""}],
+   waitingFor:[],
+   source:`task://${taskId}`,
+   next:DEFAULT_CONTINUATION_NEXT,
+  };
+ });
+ f.states.saveContinuation(id,{revision:0,continuation:{version:1,tasks}});
+ const rawBytes=Buffer.byteLength(JSON.stringify(f.states.read(id).continuation),"utf8");
+ const compactBytes=Buffer.byteLength(JSON.stringify(f.states.context(id).continuation),"utf8");
+ const reduction=(rawBytes-compactBytes)/rawBytes;
+ expect(reduction).toBeGreaterThanOrEqual(0.35);
 });
