@@ -60,7 +60,9 @@ it('autonomous input binds exact captured Q/source/task before answers; later mu
  const snapshot=JSON.parse(input.at(-1)!.text.replace(/^<office_message_identity>|<\/office_message_identity>$/g,'')).capturedContext;
  expect(snapshot.project).toContain('current-task');
  expect(snapshot.questions).toContain(q.id);
- expect(snapshot.questions).toContain('origin');
+ expect(snapshot.questions).toContain('Original goal');
+ expect(snapshot.questions).toContain('handoff');
+ expect(snapshot.questions).not.toContain('replaces earlier Office Q reply-expression requirements');
  expect(snapshot.project).not.toMatch(/Current Office collaboration guideline|Current Department Head identity|Treat agents as capable colleagues|You are a department manager/);
  const onTurn=vi.fn();f.store.onTurnDispatch=onTurn;
  f.replies.record(f.row.id,{id:'other:human',turnId:'other',role:'user',content:'Unrelated human input'});

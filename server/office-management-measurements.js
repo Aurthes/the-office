@@ -55,7 +55,27 @@ function fixedInventory(workflow, task) {
 // Attribute exact UTF-8 slices in the already serialized packet. The residual is
 // wrapper/other data, not a second copy of the complete project package.
 function packetParts(packet) {
-  const text = packet.contextText, start = text.indexOf("\n{");
+  const text = packet?.contextText || "";
+  const total = bytes(text);
+  if (Array.isArray(packet?.slices) && packet.slices.length) {
+    let todoBytes = 0, projectBytes = 0, parsedCount = 0;
+    for (const slice of packet.slices) {
+      const sliceText = slice?.text || "";
+      const start = sliceText.indexOf("\n{");
+      if (start < 0) continue;
+      try {
+        const data = JSON.parse(sliceText.slice(start + 1));
+        parsedCount++;
+        if (slice.key === "tasks" && data?.tasks) todoBytes += bytes(json(data.tasks));
+        else projectBytes += bytes(json(data));
+      } catch { /* Residual remains unassigned. */ }
+    }
+    if (parsedCount === packet.slices.length) {
+      const sharedBytes = 0;
+      return { todoBytes, sharedBytes, projectBytes, wrapperBytes: total - todoBytes - sharedBytes - projectBytes, bytes: total };
+    }
+  }
+  const start = text.indexOf("\n{");
   let context = null;
   const sharedMarker = "\n\nCurrent Office collaboration guideline:";
   const sharedStart = text.indexOf(sharedMarker, start);
@@ -66,7 +86,6 @@ function packetParts(packet) {
   const todoBytes = context?.tasks ? bytes(json(context.tasks)) : 0;
   const sharedBytes = sharedStart < 0 ? 0 : bytes(text.slice(sharedStart));
   const projectBytes = context ? bytes(json(Object.fromEntries(Object.entries(context).filter(([k]) => k !== "tasks")))) : 0;
-  const total = bytes(text);
   return { todoBytes, sharedBytes, projectBytes, wrapperBytes: total - todoBytes - sharedBytes - projectBytes, bytes: total, ...(context ? {} : { missingReason: "packetComponentParseUnavailable" }) };
 }
 class ManagementMeasurements {
@@ -104,8 +123,16 @@ class ManagementMeasurements {
   }
   context(packet, info, changed, rebound, status) {
     const common = { kind: "context", ...info, rebound, status };
-    this.record({ ...common, component: "projectPacket", changed: changed.includes(packet.contextText), ...packetParts(packet), fingerprint: this.fingerprint(packet.contextText) });
-    this.record({ ...common, component: "question", changed: changed.includes(packet.questionText), bytes: bytes(packet.questionText), fingerprint: this.fingerprint(packet.questionText) });
+    const changedSlices = Array.isArray(packet.slices) ? packet.slices.filter(slice => changed.includes(slice.text)) : null;
+    const projectChanged = changedSlices ? changedSlices.length > 0 || changed.includes(packet.contextText) : changed.includes(packet.contextText);
+    const measuredPacket = changedSlices && changedSlices.length > 0
+      ? { contextText: changedSlices.map(slice => slice.text).join("\n\n"), slices: changedSlices }
+      : packet;
+    this.record({ ...common, component: "projectPacket", changed: projectChanged, ...packetParts(measuredPacket), fingerprint: this.fingerprint(measuredPacket.contextText || "") });
+    const qText = (packet.questionSlice?.text && changed.includes(packet.questionSlice.text))
+      ? packet.questionSlice.text
+      : (packet.questionText || "");
+    this.record({ ...common, component: "question", changed: Boolean(qText) && changed.includes(qText), bytes: bytes(qText), fingerprint: this.fingerprint(qText) });
   }
   native(frame, generation, identityFields) {
     if (!this.enabled) return;

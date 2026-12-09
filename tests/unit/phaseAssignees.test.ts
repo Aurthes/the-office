@@ -64,8 +64,9 @@ describe("independent phase execution through actual dispatch callbacks", () => 
     const entry = f.entry(f.pa), context = f.todos.context(f.a);
     expect(context).toMatchObject({ todoId: f.task.id, notice: { revision: f.todos.raw(f.task.id).revision }, runningPhaseId: f.pa, phaseTitle: "Teaser", handoffId: entry.id, handoffState: "working", taskTitle: "Shared work" });
     const inject = f.client.call.mock.calls.find(([method]) => method === "thread/inject_items") as unknown as [string, { items: { content: { text: string }[] }[] }];
-    expect(inject[1].items[0].content[0].text).toContain(`"revision":${context.notice.revision}`);
-    expect(inject[1].items[0].content[0].text).toContain(`"handoffId":"${entry.id}"`);
+    const injectedText = inject[1].items.map(item => item.content[0].text).join("\n");
+    expect(injectedText).toContain(`"revision":${context.notice.revision}`);
+    expect(injectedText).toContain(`"handoffId":"${entry.id}"`);
     expect(f.client.call.mock.calls.map(([method]) => method)).toEqual(["thread/start", "thread/inject_items", "turn/start"]);
     const body = f.send.mock.calls[0][1];
     expect(body).toContain("Bounded work\n\nEvidence");
