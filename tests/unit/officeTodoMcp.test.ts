@@ -118,21 +118,31 @@ describe("compact model-facing Office information", () => {
     const id = result.todo.id, phaseIds = result.todo.phases.map((p: { id: string }) => p.id);
     expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThan(Buffer.byteLength(JSON.stringify(fullReplies[0])) * 0.15);
     expect(result.todo).not.toHaveProperty("documentation"); expect(result.todo).not.toHaveProperty("events");
+    const handoffStack: string[] = [];
     const change = async (action: string, actorId: string, extra = {}) => {
-      const active = result.todo.delegations?.findLast((e: { phaseId?: string; state: string }) => e.phaseId === phaseIds[0] && !["accepted", "recalled"].includes(e.state));
-      result = await call("todo_" + action, { id, revision: result.todo.revision, actorId, phaseId: phaseIds[0], ...(["submit", "review", "recall"].includes(action) ? { handoffId: active?.id } : {}), ...extra }); return result;
+      const handoffId = ["submit", "review", "recall"].includes(action) ? handoffStack.at(-1) : undefined;
+      result = await call("todo_" + action, { id, revision: result.todo.revision, actorId, phaseId: phaseIds[0], ...(handoffId ? { handoffId } : {}), ...extra });
+      if (action === "delegate" && result.todo.handoffId) handoffStack.push(result.todo.handoffId);
+      if (action === "review" && (extra as { accept?: boolean }).accept) handoffStack.pop();
+      return result;
     };
     const scope = { instructions: "Implement only; no deployment", acceptanceCriteria: "Verify behavior and retain artifacts" };
     await change("delegate", "alice", { assigneeId: "bob", ...scope });
+    expect(result.todo).toMatchObject({ id, phaseId: phaseIds[0], assigneeId: "bob", handoffId: handoffStack[0] });
+    expect(result.todo).not.toHaveProperty("phases"); expect(result.todo).not.toHaveProperty("delegations");
     await change("delegate", "bob", { assigneeId: "carol", ...scope });
+    expect(result.todo).toMatchObject({ id, phaseId: phaseIds[0], assigneeId: "carol", handoffId: handoffStack[1] });
     await expect(change("complete", "carol", { phaseId: phaseIds[0] })).rejects.toThrow(/acceptance/);
     await change("submit", "carol", { report: "Behavior verified; artifact: result.json" });
-    expect(result.todo.phases[0]).toMatchObject({ assigneeId: "carol", reviewerId: "bob" });
+    expect(result.todo).toMatchObject({ id, phaseId: phaseIds[0], phaseStatus: "review", handoffId: handoffStack[1], handoffState: "review" });
+    expect(result.todo).not.toHaveProperty("phases"); expect(result.todo).not.toHaveProperty("delegations");
     const details = await call("todo_get", { id });
+    expect(details.todo.phases[0]).toMatchObject({ assigneeId: "carol", reviewerId: "bob" });
     expect(details.todo.documentation).toBe(documentation); expect(details.todo).not.toHaveProperty("events");
     expect(details.todo.phases[0].notes).toContain("Plan detail");
     expect(details.todo.delegations[1]).toMatchObject({ ...scope, report: "Behavior verified; artifact: result.json" });
     await change("review", "bob", { accept: true, notes: "Independently verified result.json" });
+    expect(result.todo).toMatchObject({ phaseId: phaseIds[0], handoffState: "accepted" });
     await change("submit", "bob", { report: "Nested result verified" });
     await change("review", "alice", { accept: true, notes: "Final behavior verified" });
     // A later round on the same route must not replay its earlier closed report.
@@ -149,8 +159,9 @@ describe("compact model-facing Office information", () => {
     expect(compact.delegations[2]).toMatchObject({ report: "Latest verified report" });
     await change("review", "alice", { accept: true, notes: "Verified second round", requestId: "second-review" });
     await change("complete", "alice", { phaseId: phaseIds[1] });
-    expect(result.todo).toMatchObject({ status: "done", archived: true, assigneeId: "alice" });
-    expect(result.todo.phases[0].assigneeId).toBe("bob");
+    expect(result.todo).toMatchObject({ status: "done", archived: true, phaseId: phaseIds[1], phaseStatus: "done" });
+    expect(todos.get({ id }).todo).toMatchObject({ status: "done", archived: true, assigneeId: "alice" });
+    expect(todos.get({ id }).todo.phases[0].assigneeId).toBe("bob");
     await expect(call("todo_edit", { id, revision: 1, actorId: "alice", documentation: "Stale" })).rejects.toThrow(/changed/);
     const history = await call("todo_get", { id, includeHistory: true });
     expect(history).toEqual(todos.get({ id }));
@@ -246,8 +257,8 @@ it("exposes and preserves watchers through actual MCP create/edit/get/list compa
   const created = (await call("todo_create", { actorId: "alice", title: "Watched", watcherIds: ["bob", "bob"], requestId: "watcher-create", phases: [{ title: "Work" }] })).todo;
   expect(created.watcherIds).toEqual(["bob"]);
   const edited = (await call("todo_edit", { actorId: "alice", id: created.id, revision: created.revision, watcherIds: [] })).todo;
-  expect(edited).toMatchObject({ ownerId: "alice", watcherIds: [] });
-  expect((await call("todo_get", { id: created.id })).todo.watcherIds).toEqual([]);
+  expect(edited).toMatchObject({ id: created.id, watcherIds: [] });
+  expect((await call("todo_get", { id: created.id })).todo).toMatchObject({ ownerId: "alice", watcherIds: [] });
   expect((await call("todo_list", {})).todos[0].watcherIds).toEqual([]);
 });
 
@@ -625,5 +636,117 @@ describe("compact Gemini-compatible MCP schemas and backend filtering", () => {
     const edited = (await call("todo_edit", { actorId: "alice", id: created.id, revision: created.revision, ownerId: null, priority: null })).todo;
     expect(edited.ownerId).toBeNull();
     expect(edited.priority).toBeNull();
+  });
+});
+
+describe("R2-C compact todo_* MCP mutation receipts", () => {
+  it("cuts receipt size by >=75% on a 6-phase 5-delegation task across delegate/start/submit/review and covers all mutation shapes", () => {
+    const { modelResult } = createRequire(import.meta.url)("../../server/office-todo-mcp.js");
+    const uuid = (n: number) => `10000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+    const head = uuid(99);
+    const phases = Array.from({ length: 6 }, (_, i) => ({
+      id: uuid(100 + i),
+      title: `Phase ${i + 1}: Execute track ${i + 1} optimization`,
+      completedAt: i < 4 ? 1796805000000 + i * 1000 : null,
+      assigneeId: uuid(200 + i),
+      status: i < 4 ? "done" : i === 4 ? "running" : "queued",
+      handlingAgentId: uuid(200 + i),
+      reviewerId: i === 4 ? head : null,
+      handoffId: i === 4 ? uuid(304) : null,
+    }));
+    const delegations = Array.from({ length: 5 }, (_, i) => ({
+      id: uuid(300 + i),
+      phaseId: phases[i].id,
+      managerId: head,
+      workerId: uuid(200 + i),
+      state: i < 4 ? "accepted" : "working",
+      delivery: {
+        recipientId: uuid(200 + i),
+        requestId: `delegation-${uuid(400 + i)}`,
+        state: "sent",
+        sender: { source: "agent", id: head, name: "Office-Head" },
+        urgency: "normal",
+      },
+    }));
+    const raw = {
+      todo: {
+        id: uuid(1), code: "T518", revision: 24, executionMode: "phases", status: "running",
+        archived: false, assigneeId: null, ownerId: head, watcherIds: [], priority: null,
+        handlingAgentId: head, reviewerId: null, progress: 4, phases, delegations,
+      },
+      serverTime: 1796806793622,
+    };
+    // Baseline legacy mutation projection (dumped all phases + all delegations).
+    const legacyBytes = Buffer.byteLength(JSON.stringify({
+      ...raw,
+      todo: {
+        id: raw.todo.id, code: raw.todo.code, revision: raw.todo.revision, executionMode: raw.todo.executionMode,
+        status: raw.todo.status, archived: raw.todo.archived, assigneeId: raw.todo.assigneeId, ownerId: raw.todo.ownerId,
+        watcherIds: raw.todo.watcherIds, priority: raw.todo.priority, handlingAgentId: raw.todo.handlingAgentId,
+        reviewerId: raw.todo.reviewerId, progress: raw.todo.progress,
+        phases: raw.todo.phases.map(({ id, title, completedAt, assigneeId, status, handlingAgentId, reviewerId, handoffId }) => ({ id, title, completedAt, assigneeId, status, handlingAgentId, reviewerId, handoffId })),
+        delegations: raw.todo.delegations.map(({ id, phaseId, managerId, workerId, state, delivery }) => ({ id, phaseId, managerId, workerId, state, delivery })),
+      },
+    }));
+
+    const delegated = modelResult("todo_delegate", { id: uuid(1), revision: 23, actorId: head, phaseId: phases[4].id, assigneeId: uuid(204), instructions: "Do work", requestId: "r1" }, raw);
+    expect(delegated).toEqual({
+      todo: {
+        id: uuid(1), code: "T518", revision: 24, status: "running", progress: 4,
+        phaseId: phases[4].id, handoffId: delegations[4].id, assigneeId: uuid(204),
+        delivery: { requestId: delegations[4].delivery.requestId, state: "sent" },
+      },
+      serverTime: raw.serverTime,
+    });
+
+    const started = modelResult("todo_start", { id: uuid(1), revision: 24, actorId: uuid(204), phaseId: phases[4].id }, raw);
+    expect(started).toEqual({
+      todo: {
+        id: uuid(1), code: "T518", revision: 24, status: "running", progress: 4,
+        phaseId: phases[4].id, phaseStatus: "running", handoffId: delegations[4].id, handoffState: "working",
+        delivery: { requestId: delegations[4].delivery.requestId, state: "sent" },
+      },
+      serverTime: raw.serverTime,
+    });
+
+    const submitted = modelResult("todo_submit", { id: uuid(1), revision: 25, actorId: uuid(204), phaseId: phases[4].id, handoffId: delegations[4].id, report: "Done", requestId: "r2" }, raw);
+    const reviewed = modelResult("todo_review", { id: uuid(1), revision: 26, actorId: head, phaseId: phases[4].id, handoffId: delegations[4].id, accept: true, notes: "OK", requestId: "r3" }, raw);
+    const recalled = modelResult("todo_recall", { id: uuid(1), revision: 26, actorId: head, phaseId: phases[4].id, handoffId: delegations[4].id, reason: "Stop", requestId: "r4" }, raw);
+    const paused = modelResult("todo_pause", { id: uuid(1), revision: 24, actorId: uuid(204), phaseId: phases[4].id, reason: "Wait" }, raw);
+    const reopened = modelResult("todo_reopen", { id: uuid(1), revision: 24, actorId: head, phaseId: phases[0].id }, raw);
+    const archived = modelResult("todo_archive", { id: uuid(1), revision: 24, actorId: head }, { ...raw, todo: { ...raw.todo, archived: true } });
+    const restored = modelResult("todo_restore", { id: uuid(1), revision: 24, actorId: head }, { ...raw, todo: { ...raw.todo, archived: false } });
+
+    for (const receipt of [delegated, started, submitted, reviewed]) {
+      const afterBytes = Buffer.byteLength(JSON.stringify(receipt));
+      expect(afterBytes).toBeLessThanOrEqual(legacyBytes * 0.25);
+    }
+    expect(recalled.todo).toMatchObject({ phaseId: phases[4].id, handoffId: delegations[4].id });
+    expect(paused.todo).toMatchObject({ phaseId: phases[4].id, phaseStatus: "running" });
+    expect(reopened.todo).toMatchObject({ phaseId: phases[0].id, phaseStatus: "done" });
+    expect(archived.todo).toEqual({ id: uuid(1), code: "T518", revision: 24, status: "running", progress: 4, archived: true });
+    expect(restored.todo).toEqual({ id: uuid(1), code: "T518", revision: 24, status: "running", progress: 4, archived: false });
+
+    const created = modelResult("todo_create", { actorId: head, title: "Task", phases: phases.map(p => ({ title: p.title })), requestId: "r0" }, raw);
+    expect(created.todo).toEqual({
+      id: uuid(1), code: "T518", revision: 24, status: "running", progress: 4, executionMode: "phases",
+      phases: phases.map(({ id, title, status, assigneeId }) => ({ id, title, status, assigneeId })),
+    });
+    expect(created.todo).not.toHaveProperty("delegations");
+
+    const editLocal = modelResult("todo_edit", { id: uuid(1), revision: 24, actorId: head, phasePatch: { id: phases[4].id, notes: "Note" } }, raw);
+    expect(editLocal.todo).toEqual({ id: uuid(1), code: "T518", revision: 24, status: "running", progress: 4, phaseId: phases[4].id, phaseStatus: "running" });
+    expect(editLocal.todo).not.toHaveProperty("phases");
+    expect(editLocal.todo).not.toHaveProperty("delegations");
+
+    const editAppend = modelResult("todo_edit", { id: uuid(1), revision: 24, actorId: head, appendPhases: [{ title: "Extra" }] }, raw);
+    expect(editAppend.todo.phases).toHaveLength(6);
+    expect(editAppend.todo.phases[0]).toEqual({ id: phases[0].id, title: phases[0].title, status: phases[0].status, assigneeId: phases[0].assigneeId });
+    expect(editAppend.todo).not.toHaveProperty("delegations");
+
+    // todo_get remains full & readable.
+    const fullGet = modelResult("todo_get", { id: uuid(1) }, raw);
+    expect(fullGet.todo.phases).toHaveLength(6);
+    expect(fullGet.todo.delegations).toHaveLength(5);
   });
 });

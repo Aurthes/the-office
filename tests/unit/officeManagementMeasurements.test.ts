@@ -77,15 +77,16 @@ it("reports turn walls, first output and overlapping public tool spans in one cl
  expect(events.filter(e=>e.kind==="toolSpan").reduce((n,e)=>n+e.durationMs,0)).toBe(45);
  await meter.close();
 });
-it("MCP shadow meters the final visible result without changing receipts or raw storage",async()=>{
+it("MCP shadow meters the final compact mutation receipt without changing raw storage or todo_get history",async()=>{
  const original=task(),events:any[]=[],meter={enabled:true,record:(e:unknown)=>events.push(e),fingerprint:()=>"f".repeat(64)};
  const frame={id:1,method:"tools/call",params:{name:"todo_edit",arguments:{actorId:"agent",id:"task",revision:6}}};
  const response=await handle(frame,{call:async()=>original,meter,projectionEnabled:false});
  const visible=JSON.parse(response.content[0].text),event=events[0];
- expect(visible.todo.delegations).toHaveLength(5);expect(visible.todo).not.toHaveProperty("historyOmitted");
- expect(event.resultBytes).toBe(bytes(response.content[0].text));expect(event.oldBytes).toBe(event.resultBytes);expect(event.candidateBytes).toBeLessThan(event.oldBytes);expect(event.omittedRows).toBe(1);
+ expect(visible.todo).toEqual({id:"task",code:"T1",revision:7,status:"running"});
+ expect(visible.todo).not.toHaveProperty("delegations");expect(visible.todo).not.toHaveProperty("phases");
+ expect(event.resultBytes).toBe(bytes(response.content[0].text));expect(event.resultBytes).toBeLessThan(bytes(JSON.stringify(original))*0.25);
  expect(event.argumentBytes).toBe(bytes(JSON.stringify(frame.params.arguments)));
- const enabled=await handle(frame,{call:async()=>original,meter,projectionEnabled:true});expect(JSON.parse(enabled.content[0].text).todo.delegations).toHaveLength(4);expect(original.todo.delegations).toHaveLength(5);
+ expect(original.todo.delegations).toHaveLength(5);
  const history=await handle({id:2,method:"tools/call",params:{name:"todo_get",arguments:{id:"task",includeHistory:true}}},{call:async()=>original,meter,projectionEnabled:true});
  expect(JSON.parse(history.content[0].text)).toEqual(original);
 });
@@ -163,11 +164,12 @@ it("stdio/WS integration records the final model receipt via a separate authenti
  const lines=createInterface({input:child.stdout}),first=once(lines,"line"),exited=once(child,"exit");
  try{
    child.stdin.write(JSON.stringify({jsonrpc:"2.0",id:1,method:"tools/call",params:{name:"todo_edit",arguments:{actorId:"agent",id:"task",revision:6}}})+"\n");
-   const [line]=await first,response=JSON.parse(line);expect(JSON.parse(response.result.content[0].text).todo.delegations).toHaveLength(5);
+   const [line]=await first,response=JSON.parse(line),receipt=JSON.parse(response.result.content[0].text);
+   expect(receipt.todo).toEqual({id:"task",code:"T1",revision:7,status:"running"});
    child.stdin.end();expect((await exited)[0]).toBe(0);await meter.close();
    const file=readdirSync(path.join(directory,"token-usage/management")).find((v:string)=>v.endsWith(".jsonl"))!;
    const events=readFileSync(path.join(directory,"token-usage/management",file),"utf8").trim().split("\n").map((v:string)=>JSON.parse(v));
-   const event=events.find((v:any)=>v.kind==="mcp");expect(observationBatches).toBe(1);expect(event.resultBytes).toBe(bytes(response.result.content[0].text));expect(event.joinLevel).toBe("unjoined");expect(event.sourceObservedAt).toBeTruthy();expect(event.omittedRows).toBe(1);
+   const event=events.find((v:any)=>v.kind==="mcp");expect(observationBatches).toBe(1);expect(event.resultBytes).toBe(bytes(response.result.content[0].text));expect(event.joinLevel).toBe("unjoined");expect(event.sourceObservedAt).toBeTruthy();
  }finally{child.stdin.end();if(child.exitCode===null)child.kill("SIGTERM");lines.close();for(const ws of server.clients)ws.terminate();await new Promise<void>(resolve=>server.close(()=>resolve()));await meter.close();}
 },2000);
 

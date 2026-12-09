@@ -270,6 +270,117 @@ async function verifyGatewayAuth() {
 let measurementBridge;
 const measurements = createMcpReporter(batch => (measurementBridge ||= createGatewayClient({ timeoutMs: 2000 })).call("office.usage.management.observe", { events: batch }));
 
+function compactPhase(phase) {
+  return { id: phase.id, title: phase.title, status: phase.status, assigneeId: phase.assigneeId ?? null };
+}
+function compactDelivery(delivery) {
+  if (!delivery || typeof delivery !== "object") return undefined;
+  const receipt = {};
+  if (delivery.requestId !== undefined) receipt.requestId = delivery.requestId;
+  if (delivery.state !== undefined) receipt.state = delivery.state;
+  return Object.keys(receipt).length ? receipt : undefined;
+}
+function findTargetPhase(name, args, todo, handoff) {
+  const phases = Array.isArray(todo.phases) ? todo.phases : [];
+  if (args.phaseId) return phases.find(phase => phase.id === args.phaseId) || null;
+  if (args.phasePatch?.id) return phases.find(phase => phase.id === args.phasePatch.id) || null;
+  if (handoff?.phaseId) return phases.find(phase => phase.id === handoff.phaseId) || null;
+  if (phases.length === 1 && ["todo_delegate", "todo_submit", "todo_review", "todo_recall", "todo_start", "todo_pause", "todo_complete", "todo_reopen"].includes(name)) {
+    return phases[0];
+  }
+  return null;
+}
+function findTargetHandoff(name, args, todo, phase) {
+  const delegations = Array.isArray(todo.delegations) ? todo.delegations : [];
+  if (!delegations.length) return null;
+  if (args.handoffId) return delegations.find(entry => entry.id === args.handoffId) || null;
+  const phaseId = phase?.id ?? args.phaseId;
+  if (name === "todo_delegate") {
+    if (phase?.handoffId) return delegations.find(entry => entry.id === phase.handoffId) || null;
+    for (let i = delegations.length - 1; i >= 0; i -= 1) {
+      const entry = delegations[i];
+      if ((!phaseId || entry.phaseId === phaseId) && (!args.assigneeId || entry.workerId === args.assigneeId)) return entry;
+    }
+    return delegations.at(-1) || null;
+  }
+  if (["todo_submit", "todo_review", "todo_recall"].includes(name)) {
+    if (phase?.handoffId) return delegations.find(entry => entry.id === phase.handoffId) || null;
+    for (let i = delegations.length - 1; i >= 0; i -= 1) {
+      const entry = delegations[i];
+      if (!phaseId || entry.phaseId === phaseId) return entry;
+    }
+    return null;
+  }
+  if (phase?.handoffId) return delegations.find(entry => entry.id === phase.handoffId) || null;
+  return null;
+}
+function compactTodoMutation(name, args = {}, todo) {
+  const compact = {};
+  for (const key of ["id", "code", "revision", "status"]) {
+    if (Object.hasOwn(todo, key)) compact[key] = todo[key];
+  }
+  if (Object.hasOwn(todo, "progress")) compact.progress = todo.progress;
+  if ((todo.archived || name === "todo_archive" || name === "todo_restore") && Object.hasOwn(todo, "archived")) {
+    compact.archived = todo.archived;
+  }
+  if (name === "todo_create") {
+    if (Object.hasOwn(todo, "executionMode")) compact.executionMode = todo.executionMode;
+    for (const key of ["priority", "ownerId", "watcherIds"]) {
+      if (args[key] !== undefined && Object.hasOwn(todo, key)) compact[key] = todo[key];
+    }
+    if (Array.isArray(todo.phases)) compact.phases = todo.phases.map(compactPhase);
+    return compact;
+  }
+  if (name === "todo_edit") {
+    for (const key of ["priority", "ownerId", "watcherIds"]) {
+      if (args[key] !== undefined && Object.hasOwn(todo, key)) compact[key] = todo[key];
+    }
+    if ((args.phases !== undefined || args.appendPhases !== undefined || args.restorePhase !== undefined) && Array.isArray(todo.phases)) {
+      compact.phases = todo.phases.map(compactPhase);
+    }
+    if (args.phaseId || args.phasePatch?.id) {
+      const phase = findTargetPhase(name, args, todo, null);
+      if (phase) { compact.phaseId = phase.id; compact.phaseStatus = phase.status; }
+    }
+    return compact;
+  }
+  if (name === "todo_delegate") {
+    const initialPhase = findTargetPhase(name, args, todo, null);
+    const handoff = findTargetHandoff(name, args, todo, initialPhase);
+    const phase = initialPhase || findTargetPhase(name, args, todo, handoff);
+    const phaseId = phase?.id ?? handoff?.phaseId ?? args.phaseId;
+    if (phaseId !== undefined && phaseId !== null) compact.phaseId = phaseId;
+    const handoffId = handoff?.id ?? phase?.handoffId;
+    if (handoffId !== undefined && handoffId !== null) compact.handoffId = handoffId;
+    const assigneeId = handoff?.workerId ?? phase?.assigneeId ?? todo.assigneeId;
+    if (assigneeId !== undefined) compact.assigneeId = assigneeId;
+    const delivery = compactDelivery(handoff?.delivery);
+    if (delivery) compact.delivery = delivery;
+    return compact;
+  }
+  if (["todo_review", "todo_submit", "todo_recall", "todo_start", "todo_pause", "todo_complete", "todo_reopen"].includes(name)) {
+    const initialPhase = findTargetPhase(name, args, todo, null);
+    const handoff = findTargetHandoff(name, args, todo, initialPhase);
+    const phase = initialPhase || findTargetPhase(name, args, todo, handoff);
+    if (phase) {
+      compact.phaseId = phase.id;
+      compact.phaseStatus = phase.status;
+    } else if (args.phaseId) {
+      compact.phaseId = args.phaseId;
+    }
+    if (handoff) {
+      compact.handoffId = handoff.id;
+      if (handoff.state !== undefined) compact.handoffState = handoff.state;
+      const delivery = compactDelivery(handoff.delivery);
+      if (delivery) compact.delivery = delivery;
+    } else if (args.handoffId) {
+      compact.handoffId = args.handoffId;
+    }
+    return compact;
+  }
+  return compact;
+}
+
 // Only model-facing responses are compact. Gateway/UI data and stored evidence
 // stay complete; task reads retain every phase and handoff report.
 function modelResult(name, args, result) {
@@ -296,12 +407,7 @@ function modelResult(name, args, result) {
     });
     return { ...result, todo: details };
   }
-  const fields = ["id", "code", "revision", "executionMode", "status", "archived", "assigneeId", "ownerId", "watcherIds", "priority", "handlingAgentId", "reviewerId", "progress"];
-  return { ...result, todo: {
-    ...Object.fromEntries(fields.filter(key => Object.hasOwn(todo, key)).map(key => [key, todo[key]])),
-    phases: todo.phases.map(({ id, title, completedAt, assigneeId, status, handlingAgentId, reviewerId, handoffId }) => ({ id, title, completedAt, assigneeId, status, handlingAgentId, reviewerId, handoffId })),
-    ...(todo.delegations ? { delegations: todo.delegations.map(({ id, phaseId, managerId, workerId, state, delivery }) => ({ id, phaseId, managerId, workerId, state, delivery })) } : {}),
-  } };
+  return { ...result, todo: compactTodoMutation(name, args, todo) };
 }
 function gatewayMethod(name) {
   return name === "library_access" ? "library.access" : name === "important_notify" ? "office.notify" : name.startsWith("schedule_") ? `schedule.${name.slice(9)}` : name === "delivery_status" ? "session.delivery" : name === "session_send" ? "session.send" : name === "question_context" ? "question.context" : name.startsWith("session_refresh") ? ({ session_refresh: "session.refresh", session_refresh_from: "session.refresh.from", session_refresh_status: "session.refresh.status", session_refresh_checkpoint: "session.refresh.checkpoint" })[name] : name === "agent_state_get" ? "agent.state.get" : name === "agent_state_save" ? "agent.state.save" : `todo.${name.slice(5)}`;
@@ -359,7 +465,7 @@ async function handle(frame, { call = gateway, verify = call === gateway ? verif
       const result = await call(gatewayMethod(tool.name), params);
       gatewayDurationMs = performance.now() - gatewayStarted;
       let visible = tool.name === "schedule_list" ? { tasks: result.tasks.filter(task => task.threadId === params.threadId) } : modelResult(tool.name, args, result);
-      if (meter.enabled) resultIdentity = { taskId: visible?.todo?.id, phaseCount: visible?.todo?.phases?.length, taskCount: visible?.todos?.length };
+      if (meter.enabled) resultIdentity = { taskId: visible?.todo?.id, phaseCount: result?.todo?.phases?.length, taskCount: visible?.todos?.length };
       if ((meter.enabled || projectionEnabled) && tool.name.startsWith("todo_") && !tool.annotations?.readOnlyHint && visible?.todo) {
         const candidate = candidateMutation(visible, args);
         if (meter.enabled) shadow = { oldBytes: bytes(JSON.stringify(visible)), candidateBytes: bytes(JSON.stringify(candidate.visible)), omittedRows: candidate.omittedRows, handoffRows: visible.todo.delegations?.length || 0 };
@@ -378,4 +484,4 @@ if (require.main === module) {
     void handle(frame).then(result => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: frame.id, result }) + "\n"), error => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: frame.id, error: { code: -32601, message: error.message } }) + "\n"));
   }).on("close", () => { void measurements.flush().finally(() => { bridge?.close(); measurementBridge?.close(); }); });
 }
-module.exports = { tools, toolsForBackend, handle, createGatewayClient, gatewayMethods };
+module.exports = { tools, toolsForBackend, handle, createGatewayClient, gatewayMethods, modelResult };
