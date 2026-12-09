@@ -180,12 +180,16 @@ it("makes question registration retries idempotent and rejects partial invalid b
   expect(context.state("head").knownQuestions).toHaveLength(1);
 });
 
-it("matches handoffs only by native client identity and leaves unknown Qs explicitly unknown", async () => {
+it("matches handoffs only by native client identity and auto-binds unmatched single human prompts to their own source", async () => {
   const { context } = fixture(); context.record("ceo", user("q", "Explain shared capacity")); await define(context, "ceo", "Shared capacity");
   const delegated = context.current("ceo"); context.prepare("head", "known-client", delegated);
   context.record("head", user("other", "Same request text"), "different-client");
   expect(context.current("head")).toBeNull(); context.record("head", answer("unknown"));
-  expect(context.decorate("head", [answer("unknown")])[0].replyContext).toEqual({ questions: [] });
+  const autoBound = context.decorate("head", [answer("unknown")])[0].replyContext;
+  expect(autoBound.questions).toHaveLength(1);
+  expect(autoBound.questions[0].id).not.toBe(delegated.questions[0].id);
+  expect(autoBound.questions[0].summary).toBe("Same request text");
+  expect(autoBound.questions[0].sources).toEqual([{ threadId: "head", turnId: "turn", itemId: "other", excerpt: "Same request text" }]);
   context.record("head", user("handoff", "Same request text", "handoff-turn"), "known-client"); expect(context.current("head")).toEqual(delegated);
 });
 
@@ -237,4 +241,99 @@ it("publishes incoming batch context before dispatch and retains each handoff af
   expect(context.forModel("head", "batch-request").context.taskId).toBeUndefined();
   context.record("head", user("batch", "**From agent: A**", "received"), "batch-request");
   expect(new OfficeReplyContext(root).forModel("head").context.deliveries).toEqual(deliveries);
+});
+
+it("auto-binds routine single-question replies with normalized <=120 char summary and reuses the same Q within the turn", () => {
+  const { root, context } = fixture();
+  const onAutoBind = vi.fn();
+  context.options.onAutoBind = onAutoBind;
+  const longPrompt = "  Please inspect the gateway   startup sequence\nand explain why\t" + "very long detail ".repeat(12);
+  context.record("head", user("u1", longPrompt, "turn-1"));
+  expect(context.current("head")).toBeNull();
+  context.record("head", answer("a1", "turn-1"));
+  context.record("head", answer("a2", "turn-1"));
+  expect(onAutoBind).toHaveBeenCalledTimes(1);
+  const restored = new OfficeReplyContext(root);
+  const [first, second] = restored.decorate("head", [answer("a1", "turn-1"), answer("a2", "turn-1")]);
+  expect(first.replyContext.questions).toHaveLength(1);
+  expect(first.replyContext.questions[0].summary.length).toBeLessThanOrEqual(120);
+  expect(first.replyContext.questions[0].summary).not.toMatch(/[\r\n\t]| {2}/);
+  expect(first.replyContext.questions[0].summary).toMatch(/…$/);
+  expect(first.replyContext.questions[0].sources).toEqual([
+    expect.objectContaining({ threadId: "head", turnId: "turn-1", itemId: "u1" }),
+  ]);
+  expect(second.replyContext.questions[0].id).toBe(first.replyContext.questions[0].id);
+});
+
+it("keeps explicit question_context authoritative and leaves ambiguous multi-message turns unbound", async () => {
+  const { context } = fixture();
+  context.record("head", user("u1", "First prompt", "t1"));
+  context.record("head", user("u2", "Second prompt", "t1"));
+  context.record("head", answer("ambiguous", "t1"));
+  expect(context.decorate("head", [answer("ambiguous", "t1")])[0].replyContext).toEqual({ questions: [] });
+
+  context.record("head", user("u3", "Single prompt with later override", "t2"));
+  context.record("head", answer("commentary", "t2"));
+  const autoId = context.decorate("head", [answer("commentary", "t2")])[0].replyContext.questions[0].id;
+  const explicit = await define(context, "head", "Explicit override Q");
+  context.record("head", answer("final", "t2"));
+  const [c, f] = context.decorate("head", [answer("commentary", "t2"), answer("final", "t2")]);
+  expect(c.replyContext.questions[0].id).toBe(autoId);
+  expect(f.replyContext.questions[0].id).toBe(explicit.opened.q);
+});
+
+it("never auto-registers control instructions or notifications as new Qs", () => {
+  const { context } = fixture();
+  const taskId = "00000000-0000-4000-8000-000000000200";
+  const controls = [
+    "Continue",
+    "Play",
+    "Retry",
+    "Continue where you left off.",
+    "Continue the interrupted work from your refreshed Agent State. This is a guided refresh continuation, not a new user question.",
+    `**From agent: worker2**\n\n[T200 · Goal](task://${taskId})\n\nCompleted`,
+  ];
+  controls.forEach((text, i) => {
+    const turnId = `ctrl-${i}`;
+    context.record("head", user(`u-${i}`, text, turnId));
+    context.record("head", answer(`a-${i}`, turnId));
+    expect(context.decorate("head", [answer(`a-${i}`, turnId)])[0].replyContext).toEqual({ questions: [] });
+  });
+  expect(context.state("head").knownQuestions).toEqual([]);
+});
+
+it("caps forModel knownQuestions to 3 recent non-trivial deduplicated non-selected Qs and omits when empty", async () => {
+  const { context } = fixture();
+  // Trivial greetings still auto-bind for provenance, but stay out of knownQuestions.
+  context.record("head", user("hi", "hi!", "t-hi"));
+  context.record("head", answer("a-hi", "t-hi"));
+  expect(context.decorate("head", [answer("a-hi", "t-hi")])[0].replyContext.questions[0].summary).toBe("hi!");
+  expect(context.forModel("head")).not.toHaveProperty("knownQuestions");
+
+  const opened: string[] = [];
+  for (let i = 1; i <= 6; i += 1) {
+    context.record("head", user(`u${i}`, `Substantive topic ${i}`, `t-${i}`));
+    opened.push((await define(context, "head", `Topic ${i}`)).opened.q);
+  }
+  // Duplicate summary of Topic 5 (with distinct requestId) should collapse to the newest ID.
+  context.record("head", user("u-dup", "Repeat topic 5", "t-dup"));
+  const dupId = (await context.context("head", {
+    questions: [{ key: "q", summary: "Topic 5" }],
+    answering: ["q"],
+    requestId: "dup-topic-5",
+  })).opened.q;
+  // Clear selection via new human prompt, plus add a trivial auto-bound greeting.
+  context.record("head", user("ok", "ok", "t-ok"));
+  context.record("head", answer("a-ok", "t-ok"));
+  context.record("head", user("u-next", "What is next?", "t-next"));
+
+  const model = context.forModel("head");
+  expect(model.knownQuestions).toEqual([
+    { id: opened[3], summary: "Topic 4" },
+    { id: opened[5], summary: "Topic 6" },
+    { id: dupId, summary: "Topic 5" },
+  ]);
+  expect(model.knownQuestions).toHaveLength(3);
+  // Explicit discovery state still retains up to 12 known Qs.
+  expect(context.state("head").knownQuestions.length).toBeGreaterThan(3);
 });

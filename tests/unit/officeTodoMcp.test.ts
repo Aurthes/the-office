@@ -21,14 +21,13 @@ it("guides colleague-style handoffs without changing delegation or submission sc
   const delegate = tools.find((tool: { name: string }) => tool.name === "todo_delegate");
   const submit = tools.find((tool: { name: string }) => tool.name === "todo_submit");
   const review = tools.find((tool: { name: string }) => tool.name === "todo_review");
-  expect(review.inputSchema.properties.notes.description).toContain("verification conclusion, decisive evidence and important limits");
-  expect(review.inputSchema.properties.notes.description).toContain("link full check records instead of reproducing them");
-  expect(delegate.description).toContain("leaving implementation to the executor");
+  expect(review.inputSchema.properties.notes.description).toContain("Verification conclusion");
+  expect(review.inputSchema.properties.notes.description).toContain("evidence link");
   expect(delegate.inputSchema.properties.instructions).toMatchObject({ minLength: 1, maxLength: 6000, description: expect.stringContaining("executor chooses implementation") });
-  expect(delegate.inputSchema.properties.instructions.description).toContain("refer to already shared context rather than restating it");
+  expect(delegate.inputSchema.properties.instructions.description).toContain("cite shared context");
   expect(delegate.inputSchema.properties.acceptanceCriteria).toMatchObject({ type: "string", maxLength: 3000, description: expect.stringContaining("Optional additional") });
   expect(delegate.inputSchema.properties.acceptanceCriteria).not.toHaveProperty("minLength");
-  expect(submit.inputSchema.properties.report).toMatchObject({ minLength: 1, maxLength: 6000, description: expect.stringContaining("unless requested, exceptional or decision-relevant") });
+  expect(submit.inputSchema.properties.report).toMatchObject({ minLength: 1, maxLength: 6000, description: expect.stringContaining("new facts only") });
   expect(delegate.inputSchema.required).toEqual(["id", "revision", "actorId", "assigneeId", "instructions", "requestId"]);
   expect(submit.inputSchema.required).toEqual(["id", "revision", "actorId", "report", "requestId"]);
 });
@@ -430,9 +429,9 @@ it("exposes optional normal/urgent delivery and narrow receipt discovery without
 it("describes the direct assignment route and exposes the existing recorded reviewer without loosening active IDs", () => {
   const { tools } = createRequire(import.meta.url)("../../server/office-todo-mcp.js");
   const submit = tools.find((tool: { name: string }) => tool.name === "todo_submit");
-  expect(submit.description).toContain("With an active handoff use its exact handoffId");
-  expect(submit.description).toContain("recorded independent acceptance manager");
-  expect(submit.inputSchema.properties.report.description).toContain("Follow-ups contain only new facts");
+  expect(submit.description).toContain("handoffId");
+  expect(submit.description).toContain("acceptance manager");
+  expect(submit.inputSchema.properties.report.description).toContain("new facts only");
   for (const name of ["todo_create", "todo_edit"]) {
     const schema = tools.find((tool: { name: string }) => tool.name === name).inputSchema;
     expect(schema.properties.phases.items.properties.acceptanceManagerId).toMatchObject({ type: "string", nullable: true });
@@ -530,8 +529,20 @@ describe("compact Gemini-compatible MCP schemas and backend filtering", () => {
     const agyBytes = Buffer.byteLength(JSON.stringify({ tools: agyTools }));
     expect(tools).toHaveLength(33);
     expect(agyTools).toHaveLength(32);
-    expect(allBytes).toBeLessThanOrEqual(24_000);
-    expect(agyBytes).toBeLessThanOrEqual(24_000);
+    expect(allBytes).toBeLessThanOrEqual(20_000);
+    expect(agyBytes).toBeLessThanOrEqual(19_500);
+    const agyDiskBytes = agyTools.reduce(
+      (sum: number, t: { name: string; description: string; inputSchema: unknown }) =>
+        sum + Buffer.byteLength(JSON.stringify({ name: t.name, description: t.description, parameters: t.inputSchema })),
+      0,
+    );
+    expect(agyDiskBytes).toBeLessThanOrEqual(16_500);
+    for (const tool of tools) {
+      expect(typeof tool.description).toBe("string");
+      expect(tool.description.trim().length).toBeGreaterThanOrEqual(15);
+    }
+    const qTool = tools.find((tool: { name: string }) => tool.name === "question_context");
+    expect(qTool.description).toContain("auto-bind");
 
     const issues: string[] = [];
     const walk = (node: unknown, loc: string) => {

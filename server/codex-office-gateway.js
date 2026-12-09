@@ -455,6 +455,16 @@ replyContext.options.source = async source => {
   const page = await readMessageContext(source);
   return sourceOf(source.threadId, page.messages.find(item => item.id === page.messageId));
 };
+replyContext.options.onAutoBind = id => {
+  try {
+    const row = store.get(id);
+    const version = conversationVersion(row);
+    if (row.questionConversationVersion !== version) {
+      row.questionConversationVersion = version;
+      store.save();
+    }
+  } catch { /* Ignore unknown session during auto-bind. */ }
+};
 store.questionContext = (id, requestId) => {
   const result = replyContext.forModel(id, requestId), row = store.get(id);
   if (conversationVersion(row) > 1 && row.questionConversationVersion !== conversationVersion(row) && !replyContext.read(id).pending[requestId]?.context) return { ...result, answering: [], context: null };

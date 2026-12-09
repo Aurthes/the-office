@@ -8,7 +8,24 @@ const { officeTaskNotice } = require("../src/lib/text/office-task-notice");
 
 const sourceKey = source => `${source.threadId}:${source.turnId}:${source.itemId}`;
 const controlText = text => officeTaskNotice(text) !== null
-  || /^Continue where you left off\.?$/i.test(text.trim());
+  || /^(?:Continue where you left off|Continue|Play|Retry)\.?$/i.test(text.trim())
+  || /This is a guided refresh continuation, not a new user question\.?$/i.test(text.trim());
+const AUTO_SUMMARY_LIMIT = 120;
+const KNOWN_QUESTIONS_MODEL_LIMIT = 3;
+const TRIVIAL_QUESTION_PATTERN = /^(?:(?:hi|hello|hey|yo|ok|okay|k|kk|thanks|thank you|thx|ty|yes|yep|yeah|no|nope|sure|got it|sounds good|good|great|nice|cool|ping|pong|test|testing|好的|好|嗯|哦|谢谢|多谢|收到|明白|了解|行|可以|你好|您好|嗨|哈喽)[\s!,.?~。！？，、]*)+$/i;
+function summarizeSource(excerpt, limit = AUTO_SUMMARY_LIMIT) {
+  const normalized = String(excerpt || "").replace(/\s+/g, " ").trim();
+  if (!normalized || controlText(normalized)) return null;
+  if (normalized.length <= limit) return normalized;
+  const slice = normalized.slice(0, limit - 1);
+  const cut = slice.lastIndexOf(" ");
+  const body = cut >= Math.floor(limit * 0.6) ? slice.slice(0, cut) : slice;
+  return `${body.trimEnd()}…`;
+}
+function isTrivialQuestionSummary(summary) {
+  const normalized = String(summary || "").replace(/\s+/g, " ").trim();
+  return !normalized || TRIVIAL_QUESTION_PATTERN.test(normalized);
+}
 const uniqueSources = sources => [...new Map(sources.filter(source => source && !controlText(source.excerpt || "")).map(source => [sourceKey(source), source])).values()];
 function sourceOf(threadId, item) {
   const text = visibleUserText(item.content || "").trim();
@@ -256,6 +273,59 @@ class OfficeReplyContext {
     this.save(id);
     return { ...this.state(id), opened };
   }
+  recentKnownForModel(id, selected) {
+    const data = this.read(id);
+    const picked = [];
+    const seenSummaries = new Set();
+    for (let index = data.known.length - 1; index >= 0 && picked.length < KNOWN_QUESTIONS_MODEL_LIMIT; index -= 1) {
+      const questionId = data.known[index];
+      if (selected.has(questionId)) continue;
+      let question;
+      try { question = this.getQuestion(questionId); } catch { continue; }
+      if (isTrivialQuestionSummary(question.summary)) continue;
+      const normalizedSummary = question.summary.replace(/\s+/g, " ").trim().toLowerCase();
+      if (seenSummaries.has(normalizedSummary)) continue;
+      seenSummaries.add(normalizedSummary);
+      picked.push({ id: question.id, summary: question.summary });
+    }
+    return picked.reverse();
+  }
+  autoBindSingleSource(id, data) {
+    if (!data.turnId || data.focus.questionIds.length || data.legacyContext) return null;
+    const inputIds = data.inputs[data.turnId] || [];
+    const currentSources = uniqueSources(inputIds.map(inputId => data.sources[inputId]).filter(Boolean));
+    if (currentSources.length !== 1) return null;
+    const source = currentSources[0];
+    const summary = summarizeSource(source.excerpt);
+    if (!summary) return null;
+    const key = sourceKey(source);
+    let question = null;
+    for (let index = data.known.length - 1; index >= 0; index -= 1) {
+      try {
+        const existing = this.getQuestion(data.known[index]);
+        if (!existing.parentQuestionId && existing.sources.length === 1 && sourceKey(existing.sources[0]) === key) {
+          question = existing;
+          break;
+        }
+      } catch { /* Ignore missing question files during lookup. */ }
+    }
+    if (!question) {
+      question = {
+        id: `q-${crypto.randomUUID()}`,
+        summary,
+        sources: [source],
+        createdBy: id,
+        createdAt: Date.now(),
+      };
+      this.atomic(path.join(this.questionDirectory, `${question.id}.json`), question);
+      this.questionCache.set(question.id, question);
+    }
+    data.focus = { questionIds: [question.id] };
+    data.known = [...new Set([...data.known, question.id])].slice(-64);
+    delete data.legacyContext;
+    this.options.onAutoBind?.(id, question);
+    return this.current(id, data.turnId);
+  }
   state(id) {
     const data = this.read(id);
     return { answering: data.focus.questionIds, context: this.current(id),
@@ -271,13 +341,14 @@ class OfficeReplyContext {
     }
     const question = ({ id, summary }) => ({ id, summary });
     const selected = new Set(state.answering);
+    const knownQuestions = this.recentKnownForModel(id, selected);
     // Exact provenance and ancestry stay in stored/UI records. Keep the short
     // selection index so choosing a known Q never needs a discovery query.
     return { answering: state.answering,
       context: state.context ? { ...Object.fromEntries(["taskId", "taskTitle", "phaseId", "phaseTitle"].filter(key => state.context[key] !== undefined).map(key => [key, state.context[key]])),
         questions: (state.context.questions || []).map(question),
         ...(state.context.deliveries ? { deliveries: state.context.deliveries } : {}) } : null,
-      knownQuestions: state.knownQuestions.filter(({ id }) => !selected.has(id)).map(question),
+      ...(knownQuestions.length ? { knownQuestions } : {}),
       // Unique sources resolve directly in context(). Multiple candidates still
       // need exact IDs and excerpts so the agent can disambiguate in one call.
       ...(!selected.size && state.recentSources.length > 1 ? { recentSources: state.recentSources.map(({ threadId, turnId, itemId, excerpt }) => ({ threadId, turnId, itemId, excerpt: clipText(excerpt, 160).content })) } : {}),
@@ -314,7 +385,9 @@ class OfficeReplyContext {
     } else {
       if (Object.hasOwn(data.answers, item.id)) return;
       if (item.turnId !== data.turnId && this.hasArchive(id) && Object.hasOwn(this.readArchive(id).answers, item.id)) return;
-      data.answers[item.id] = this.current(id, item.turnId) || { questions: [] };
+      let current = this.current(id, item.turnId);
+      if (!current && item.turnId === data.turnId) current = this.autoBindSingleSource(id, data);
+      data.answers[item.id] = current || { questions: [] };
     }
     this.save(id);
   }
@@ -344,4 +417,4 @@ function taskReplyContext(row, candidate, phaseId) {
     ...(!questions.length ? { sources: uniqueSources(original.sources || []) } : {}) };
 }
 
-module.exports = { OfficeReplyContext, taskReplyContext, sourceOf };
+module.exports = { OfficeReplyContext, taskReplyContext, sourceOf, summarizeSource, isTrivialQuestionSummary, KNOWN_QUESTIONS_MODEL_LIMIT };

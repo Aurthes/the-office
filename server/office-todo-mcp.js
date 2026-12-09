@@ -25,7 +25,6 @@ const properties = {
   executionMode: { type: "string", enum: ["phases"] },
   handoffId: { type: "string" },
   phases: {
-    description: "Complete plan keeping existing IDs unless in removedPhaseIds; use phasePatch for local edits.",
     type: "array",
     items: { type: "object", properties: {
       id: { type: "string" }, title: { type: "string" }, notes: { type: "string" },
@@ -54,16 +53,16 @@ const properties = {
         id: { type: "string" }, title: { type: "string" }, notes: { type: "string" },
         assigneeId: nullableString(), assigneeName: nullableString(), acceptanceManagerId: nullableString(),
         status: { type: "string", enum: ["queued"] },
-        elapsedMs: { type: "integer", description: "Must be 0." },
-        startedAt: nullableString("Must be null."),
-        completedAt: nullableString("Must be null."),
+        elapsedMs: { type: "integer" },
+        startedAt: nullableString(),
+        completedAt: nullableString(),
       }, required: ["id", "title", "notes", "assigneeId", "assigneeName", "status", "elapsedMs", "startedAt", "completedAt"] },
       index: { type: "integer" },
       sourceRevision: { type: "integer" },
       sourceItemId: { type: "string" },
       sourceReceiptSha256: { type: "string" },
     }, required: ["phase", "index"],
-    description: "Restore a deleted queued zero-time phase at index; server does not read evidence files.",
+    description: "Restore deleted queued zero-time phase at index (does not read evidence files).",
   },
   needsUserDecision: { type: "boolean" },
   phaseId: { type: "string" },
@@ -73,52 +72,53 @@ const properties = {
   query: { type: "string" },
   offset: { type: "integer" },
   limit: { type: "integer", maximum: 25 },
-  instructions: { type: "string", minLength: 1, maxLength: 6000, description: "Outcome & constraints; refer to already shared context rather than restating it; executor chooses implementation." },
-  acceptanceCriteria: { type: "string", maxLength: 3000, description: "Optional additional observable success conditions." },
-  report: { type: "string", minLength: 1, maxLength: 6000, description: "Conclusion, limits & evidence link. Follow-ups contain only new facts; omit bookkeeping unless requested, exceptional or decision-relevant." },
+  instructions: { type: "string", minLength: 1, maxLength: 6000, description: "Goal & constraints; cite shared context; executor chooses implementation." },
+  acceptanceCriteria: { type: "string", maxLength: 3000, description: "Optional additional pass checks." },
+  report: { type: "string", minLength: 1, maxLength: 6000, description: "Conclusion, limits, evidence link; follow-ups: new facts only." },
   accept: { type: "boolean" },
-  notes: { type: "string", minLength: 1, maxLength: 6000, description: "Manager verification conclusion, decisive evidence and important limits (link full check records instead of reproducing them), or return feedback." },
+  notes: { type: "string", minLength: 1, maxLength: 6000, description: "Verification conclusion, evidence link, limits, or return feedback." },
 };
 const definitions = [
-  ["organization", "Read your role, managers, reports, and department directory (allDepartments=true or departmentId; null=Open Workspace).", ["actorId", "departmentId", "allDepartments"], ["actorId"]],
-  ["recruit", "Heads: recruit one persistent direct report when no suitable report is available (templateId: omit=default, null=fresh).", ["actorId", "name", "reason", "requestId", "templateId"], ["actorId", "name", "reason", "requestId"]],
-  ["delegate", "Hand off a phase (pass phaseId) to an available employee, leaving implementation to the executor. Reuse requestId on retry.", ["id", "revision", "actorId", "assigneeId", "instructions", "acceptanceCriteria", "requestId", "phaseId"], ["id", "revision", "actorId", "assigneeId", "instructions", "requestId"]],
-  ["submit", "Submit phase work (pass phaseId). With an active handoff use its exact handoffId; else submit directly to the recorded independent acceptance manager.", ["id", "revision", "actorId", "report", "requestId", "phaseId", "handoffId"], ["id", "revision", "actorId", "report", "requestId"]],
-  ["review", "Verify submitted phase (pass phaseId, handoffId) and accept with evidence or return feedback. Accepting root completes phase.", ["id", "revision", "actorId", "accept", "notes", "requestId", "phaseId", "handoffId"], ["id", "revision", "actorId", "accept", "notes", "requestId"]],
-  ["recall", "Take an unfinished handoff back (pass phaseId, handoffId) with reason after stopping worker; never claims acceptance.", ["id", "revision", "actorId", "reason", "requestId", "phaseId", "handoffId"], ["id", "revision", "actorId", "reason", "requestId"]],
-  ["list", "List compact task summaries, totals, and available agents; filter by departmentId, assigneeId, ownerId, status, or query.", ["departmentId", "assigneeId", "ownerId", "status", "query", "offset", "limit"], []],
-  ["get", "Read task revision, phases, documentation, open handoffs, and latest route reports (includeHistory=true for full history).", ["id", "includeHistory"], ["id"]],
-  ["create", "Create a new phase-mode task card (define phases and owner; reuse requestId on retry).", ["actorId", "title", "documentation", "departmentId", "assigneeId", "ownerId", "watcherIds", "priority", "phases", "requestId", "executionMode"], ["actorId", "title", "phases", "requestId"]],
-  ["edit", "Update task plan, owners, or documentation (including archived tasks); use phasePatch/appendPhases for local changes.", ["id", "revision", "actorId", "title", "documentation", "departmentId", "assigneeId", "ownerId", "watcherIds", "priority", "phases", "appendPhases", "removedPhaseIds", "phasePatch", "restorePhase", "executionMode", "phaseId", "status"], ["id", "revision", "actorId"]],
-  ["start", "Start or resume timing for the phase Assignee (pass phaseId in phase mode); sends no message.", ["id", "revision", "actorId", "phaseId"], ["id", "revision", "actorId"]],
-  ["pause", "Pause follow-up with a reason; set needsUserDecision only when a real user decision is required.", ["id", "revision", "actorId", "reason", "phaseId", "needsUserDecision"], ["id", "revision", "actorId"]],
-  ["complete", "Complete a verified phase (pass phaseId) after recording evidence; final phase archives the task.", ["id", "revision", "actorId", "phaseId"], ["id", "revision", "actorId", "phaseId"]],
-  ["reopen", "Reopen a phase preserving time (Owner or recorded acceptance manager after handoffs close).", ["id", "revision", "actorId", "phaseId"], ["id", "revision", "actorId", "phaseId"]],
-  ["archive", "Archive a to-do from the active board while retaining history.", ["id", "revision", "actorId"], ["id", "revision", "actorId"]],
-  ["restore", "Restore an archived unfinished to-do (completed work stays archived: add/reopen a phase instead).", ["id", "revision", "actorId"], ["id", "revision", "actorId"]],
+  ["organization", "Read role, reporting line & departments.", ["actorId", "departmentId", "allDepartments"], ["actorId"]],
+  ["recruit", "Heads: recruit direct report (templateId: omit=default, null=fresh).", ["actorId", "name", "reason", "requestId", "templateId"], ["actorId", "name", "reason", "requestId"]],
+  ["delegate", "Delegate phase to available employee.", ["id", "revision", "actorId", "assigneeId", "instructions", "acceptanceCriteria", "requestId", "phaseId"], ["id", "revision", "actorId", "assigneeId", "instructions", "requestId"]],
+  ["submit", "Submit phase work (handoffId if active, else acceptance manager).", ["id", "revision", "actorId", "report", "requestId", "phaseId", "handoffId"], ["id", "revision", "actorId", "report", "requestId"]],
+  ["review", "Accept submitted phase with evidence or return feedback.", ["id", "revision", "actorId", "accept", "notes", "requestId", "phaseId", "handoffId"], ["id", "revision", "actorId", "accept", "notes", "requestId"]],
+  ["recall", "Recall unfinished handoff after stopping worker.", ["id", "revision", "actorId", "reason", "requestId", "phaseId", "handoffId"], ["id", "revision", "actorId", "reason", "requestId"]],
+  ["list", "List compact tasks, counts & available agents.", ["departmentId", "assigneeId", "ownerId", "status", "query", "offset", "limit"], []],
+  ["get", "Read task phases, docs & handoffs.", ["id", "includeHistory"], ["id"]],
+  ["create", "Create phase-mode task.", ["actorId", "title", "documentation", "departmentId", "assigneeId", "ownerId", "watcherIds", "priority", "phases", "requestId", "executionMode"], ["actorId", "title", "phases", "requestId"]],
+  ["edit", "Edit task plan, owners, or docs (prefer phasePatch/appendPhases).", ["id", "revision", "actorId", "title", "documentation", "departmentId", "assigneeId", "ownerId", "watcherIds", "priority", "phases", "appendPhases", "removedPhaseIds", "phasePatch", "restorePhase", "executionMode", "phaseId", "status"], ["id", "revision", "actorId"]],
+  ["start", "Start/resume Assignee phase timer (no message).", ["id", "revision", "actorId", "phaseId"], ["id", "revision", "actorId"]],
+  ["pause", "Pause phase (needsUserDecision only if user must decide).", ["id", "revision", "actorId", "reason", "phaseId", "needsUserDecision"], ["id", "revision", "actorId"]],
+  ["complete", "Complete verified phase; last phase archives task.", ["id", "revision", "actorId", "phaseId"], ["id", "revision", "actorId", "phaseId"]],
+  ["reopen", "Reopen phase keeping elapsed time.", ["id", "revision", "actorId", "phaseId"], ["id", "revision", "actorId", "phaseId"]],
+  ["archive", "Archive task keeping history.", ["id", "revision", "actorId"], ["id", "revision", "actorId"]],
+  ["restore", "Restore archived unfinished task.", ["id", "revision", "actorId"], ["id", "revision", "actorId"]],
 ];
 properties.urgency = { type: "string", enum: ["normal", "urgent"] };
 properties.urgentReason = { type: "string", maxLength: 500 };
 for (const definition of definitions) if (["delegate", "submit", "review"].includes(definition[0])) definition[2].push("urgency", "urgentReason");
-const tools = definitions.map(([name, description, keys, required]) => ({ name: `todo_${name}`, description, annotations: { readOnlyHint: ["list", "get", "organization"].includes(name) }, inputSchema: { type: "object", properties: Object.fromEntries(keys.map(key => [key, name === "edit" && key === "status" ? { type: "string", enum: ["running", "paused"] } : properties[key]])), required } }));
-tools.push({ name: "todo_department_assets", description: "Read a department's guidelines, workflows, and tools (list first, then pass assetId). Read-only reference.", annotations: { readOnlyHint: true }, inputSchema: { type: "object", properties: {
+const editPhasesProperty = { ...properties.phases, description: "Complete plan; keep IDs unless in removedPhaseIds (prefer phasePatch)." };
+const tools = definitions.map(([name, description, keys, required]) => ({ name: `todo_${name}`, description, annotations: { readOnlyHint: ["list", "get", "organization"].includes(name) }, inputSchema: { type: "object", properties: Object.fromEntries(keys.map(key => [key, name === "edit" && key === "status" ? { type: "string", enum: ["running", "paused"] } : name === "edit" && key === "phases" ? editPhasesProperty : properties[key]])), required } }));
+tools.push({ name: "todo_department_assets", description: "Read department assets (list, then assetId).", annotations: { readOnlyHint: true }, inputSchema: { type: "object", properties: {
   actorId: properties.actorId, departmentId: { type: "string" }, assetId: { type: "string" }, kind: { type: "string", enum: ["guideline", "workflow", "tool"] }, query: { type: "string" }, offset: { type: "integer" }, limit: { type: "integer", maximum: 25 },
 }, required: ["actorId", "departmentId"] } });
-tools.push({ name: "todo_company_tools", description: "Read company-wide shared tool catalog (list first, then pass assetId). Read-only reference.", annotations: { readOnlyHint: true }, inputSchema: { type: "object", properties: { actorId: properties.actorId, assetId: { type: "string" }, query: { type: "string" }, offset: { type: "integer" }, limit: { type: "integer", maximum: 25 } }, required: ["actorId"] } });
-tools.push({ name: "session_send", description: "Message a colleague (actorId -> threadId) in their current conversation via Office's durable queue; Stop holds originals. Reuse requestId on retry. Shared credential does not authenticate an individual.", annotations: { readOnlyHint: false }, inputSchema: { type: "object", properties: {
+tools.push({ name: "todo_company_tools", description: "Read company tools (list, then assetId).", annotations: { readOnlyHint: true }, inputSchema: { type: "object", properties: { actorId: properties.actorId, assetId: { type: "string" }, query: { type: "string" }, offset: { type: "integer" }, limit: { type: "integer", maximum: 25 } }, required: ["actorId"] } });
+tools.push({ name: "session_send", description: "Message colleague via durable queue; shared token does not authenticate an individual.", annotations: { readOnlyHint: false }, inputSchema: { type: "object", properties: {
   urgency: properties.urgency, urgentReason: properties.urgentReason, actorId: properties.actorId, threadId: { type: "string" }, message: { type: "string" }, requestId: { type: "string" },
 }, required: ["actorId", "threadId", "message", "requestId"] } });
-tools.push({ name: "delivery_status", description: "Read outgoing message receipts, queued backlog, and uncertain outcomes; never blindly replay uncertain sends.", annotations: { readOnlyHint: true }, inputSchema: { type: "object", properties: { actorId: properties.actorId, threadId: { type: "string" } }, required: ["actorId"] } });
-tools.push({ name: "important_notify", description: "Heads: notify the website owner of a verified result, decision, or blocker; reuse eventId to merge updates.", annotations: { readOnlyHint: false }, inputSchema: { type: "object", properties: {
+tools.push({ name: "delivery_status", description: "Read outgoing receipts, backlog & uncertain sends.", annotations: { readOnlyHint: true }, inputSchema: { type: "object", properties: { actorId: properties.actorId, threadId: { type: "string" } }, required: ["actorId"] } });
+tools.push({ name: "important_notify", description: "Heads: notify owner of result/decision/block (reuse eventId).", annotations: { readOnlyHint: false }, inputSchema: { type: "object", properties: {
   actorId: properties.actorId, eventId: { type: "string" }, title: { type: "string" }, brief: { type: "string" }, reason: { type: "string", enum: ["result", "decision", "block"] }, taskId: { type: "string" },
 }, required: ["actorId", "eventId", "title", "brief", "reason"] } });
 const scheduleConfig = {
   name: { type: "string" },
   threadId: { type: "string" },
   prompt: { type: "string" },
-  invocations: { type: "array", uniqueItems: true, items: { type: "integer" }, description: "UTC epoch ms; [] clears." },
+  invocations: { type: "array", uniqueItems: true, items: { type: "integer" }, description: "UTC ms; [] clears." },
   intervalMinutes: { type: "integer" },
-  firstRunAt: { type: "integer", description: "UTC epoch ms." },
+  firstRunAt: { type: "integer", description: "UTC ms." },
   enabled: { type: "boolean" },
 };
 for (const action of ["list", "create", "update", "delete"]) {
@@ -128,23 +128,23 @@ for (const action of ["list", "create", "update", "delete"]) {
     ...(["update", "delete"].includes(action) ? { id: { type: "string" } } : {}),
     ...(mutation ? { requestId: { type: "string" } } : {}),
   };
-  tools.push({ name: `schedule_${action}`, description: action === "list" ? "Read Office wakeups for threadId (defaults to actorId), including nextRunAt and recent runs."
-    : action === "create" ? "Register a wakeup on an Office executor. Provide either invocations OR firstRunAt+intervalMinutes, never both. For ETA D: wait if D <= 5 min, else wake at now+D/2; verify with schedule_list."
-    : action === "update" ? "Replace the full wakeup config. Provide either invocations OR firstRunAt+intervalMinutes, never both. Rearm at now+D/2 when D > 5 min; disable before deleting."
-    : "Delete a disabled wakeup after its active turn finishes; does not stop the job.",
+  tools.push({ name: `schedule_${action}`, description: action === "list" ? "List wakeups for threadId (default actorId)."
+    : action === "create" ? "Create wakeup: either invocations OR firstRunAt+intervalMinutes, never both; D>5m -> now+D/2."
+    : action === "update" ? "Replace wakeup: either invocations OR firstRunAt+intervalMinutes, never both; D>5m -> now+D/2."
+    : "Delete disabled wakeup after turn ends.",
     annotations: { readOnlyHint: !mutation, ...(action === "delete" ? { destructiveHint: true } : {}) },
     inputSchema: { type: "object", properties: scheduleProps, required: Object.keys(scheduleProps).filter(key => config ? !["invocations", "intervalMinutes", "firstRunAt"].includes(key) : action !== "list" || key !== "threadId") } });
 }
 const sourceSchema = { type: "object", properties: Object.fromEntries(["threadId", "turnId", "itemId"].map(key => [key, { type: "string" }])), required: ["threadId", "turnId", "itemId"] };
-tools.push({ name: "question_context", description: "Select or register the semantic Q/step answered before public replies (new user messages clear selection; actorId-only reads recentSources when ambiguous).", annotations: { readOnlyHint: false }, inputSchema: { type: "object", properties: {
+tools.push({ name: "question_context", description: "Split/switch Q or bind task/phase (single-msg replies auto-bind; actorId-only reads state).", annotations: { readOnlyHint: false }, inputSchema: { type: "object", properties: {
   actorId: properties.actorId, requestId: properties.requestId,
   questions: { type: "array", items: { type: "object", properties: { key: { type: "string" }, summary: { type: "string" }, parentQuestionId: { type: "string" }, source: sourceSchema }, required: ["key", "summary"] } },
   answering: { type: "array", items: { type: "string" } }, taskId: { type: "string" }, phaseId: properties.phaseId,
 }, required: ["actorId"] } });
 const stateSections = { type: "object", properties: Object.fromEntries(["focus", "decisions", "followUp", "links"].map(key => [key, { type: "string" }])), required: ["focus", "decisions", "followUp", "links"] };
-tools.push({ name: "agent_state_get", description: "Read saved Agent State for your actorId (or agentId for handover); returns revision 0 if empty.", annotations: { readOnlyHint: true }, inputSchema: { type: "object", properties: { actorId: properties.actorId, agentId: { type: "string" } }, required: ["actorId"] } });
-tools.push({ name: "agent_state_save", description: "Replace your condensed Agent State (focus, decisions, followUp, links; <=2,400 chars/section, <=6,000 total) using CAS revision.", annotations: { readOnlyHint: false }, inputSchema: { type: "object", properties: { actorId: properties.actorId, revision: properties.revision, sections: stateSections }, required: ["actorId", "revision", "sections"] } });
-const refreshIntentSchema = { type: "object", properties: { checkpointId: { type: "string" }, independentNewTopic: { type: "boolean", description: "Must be true." }, nextScope: { type: "object", properties: { taskId: { type: "string" }, phaseId: { type: "string" } }, required: ["taskId"] } }, required: ["checkpointId", "independentNewTopic"] };
+tools.push({ name: "agent_state_get", description: "Read saved Agent State (rev 0 if empty).", annotations: { readOnlyHint: true }, inputSchema: { type: "object", properties: { actorId: properties.actorId, agentId: { type: "string" } }, required: ["actorId"] } });
+tools.push({ name: "agent_state_save", description: "Save Agent State (<=2400/section, <=6000 total) via CAS.", annotations: { readOnlyHint: false }, inputSchema: { type: "object", properties: { actorId: properties.actorId, revision: properties.revision, sections: stateSections }, required: ["actorId", "revision", "sections"] } });
+const refreshIntentSchema = { type: "object", properties: { checkpointId: { type: "string" }, independentNewTopic: { type: "boolean" }, nextScope: { type: "object", properties: { taskId: { type: "string" }, phaseId: { type: "string" } }, required: ["taskId"] } }, required: ["checkpointId", "independentNewTopic"] };
 properties.refreshIntent = refreshIntentSchema;
 for (const definition of tools.filter(tool => tool.name === "todo_delegate")) definition.inputSchema.properties.refreshIntent = refreshIntentSchema;
 for (const tool of tools.filter(tool => tool.name === "session_send")) tool.inputSchema.properties.refreshIntent = refreshIntentSchema;
@@ -156,21 +156,21 @@ const refreshProperties = {
   requestId: { type: "string" },
   expectedVersion: { type: "integer" },
   stateRevision: { type: "integer", minimum: 0 },
-  stateVerified: { type: "boolean", description: "Must be true." },
-  noUntrackedWork: { type: "boolean", description: "Must be true." },
-  noPendingReports: { type: "boolean", description: "Must be true." },
+  stateVerified: { type: "boolean" },
+  noUntrackedWork: { type: "boolean" },
+  noPendingReports: { type: "boolean" },
   turnId: { type: "string" },
   closedScope: { type: "object", properties: { kind: { type: "string", enum: ["conversation", "task"] }, taskId: { type: "string" }, phaseId: { type: "string" } }, required: ["kind"] },
 };
 for (const [name, description, keys, required, readOnly] of [
-  ["session_refresh_from", "Refresh from an inclusive message UID in the 10-msg/15-min buffer when decision=new-topic; finish turn normally after waiting/endTurnRequired.", ["actorId","threadId","startUID","requestId","decision"], ["actorId","startUID","requestId","decision"], false],
-  ["session_refresh_status", "Read conversation version, State revision, refresh blockers, history directory, and operation receipt.", ["actorId","threadId","requestId"], ["actorId"], true],
-  ["session_refresh_checkpoint", "Bind State revision, turnId, and version, attesting concluded scope, no untracked work, and no pending reports.", Object.keys(refreshProperties).filter(key => !["startUID", "decision"].includes(key)), ["actorId","requestId","expectedVersion","stateRevision","turnId","closedScope","noUntrackedWork","noPendingReports"], false],
-  ["session_refresh", "Manually refresh an idle, reconciled conversation while preserving Office identity, State, tasks, and prior history.", ["actorId","threadId","requestId","expectedVersion","stateRevision","stateVerified","noUntrackedWork","noPendingReports"], ["actorId","requestId","expectedVersion","stateRevision"], false],
+  ["session_refresh_from", "Refresh from UID in 10-msg/15m buffer (decision=new-topic).", ["actorId","threadId","startUID","requestId","decision"], ["actorId","startUID","requestId","decision"], false],
+  ["session_refresh_status", "Read version, State rev, refresh blockers & history dir.", ["actorId","threadId","requestId"], ["actorId"], true],
+  ["session_refresh_checkpoint", "Bind version, State rev, turnId & closedScope for refresh.", Object.keys(refreshProperties).filter(key => !["startUID", "decision"].includes(key)), ["actorId","requestId","expectedVersion","stateRevision","turnId","closedScope","noUntrackedWork","noPendingReports"], false],
+  ["session_refresh", "Refresh idle conversation keeping identity, State & history.", ["actorId","threadId","requestId","expectedVersion","stateRevision","stateVerified","noUntrackedWork","noPendingReports"], ["actorId","requestId","expectedVersion","stateRevision"], false],
 ]) tools.push({ name, description, annotations: { readOnlyHint: readOnly }, inputSchema: { type: "object", properties: Object.fromEntries(keys.map(key => [key, refreshProperties[key]])), required } });
 tools.push({
   name: "library_access",
-  description: "Get a 2-min local HTTP grant to list/download/upload/replace/delete in Company or your department Library (upload: ?name=<encoded>, application/octet-stream). Never share grants.",
+  description: "Get 2m local HTTP Library grant (upload: ?name=<enc>, octet-stream).",
   annotations: { readOnlyHint: true },
   inputSchema: { type: "object", properties: {
     actorId: properties.actorId,
