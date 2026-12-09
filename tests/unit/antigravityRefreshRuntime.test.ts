@@ -389,4 +389,27 @@ describe("AntigravitySessionRuntime refresh primitives", () => {
       historyEnd: "start",
     });
   });
+
+  it("preserves monotonic stream version across refreshed() bindings", () => {
+    const f = createRuntimeFixture({
+      agyBinding: "binding-v1",
+      conversationVersion: 1,
+      historyEpoch: "epoch-1",
+      previousConversations: [],
+    });
+    const id = f.row.id as string;
+    const oldState = f.runtime.data(f.row);
+    for (let i = 0; i < 10; i++) f.runtime.update(f.row, oldState);
+    const beforeVersion = oldState.version;
+    expect(beforeVersion).toBeGreaterThan(10);
+
+    f.row.agyBinding = "binding-v2";
+    f.row.conversationVersion = 2;
+    f.row.historyEpoch = "epoch-2";
+    f.runtime.refreshed(id, "epoch-2");
+
+    const snap = f.runtime.snapshot(id, 0);
+    expect(snap.historyEpoch).toBe("epoch-2");
+    expect(snap.version).toBeGreaterThan(beforeVersion);
+  });
 });

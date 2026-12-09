@@ -46,11 +46,12 @@ class OfficeSessionStream {
     if (ws.readyState !== 1) return this.disconnected(ws);
     try {
       let snapshot = this.runtime.snapshot(threadId, Math.max(0, entry.version));
-      if (entry.historyEpoch !== snapshot.historyEpoch) {
+      const epochChanged = entry.historyEpoch !== snapshot.historyEpoch;
+      if (epochChanged) {
         entry.items.clear(); entry.historyEpoch = snapshot.historyEpoch;
         snapshot = this.runtime.snapshot(threadId, 0);
       }
-      if (snapshot.version === entry.version) return;
+      if (!epochChanged && snapshot.version === entry.version) return;
       const items = snapshot.items.map(item => {
         const previous = entry.items.get(item.id);
         entry.items.set(item.id, item);

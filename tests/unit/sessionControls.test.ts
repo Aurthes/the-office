@@ -681,3 +681,87 @@ it("keeps active-turn turnId when stopping an active Antigravity turn", async ()
   fireEvent.click(stop);
   await waitFor(() => expect(call).toHaveBeenCalledWith("session.stop", { threadId: "agy-active-stop", turnId: "agy-live-turn" }));
 });
+
+it("applies a refreshed historyEpoch stream frame even when its version resets below the prior version", async () => {
+  let subscriptionId = "";
+  const listeners = new Set<(event: { event: string; payload?: unknown }) => void>();
+  const call = vi.fn(async (method: string, params: unknown) => {
+    if (method === "session.subscribe") subscriptionId = (params as { subscriptionId: string }).subscriptionId;
+    return {};
+  });
+  const client = {
+    call,
+    onEvent: (handler: (event: { event: string; payload?: unknown }) => void) => {
+      listeners.add(handler);
+      return () => { listeners.delete(handler); };
+    },
+  };
+  const onItems = vi.fn();
+  const onHistoryReset = vi.fn();
+  const onTokenUsageChange = vi.fn();
+  const onActiveTurnChange = vi.fn();
+  render(React.createElement(SessionControls, {
+    client,
+    threadId: "agy-refresh-epoch-reset",
+    runtimeLabel: "Antigravity",
+    onItems,
+    onHistoryReset,
+    onTokenUsageChange,
+    onActiveTurnChange,
+  }));
+  await waitFor(() => expect(subscriptionId).not.toBe(""));
+  const push = (payload: Record<string, unknown>) => listeners.forEach(listener => listener({
+    event: "session.stream",
+    payload: {
+      ...snapshot,
+      threadId: "agy-refresh-epoch-reset",
+      subscriptionId,
+      features: { dictation: false, voice: false, prediction: false },
+      ...payload,
+    },
+  }));
+
+  await act(async () => push({
+    historyEpoch: "epoch-1",
+    version: 200,
+    activeTurnId: null,
+    turnStatus: "completed",
+    tokenUsage: { last: { inputTokens: 420_000, outputTokens: 1_200 }, modelContextWindow: 1_000_000 },
+    items: [],
+  }));
+  expect(onTokenUsageChange).toHaveBeenLastCalledWith({ last: { inputTokens: 420_000, outputTokens: 1_200 }, modelContextWindow: 1_000_000 });
+
+  // Simulate conversation refresh where the new epoch restarts at version 1 (< 200).
+  await act(async () => push({
+    historyEpoch: "epoch-2",
+    version: 1,
+    activeTurnId: "prime-turn",
+    turnStatus: "inProgress",
+    tokenUsage: { last: { inputTokens: 15_000, outputTokens: 20 }, modelContextWindow: 1_000_000 },
+    items: [{ id: "prime-turn:a1", turnId: "prime-turn", role: "assistant", content: "Ready.", status: "completed", version: 1 }],
+  }));
+  expect(onHistoryReset).toHaveBeenLastCalledWith("epoch-2");
+  expect(onTokenUsageChange).toHaveBeenLastCalledWith({ last: { inputTokens: 15_000, outputTokens: 20 }, modelContextWindow: 1_000_000 });
+  expect(onActiveTurnChange).toHaveBeenLastCalledWith("prime-turn");
+  expect(onItems).toHaveBeenLastCalledWith([expect.objectContaining({ id: "prime-turn:a1", content: "Ready." })]);
+
+  // Subsequent frame in the new epoch applies, while stale duplicate version in the same epoch is dropped.
+  await act(async () => push({
+    historyEpoch: "epoch-2",
+    version: 2,
+    activeTurnId: null,
+    turnStatus: "completed",
+    tokenUsage: { last: { inputTokens: 16_000, outputTokens: 30 }, modelContextWindow: 1_000_000 },
+    items: [],
+  }));
+  expect(onActiveTurnChange).toHaveBeenLastCalledWith(null);
+  expect(onTokenUsageChange).toHaveBeenLastCalledWith({ last: { inputTokens: 16_000, outputTokens: 30 }, modelContextWindow: 1_000_000 });
+
+  onItems.mockClear();
+  await act(async () => push({
+    historyEpoch: "epoch-2",
+    version: 1,
+    items: [{ id: "stale", role: "assistant", content: "Stale", version: 1 }],
+  }));
+  expect(onItems).not.toHaveBeenCalled();
+});

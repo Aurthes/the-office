@@ -352,6 +352,7 @@ class AntigravitySessionRuntime {
     Object.assign(this, { mcpServers, mcpForSession, replyContext, taskScope, instructions, workContext, queueUser, hasQueued, queuedReceipt, maintenanceHeld, canRetry, resumed, dictationStatus, agyConversationsDir });
     this.createClient = createClient || ((cmd, onMessage, onClose, options) => new AntigravityAcpClient(cmd, onMessage, onClose, options));
     this.sessions = new Map();
+    this.minVersions = new Map();
     this.joined = new Map();
     this.byNative = new Map();
     this.wires = new Map();
@@ -409,7 +410,10 @@ class AntigravitySessionRuntime {
   }
   data(row) {
     const key = row.agyBinding || row.id;
-    if (this.sessions.get(row.id)?.key === key) return this.sessions.get(row.id);
+    const existing = this.sessions.get(row.id);
+    if (existing?.key === key) return existing;
+    const minVersion = Math.max(this.minVersions.get(row.id) || 0, existing ? (existing.version || 0) + 1 : 0);
+    if (minVersion > 0) this.minVersions.delete(row.id);
     const file = path.join(this.directory, `${key}.json`);
     const stored = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {};
     const items = stored.items || [], uncertain = items.some(item => item.status === "inProgress");
@@ -420,7 +424,7 @@ class AntigravitySessionRuntime {
       modelIssue: storedRecovery.modelIssue || null,
     };
     const state = { key, file, nativeId: stored.nativeId, items, epoch: stored.epoch || row.historyEpoch || crypto.randomUUID(),
-      version: items.reduce((version, item) => Math.max(version, item.version || 0), 0) + 1,
+      version: Math.max(items.reduce((version, item) => Math.max(version, item.version || 0), 0) + 1, minVersion),
       recovery, stopVersion: 0, turn: null, approvals: new Map(), questions: new Map(), uncertain,
       lastTurnId: stored.lastTurnId || items.at(-1)?.turnId || null,
       subagentActivities: new Map((stored.subagentActivities || []).map(activity => [activity.id, activity])),
@@ -850,6 +854,8 @@ class AntigravitySessionRuntime {
     this.scheduler.clearHandled(id);
     const previous = this.sessions.get(id);
     if (previous) {
+      const nextFloor = Math.max(this.minVersions.get(id) || 0, previous.version || 0) + 1;
+      this.minVersions.set(id, nextFloor);
       this.sessions.delete(id);
       this.joined.delete(previous.key);
       if (previous.nativeId) {

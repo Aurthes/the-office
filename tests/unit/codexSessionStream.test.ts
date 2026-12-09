@@ -86,3 +86,48 @@ it("pushes public commentary and plan changes on the existing stream without ext
   await vi.runAllTimersAsync();expect(frames().at(-1).workActivity.report).toEqual({source:"plan",text:"Verify restored context"});
   expect(client.call).not.toHaveBeenCalled();expect(JSON.stringify(frames().at(-1))).not.toContain("workObserved");stream.disconnected(ws);controls.close();
 });
+it("emits a new-epoch snapshot even when the refreshed conversation restarts at the same version", async () => {
+  vi.useFakeTimers();
+  let current: {
+    connected: boolean;
+    historyEpoch: string;
+    version: number;
+    hasMore: boolean;
+    activeTurnId: string | null;
+    tokenUsage: { last: { inputTokens: number; outputTokens: number }; modelContextWindow: number } | null;
+    items: Array<{ id: string; role: string; content: string; status: string; version: number }>;
+  } = {
+    connected: true,
+    historyEpoch: "epoch-1",
+    version: 1,
+    hasMore: false,
+    activeTurnId: null,
+    tokenUsage: { last: { inputTokens: 400_000, outputTokens: 500 }, modelContextWindow: 1_000_000 },
+    items: [{ id: "t1:a", role: "assistant", content: "Old", status: "completed", version: 1 }],
+  };
+  const runtime = {
+    attach: vi.fn(async () => {}),
+    snapshot: vi.fn(() => current),
+  };
+  const stream = new OfficeSessionStream(runtime);
+  const ws = { readyState: 1, bufferedAmount: 0, send: vi.fn(), close: vi.fn() };
+  await stream.subscribe(ws, "a", "sub-epoch");
+  await vi.runAllTimersAsync();
+  expect(ws.send).toHaveBeenCalledTimes(1);
+
+  current = {
+    connected: true,
+    historyEpoch: "epoch-2",
+    version: 1,
+    hasMore: false,
+    activeTurnId: null,
+    tokenUsage: null,
+    items: [],
+  };
+  stream.changed("a");
+  await vi.runAllTimersAsync();
+  expect(ws.send).toHaveBeenCalledTimes(2);
+  const second = JSON.parse(ws.send.mock.calls[1][0]).payload;
+  expect(second).toMatchObject({ historyEpoch: "epoch-2", version: 1, tokenUsage: null, items: [] });
+  stream.disconnected(ws);
+});

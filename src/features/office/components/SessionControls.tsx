@@ -278,9 +278,11 @@ export function SessionControls({ client, threadId, runtimeLabel, settingsTarget
     let subscriptionId: string | null = null;
     const items = new Map<string, LiveSessionItem>();
     const apply = (result: StreamSnapshot | Snapshot) => {
-      if (stopped || result.version <= version) return;
-      if (result.historyEpoch && result.historyEpoch !== historyEpoch.current) {
-        historyEpoch.current = result.historyEpoch; items.clear(); onHistoryReset?.(result.historyEpoch);
+      if (stopped) return;
+      const epochChanged = Boolean(result.historyEpoch && result.historyEpoch !== historyEpoch.current);
+      if (!epochChanged && result.version <= version) return;
+      if (epochChanged) {
+        historyEpoch.current = result.historyEpoch; items.clear(); version = -1; onHistoryReset?.(result.historyEpoch!);
       }
       const changed: LiveSessionItem[] = [];
       for (const item of result.items) {
