@@ -454,3 +454,74 @@ describe("numeric task priority", () => {
     expect(result.phases).toMatchObject(before.phases);
   });
 });
+
+describe("todos.context() runningPhaseId and compacted delegatedTasks", () => {
+  it("omits runningPhaseId when a phase is paused and restores it when resumed", () => {
+    const f = fixture();
+    const task = f.create({ executionMode: "phases", phases: [{ title: "Build", assigneeId: "alice" }] });
+    const phaseId = task.phases[0].id;
+
+    f.change(task.id, "start", { actorId: "alice", phaseId });
+    expect(f.todos.context("alice")).toMatchObject({ todoId: task.id, runningPhaseId: phaseId });
+
+    f.change(task.id, "pause", { actorId: "alice", phaseId, reason: "Blocked" });
+    const paused = f.todos.context("alice");
+    expect(paused.todoId).toBe(task.id);
+    expect(paused.runningPhaseId).toBeUndefined();
+    expect(paused).toMatchObject({ phaseId, phaseStatus: "paused" });
+
+    f.change(task.id, "start", { actorId: "alice", phaseId });
+    expect(f.todos.context("alice")).toMatchObject({ todoId: task.id, runningPhaseId: phaseId });
+  });
+
+  it("compacts delegatedTasks in context() while keeping non-default priority, reviewerId, handlingAgentId and managerId", () => {
+    const f = fixture();
+    const task = f.create({ actorId: "alice", executionMode: "phases", priority: 2, phases: [{ title: "Ship" }] });
+    const phaseId = task.phases[0].id;
+    const delegated = f.change(task.id, "delegate", {
+      actorId: "alice",
+      phaseId,
+      assigneeId: "bob",
+      instructions: "Ship it",
+      acceptanceCriteria: "Green tests",
+    });
+    const handoffId = delegated.phases[0].handoffId;
+
+    const managerEntry = f.todos.context("alice").delegatedTasks[0];
+    expect(managerEntry).toEqual({
+      id: task.id,
+      priority: 2,
+      phaseId,
+      handoffId,
+      workerId: "bob",
+      state: "working",
+      delivery: "pending",
+    });
+
+    const workerEntry = f.todos.context("bob").delegatedTasks[0];
+    expect(workerEntry).toEqual({
+      id: task.id,
+      priority: 2,
+      phaseId,
+      handoffId,
+      managerId: "alice",
+      workerId: "bob",
+      state: "working",
+      delivery: "pending",
+    });
+
+    f.change(task.id, "submit", { actorId: "bob", phaseId, handoffId, report: "Done" });
+    const reviewEntry = f.todos.context("alice").delegatedTasks[0];
+    expect(reviewEntry).toEqual({
+      id: task.id,
+      priority: 2,
+      phaseId,
+      handoffId,
+      handlingAgentId: "alice",
+      reviewerId: "alice",
+      workerId: "bob",
+      state: "review",
+      delivery: "pending",
+    });
+  });
+});

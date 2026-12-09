@@ -51,6 +51,54 @@ function gatewayKey(value) {
   if (["127.0.0.1", "[::1]", "0.0.0.0"].includes(url.hostname)) url.hostname = "localhost";
   return url.href.replace(/\/$/, "");
 }
+function sameIdList(actual, expected) {
+  return Array.isArray(actual) && Array.isArray(expected)
+    && actual.length === expected.length
+    && actual.every((id, index) => id === expected[index]);
+}
+
+function compactCompanyContext(context) {
+  const includedMemberIds = new Set(
+    (context.departments || []).flatMap(department => (department.members || []).map(member => member.id)),
+  );
+  const managers = (context.managers || []).map(({ id, name, title }) => ({ id, name, title }));
+  const directReports = (context.directReports || []).map(report => {
+    if (includedMemberIds.has(report.id)) return { id: report.id, name: report.name };
+    return {
+      id: report.id,
+      name: report.name,
+      title: report.title,
+      ...(report.departmentId ? { departmentId: report.departmentId } : {}),
+    };
+  });
+  const departments = (context.departments || []).map(department => {
+    const heads = (department.heads || []).map(({ id, name, title }) => ({
+      id,
+      name,
+      ...(title && title !== "Head" ? { title } : {}),
+    }));
+    const headIds = new Set(heads.map(head => head.id));
+    const soleHeadId = heads.length === 1 ? heads[0].id : null;
+    const members = (department.members || []).map(({ id, name, title, reportsTo }) => {
+      const defaultReportsTo = headIds.has(id) ? [CEO_ID] : (soleHeadId ? [soleHeadId] : null);
+      const omitReportsTo = defaultReportsTo !== null && sameIdList(reportsTo, defaultReportsTo);
+      return { id, name, title, ...(omitReportsTo ? {} : { reportsTo }) };
+    });
+    const out = {
+      id: department.id,
+      name: department.name,
+      description: department.description,
+      heads,
+      members,
+    };
+    if (department.assets && department.assets.total > 0) out.assets = department.assets;
+    return out;
+  });
+  const out = { ...context, managers, directReports, departments };
+  if (out.companyTools && out.companyTools.total === 0) delete out.companyTools;
+  return out;
+}
+
 class OfficeCompany {
   constructor(store, { settingsFile, gatewayUrl } = {}) {
     this.store = store;
@@ -113,15 +161,7 @@ class OfficeCompany {
     // Organization is optional context for ordinary chat, never a new send gate.
     // Explicit task dispatch validates conversations, not reporting-line membership.
     this.store.get(id);
-    try {
-      const context = this.context(id);
-      const person = ({ id, name, title, reportsTo, departmentId }) => ({ id, name, title, reportsTo, departmentId });
-      return { ...context, managers: context.managers.map(person), directReports: context.directReports.map(person),
-        departments: context.departments.map(department => ({ ...department,
-          heads: department.heads.map(({ id, name, title }) => ({ id, name, title })),
-          members: department.members.map(({ id, name, title, reportsTo }) => ({ id, name, title, reportsTo })),
-        })) };
-    }
+    try { return compactCompanyContext(this.context(id)); }
     catch { return { agentId: id, canRecruit: false, delegationMode: "self", managers: [], directReports: [], unavailable: true, notice: "Reporting data is unavailable. Do not guess a delegation target; ordinary authorized work may continue directly." }; }
   }
   assertDelegate(managerId, workerId) {
@@ -139,4 +179,4 @@ class OfficeCompany {
       ...(input.templateId === undefined ? {} : { templateId: input.templateId }) }, { recruitment });
   }
 }
-module.exports = { OfficeCompany, WORKFLOW, WORKER_WORKFLOW, TASK_WORKFLOW, QUESTION_REPLY_RULE, TOPIC_REFRESH_RULE, buildWorkflowForRole };
+module.exports = { OfficeCompany, compactCompanyContext, WORKFLOW, WORKER_WORKFLOW, TASK_WORKFLOW, QUESTION_REPLY_RULE, TOPIC_REFRESH_RULE, buildWorkflowForRole };

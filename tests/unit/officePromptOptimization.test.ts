@@ -8,6 +8,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 const require = createRequire(import.meta.url);
 const {
+  OfficeCompany,
+  compactCompanyContext,
   WORKFLOW,
   WORKER_WORKFLOW,
   TASK_WORKFLOW,
@@ -15,6 +17,8 @@ const {
   TOPIC_REFRESH_RULE,
   buildWorkflowForRole,
 } = require("../../server/office-company");
+const { OfficeTodos, compactDelegatedTask } = require("../../server/office-todos");
+const { ceo: CEO_ID } = require("../../src/lib/office/identities.json");
 const { TASK_CARD_GUIDANCE, TASK_PROGRESS_GUIDANCE } = require("../../server/office-task-authoring");
 const { CodexOfficeStore, diffContextSlices } = require("../../server/codex-office-store");
 const { fixedInventory, packetParts } = require("../../server/office-management-measurements");
@@ -392,5 +396,248 @@ describe("split contextPacket slices and independent hashing", () => {
     expect(d2.changedSlices.map((s: any) => s.key)).toEqual(["tasks"]);
     expect(d2.texts).toHaveLength(1);
     expect(d2.texts[0]).toContain('"pending":2');
+  });
+});
+
+describe("R2-D compact company & delegatedTasks payloads", () => {
+  it("deduplicates company JSON by >=35% for Heads (5 reports) and >=40% for CEO (7 depts / 54 members) without losing org topology", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "office-r2d-company-"));
+    roots.push(root);
+    const workspace = path.join(root, "workspace");
+    mkdirSync(workspace);
+    const call = vi.fn(async () => ({}));
+    const store = new CodexOfficeStore(path.join(root, "office"), { ready: true, call });
+    store.ensureCeo();
+
+    const workersPerDept = [5, 7, 7, 7, 7, 7, 7];
+    const organization: Record<string, { title: string; reportsTo: string[] }> = { [CEO_ID]: { title: "CEO", reportsTo: [] } };
+    const departmentDescriptions: Record<string, string> = {};
+    let firstHeadId = "";
+    const firstDeptWorkerIds: string[] = [];
+
+    for (let d = 0; d < workersPerDept.length; d++) {
+      const proj = (await store.createProject({ name: `dept-${d + 1}`, rootPaths: [workspace], requestId: `proj-${d}` })).project;
+      departmentDescriptions[proj.id] = `Owns department ${d + 1} deliverables and execution.`;
+      const headId = (await store.createSession({ name: `Dept${d + 1}-Head`, projectId: proj.id, workspace, requestId: `head-${d}` })).threadId;
+      organization[headId] = { title: "Head", reportsTo: [CEO_ID] };
+      if (d === 0) firstHeadId = headId;
+      for (let w = 0; w < workersPerDept[d]; w++) {
+        const wid = (await store.createSession({ name: `worker${w + 1}`, projectId: proj.id, workspace, requestId: `w-${d}-${w}` })).threadId;
+        organization[wid] = { title: "Worker", reportsTo: [headId] };
+        if (d === 0) firstDeptWorkerIds.push(wid);
+      }
+    }
+
+    // Add 3 realistic company tools to mirror production Office overhead.
+    const companyTools = {
+      "default-build-test": { kind: "tool", name: "Default build test", summary: "Run build", instructions: "build", source: "inline", version: "7e45a857106d7a7bf128bb059beffe52f497d4c7", status: "active" },
+      "disk-benchmark": { kind: "tool", name: "Disk benchmark", summary: "Run bench", instructions: "bench", source: "inline", version: "aa733a234fd90ff9e739f82886c00c6dfea99485", status: "active" },
+      "ranking-report": { kind: "tool", name: "Ranking report", summary: "Run report", instructions: "rank", source: "inline", version: "4f7caa368292a728a06a1dc9a2a6ece25e1839b9", status: "active" },
+    };
+
+    const settingsFile = path.join(root, "settings.json");
+    const fs = require("node:fs");
+    fs.writeFileSync(settingsFile, JSON.stringify({
+      office: { "ws://localhost:18790": { organization, departmentDescriptions, companyTools } },
+    }));
+    const company = new OfficeCompany(store, { settingsFile, gatewayUrl: "ws://127.0.0.1:18790" });
+
+    // Legacy projection helper for exact before-vs-after measurement.
+    const legacyForTurn = (id: string) => {
+      const ctx = company.context(id);
+      const person = ({ id: pid, name, title, reportsTo, departmentId }: any) => ({ id: pid, name, title, reportsTo, departmentId });
+      return {
+        ...ctx,
+        managers: ctx.managers.map(person),
+        directReports: ctx.directReports.map(person),
+        departments: ctx.departments.map((d: any) => ({
+          ...d,
+          heads: d.heads.map(({ id: hid, name, title }: any) => ({ id: hid, name, title })),
+          members: d.members.map(({ id: mid, name, title, reportsTo }: any) => ({ id: mid, name, title, reportsTo })),
+        })),
+      };
+    };
+
+    const headBefore = Buffer.byteLength(JSON.stringify(legacyForTurn(firstHeadId)));
+    const headModel = company.forTurn(firstHeadId);
+    const headAfter = Buffer.byteLength(JSON.stringify(headModel));
+    expect(headAfter / headBefore).toBeLessThanOrEqual(0.65); // >=35% reduction
+
+    const ceoBefore = Buffer.byteLength(JSON.stringify(legacyForTurn(CEO_ID)));
+    const ceoModel = company.forTurn(CEO_ID);
+    const ceoAfter = Buffer.byteLength(JSON.stringify(ceoModel));
+    expect(ceoAfter / ceoBefore).toBeLessThanOrEqual(0.60); // >=40% reduction
+
+    // Verify lossless invariants on Head and CEO payloads.
+    expect(headModel.directReports).toHaveLength(5);
+    expect(headModel.directReports.map((r: any) => r.id).sort()).toEqual([...firstDeptWorkerIds].sort());
+    for (const r of headModel.directReports) {
+      expect(Object.keys(r).sort()).toEqual(["id", "name"]);
+    }
+    expect(headModel.departments).toHaveLength(1);
+    expect(headModel.departments[0].assets).toBeUndefined();
+    expect(headModel.departments[0].members).toHaveLength(6);
+    for (const m of headModel.departments[0].members) {
+      expect(m).not.toHaveProperty("reportsTo"); // implied by sole head / CEO
+    }
+    expect(buildWorkflowForRole(headModel)).toBe(WORKFLOW);
+
+    expect(ceoModel.departments).toHaveLength(8); // 7 projects + open-workspace
+    const totalMembers = ceoModel.departments.reduce((sum: number, d: any) => sum + d.members.length, 0);
+    expect(totalMembers).toBe(54); // 7 heads + 47 workers
+    expect(ceoModel.directReports).toHaveLength(7);
+
+    // Non-default reportsTo (dual manager) and cross-department direct reports are preserved verbatim.
+    const crossCompact = compactCompanyContext({
+      agentId: firstHeadId,
+      companyTools: { tool: "office_tasks.todo_company_tools", total: 0, entries: [], more: 0 },
+      title: "Head",
+      canRecruit: true,
+      delegationMode: "auto",
+      managers: [{ id: CEO_ID, name: "CEO", title: "CEO", reportsTo: [], departmentId: null }],
+      directReports: [
+        { id: "w-in", name: "InDept", title: "Worker", reportsTo: [firstHeadId], departmentId: "d1" },
+        { id: "w-cross", name: "CrossDept", title: "Quant", reportsTo: [firstHeadId], departmentId: "d2" },
+      ],
+      departmentScope: "own",
+      departments: [{
+        id: "d1",
+        name: "dept-1",
+        description: "desc",
+        heads: [{ id: firstHeadId, name: "Head", title: "Head" }],
+        members: [
+          { id: firstHeadId, name: "Head", title: "Head", reportsTo: [CEO_ID] },
+          { id: "w-in", name: "InDept", title: "Worker", reportsTo: [firstHeadId] },
+          { id: "w-dual", name: "Dual", title: "Dev", reportsTo: [firstHeadId, CEO_ID] },
+        ],
+        assets: { tool: "office_tasks.todo_department_assets", departmentId: "d1", total: 0, counts: { guideline: 0, workflow: 0, tool: 0 }, entries: [], more: 0 },
+      }],
+    });
+    expect(crossCompact).not.toHaveProperty("companyTools");
+    expect(crossCompact.directReports).toEqual([
+      { id: "w-in", name: "InDept" },
+      { id: "w-cross", name: "CrossDept", title: "Quant", departmentId: "d2" },
+    ]);
+    expect(crossCompact.departments[0].members).toEqual([
+      { id: firstHeadId, name: "Head", title: "Head" },
+      { id: "w-in", name: "InDept", title: "Worker" },
+      { id: "w-dual", name: "Dual", title: "Dev", reportsTo: [firstHeadId, CEO_ID] },
+    ]);
+  });
+
+  it("compacts delegatedTasks UUIDs and stops emitting paused phases as runningPhaseId", () => {
+    const root = mkdtempSync(path.join(tmpdir(), "office-r2d-todos-"));
+    roots.push(root);
+    const agents = [
+      { id: "head-1", name: "Head", projectId: "p1", status: "idle" },
+      { id: "worker-1", name: "Worker 1", projectId: "p1", status: "idle" },
+    ];
+    const todos = new OfficeTodos(root, {
+      projects: () => [{ id: "p1", name: "office" }],
+      agents: () => agents,
+    });
+    const created = todos.create({
+      requestId: "r2d-task",
+      title: "Compact tasks test",
+      actorId: "head-1",
+      executionMode: "phases",
+      phases: [{ title: "Phase 1" }],
+    }).todo;
+    const phaseId = created.phases[0].id;
+
+    // Delegate to worker-1.
+    const delegated = todos.change({
+      id: created.id,
+      revision: created.revision,
+      actorId: "head-1",
+      phaseId,
+      assigneeId: "worker-1",
+      instructions: "Do the work",
+      acceptanceCriteria: "Tests pass",
+    }, "delegate").todo;
+
+    const headRaw = todos.delegated("head-1");
+    const headCtx = todos.context("head-1");
+    const workerCtx = todos.context("worker-1");
+    expect(Buffer.byteLength(JSON.stringify(headCtx.delegatedTasks))).toBeLessThan(Buffer.byteLength(JSON.stringify(headRaw)));
+
+    // Manager view omits managerId (=== head-1), assigneeId/handlingAgentId (=== worker-1), null priority & reviewerId.
+    expect(headCtx.delegatedTasks[0]).toEqual({
+      id: created.id,
+      phaseId,
+      handoffId: delegated.phases[0].handoffId,
+      workerId: "worker-1",
+      state: "working",
+      delivery: "pending",
+    });
+    // Worker view keeps managerId (differs from worker-1) and omits redundant assigneeId/handlingAgentId/nulls.
+    expect(workerCtx.delegatedTasks[0]).toEqual({
+      id: created.id,
+      phaseId,
+      handoffId: delegated.phases[0].handoffId,
+      managerId: "head-1",
+      workerId: "worker-1",
+      state: "working",
+      delivery: "pending",
+    });
+
+    // Start phase -> runningPhaseId IS emitted; pause phase -> runningPhaseId is NOT emitted!
+    todos.startForAgent("worker-1", created.id, phaseId, "act-1");
+    expect(todos.context("worker-1")).toMatchObject({ todoId: created.id, runningPhaseId: phaseId });
+
+    const revAfterStart = todos.raw(created.id).revision;
+    todos.change({ id: created.id, revision: revAfterStart, actorId: "worker-1", phaseId, reason: "Waiting on input" }, "pause");
+    const pausedCtx = todos.context("worker-1");
+    expect(pausedCtx.todoId).toBe(created.id);
+    expect(pausedCtx.runningPhaseId).toBeUndefined();
+    expect(pausedCtx).toMatchObject({ phaseId, phaseStatus: "paused" });
+
+    // Submit -> review state keeps handlingAgentId and reviewerId because they differ from workerId!
+    const revAfterPause = todos.raw(created.id).revision;
+    todos.change({
+      id: created.id,
+      revision: revAfterPause,
+      actorId: "worker-1",
+      phaseId,
+      handoffId: delegated.phases[0].handoffId,
+      report: "Done with evidence",
+    }, "submit");
+    const reviewHeadCtx = todos.context("head-1");
+    expect(reviewHeadCtx.delegatedTasks[0]).toMatchObject({
+      id: created.id,
+      phaseId,
+      workerId: "worker-1",
+      handlingAgentId: "head-1",
+      reviewerId: "head-1",
+      state: "review",
+    });
+    expect(reviewHeadCtx.delegatedTasks[0]).not.toHaveProperty("managerId");
+    expect(reviewHeadCtx.delegatedTasks[0]).not.toHaveProperty("assigneeId");
+    expect(reviewHeadCtx.delegatedTasks[0]).not.toHaveProperty("priority");
+
+    // Non-null priority and distinct assigneeId are preserved by compactDelegatedTask.
+    expect(compactDelegatedTask({
+      id: "t-nested",
+      priority: 1,
+      phaseId: "p-1",
+      handoffId: "h-1",
+      assigneeId: "worker-2",
+      handlingAgentId: "worker-2",
+      reviewerId: null,
+      managerId: "head-1",
+      workerId: "worker-1",
+      state: "working",
+      delivery: "sent",
+    }, "head-1")).toEqual({
+      id: "t-nested",
+      priority: 1,
+      phaseId: "p-1",
+      handoffId: "h-1",
+      assigneeId: "worker-2",
+      handlingAgentId: "worker-2",
+      workerId: "worker-1",
+      state: "working",
+      delivery: "sent",
+    });
   });
 });

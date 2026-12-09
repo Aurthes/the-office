@@ -579,13 +579,14 @@ class OfficeTodos {
   context(agentId) {
     const scope = this.executionScope(agentId), row = scope?.row, phase = scope?.phase, entry = row && activeDelegation(row, phase?.id);
     const noticeRevision = (phase ? phase.activity : row?.activity)?.noticeRevision;
+    const phaseRunning = Boolean(phase && phase.status === "running" && row?.status !== "paused");
     return { protocol: 6, agentId, todoId: row?.id || null, assigneeId: phase ? phase.assigneeId ?? null : row?.assigneeId || null,
       ...(row ? { taskCode: row.code, taskTitle: row.title, priority: row.priority ?? null,
         ...(entry ? { handoffState: entry.state, returnedForChanges: entry.state === "working" && entry.review?.accepted === false } : {}) } : {}),
       // This is the received notice's CAS revision, not a per-turn clock nonce.
       ...(noticeRevision === undefined ? {} : { notice: { revision: noticeRevision } }),
       handlingAgentId: row ? handlingAgentId(row, phase?.id) : null, reviewerId: entry?.state === "review" ? entry.managerId : null,
-      ...(phase ? { runningPhaseId: phase.id, phaseTitle: phase.title, acceptanceManagerId: phase.acceptanceManagerId ?? null, handoffId: entry?.id || null, activityId: phase.activity?.requestId, activityRole: phase.activity?.role, activityTurnId: phase.activity?.turnId ?? null } : row?.activity ? { activityId: row.activity.requestId, activityRole: "legacy", activityTurnId: row.activity.turnId ?? null, handoffId: entry?.id || null } : {}), delegatedTasks: this.delegated(agentId) };
+      ...(phase ? { ...(phaseRunning ? { runningPhaseId: phase.id } : { phaseId: phase.id, phaseStatus: phase.status }), phaseTitle: phase.title, acceptanceManagerId: phase.acceptanceManagerId ?? null, handoffId: entry?.id || null, activityId: phase.activity?.requestId, activityRole: phase.activity?.role, activityTurnId: phase.activity?.turnId ?? null } : row?.activity ? { activityId: row.activity.requestId, activityRole: "legacy", activityTurnId: row.activity.turnId ?? null, handoffId: entry?.id || null } : {}), delegatedTasks: this.delegated(agentId).map(item => compactDelegatedTask(item, agentId)) };
   }
   recordTurn(value, session) {
     const row = value.taskId && this.rows.get(value.taskId), phased = isPhaseTask(row || {});
@@ -802,4 +803,19 @@ class OfficeTodos {
   close() { for (const row of [...this.rows.values()]) this.settleTimer(row, "Office stopped; activity timers stopped"); }
 
 }
-module.exports = { OfficeTodos, taskOwnerId, phaseDuration: duration, activeDelegation, openDelegations, handlingAgentId, isPhaseTask, isTaskMetadataEdit, canTransferOwnHandoff };
+function compactDelegatedTask(entry, agentId) {
+  const out = { id: entry.id };
+  if (entry.priority != null) out.priority = entry.priority;
+  if (entry.phaseId !== undefined) out.phaseId = entry.phaseId;
+  if (entry.handoffId !== undefined) out.handoffId = entry.handoffId;
+  if (entry.assigneeId !== undefined && entry.assigneeId !== entry.workerId) out.assigneeId = entry.assigneeId;
+  if (entry.handlingAgentId !== undefined && entry.handlingAgentId !== entry.workerId) out.handlingAgentId = entry.handlingAgentId;
+  if (entry.reviewerId != null) out.reviewerId = entry.reviewerId;
+  if (entry.managerId !== undefined && entry.managerId !== agentId) out.managerId = entry.managerId;
+  out.workerId = entry.workerId;
+  out.state = entry.state;
+  if (entry.delivery !== undefined) out.delivery = entry.delivery;
+  return out;
+}
+
+module.exports = { OfficeTodos, compactDelegatedTask, taskOwnerId, phaseDuration: duration, activeDelegation, openDelegations, handlingAgentId, isPhaseTask, isTaskMetadataEdit, canTransferOwnHandoff };

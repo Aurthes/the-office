@@ -402,7 +402,12 @@ it.each([
   const assertScope = (todos: InstanceType<typeof OfficeTodos>) => {
     expect(todos.context(f.owner).todoId).toBe(last.task.id); expect(todos.bound(f.owner)?.id).toBe(last.task.id);
     expect(todos.phaseScope(f.owner)?.phase.id).toBe(last.phaseId);
-    expect(todos.context(f.owner).runningPhaseId).toBe(last.phaseId);
+    if (lastMode === "phase" && pauseLast) {
+      expect(todos.context(f.owner).runningPhaseId).toBeUndefined();
+      expect(todos.context(f.owner)).toMatchObject({ phaseId: last.phaseId, phaseStatus: "paused" });
+    } else {
+      expect(todos.context(f.owner).runningPhaseId).toBe(last.phaseId);
+    }
     expect(todos.context(f.owner).activityRole).toBe(lastMode === "phase" ? "self" : "legacy");
   };
   assertScope(f.todos); f.todos.checkpoint();
@@ -429,7 +434,9 @@ it.each(["legacy", "phase"] as const)("keeps equal-time phase/%s ambiguity unkno
   unknown();
   restored.bindings.set(f.owner, { taskId: f.task.id, phaseId: f.pc, activityId: "wrong" }); unknown();
   restored.bindings.set(f.owner, { taskId: f.task.id, phaseId: f.pc, activityId: f.phase(f.pc).activity.requestId });
-  expect(restored.context(f.owner)).toMatchObject({ todoId: f.task.id, runningPhaseId: f.pc }); expect(restored.bound(f.owner).id).toBe(f.task.id);
+  expect(restored.context(f.owner)).toMatchObject({ todoId: f.task.id, phaseId: f.pc, phaseStatus: "paused" });
+  expect(restored.context(f.owner).runningPhaseId).toBeUndefined();
+  expect(restored.bound(f.owner).id).toBe(f.task.id);
 });
 it("preserves old legacy-only resolution without activity, and leaves historical timing ties unknown", async () => {
   const f = await fixture();
