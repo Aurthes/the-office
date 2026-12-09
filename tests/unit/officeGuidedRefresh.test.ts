@@ -387,7 +387,7 @@ describe("OfficeGuidedRefresh", () => {
       stateRevision: 4,
       wasBusy: false,
       stateUpdate: { status: "updated", beforeRevision: 3, afterRevision: 4, turnId: "turn-1" },
-      injection: { status: "submitted", mode: "prime", requestId: "guided-idle-1-inject", turnId: "turn-2" },
+      injection: { status: "sent", nativeStatus: "submitted", mode: "prime", requestId: "guided-idle-1-inject", turnId: "turn-2" },
     });
     expect(f.row.agyBinding).not.toBe("binding-old");
     expect(f.retiredUncertain).toEqual(["agy-worker"]);
@@ -456,7 +456,7 @@ describe("OfficeGuidedRefresh", () => {
       conversationVersion: 2,
       stateRevision: 3,
       stateUpdate: { status: "updated", beforeRevision: 2, afterRevision: 3, turnId: "codex-turn-1" },
-      injection: { status: "started", mode: "continue", turnId: "codex-turn-2" },
+      injection: { status: "sent", nativeStatus: "started", mode: "continue", turnId: "codex-turn-2" },
     });
     expect(f.calls.filter(c => c.method === "turn/interrupt").map(c => c.params.turnId)).toEqual(["old-turn"]);
     expect(f.row.codexThreadId).toBe("thread-new");

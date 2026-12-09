@@ -391,7 +391,7 @@ class OfficeGuidedRefresh {
               } else {
                 stateUpdate = {
                   status: "skipped",
-                  reason: String(waited.state.error || `turn_${turnStatus}`).slice(0, 300),
+                  reason: String(waited.state.error || waited.state.recovery?.message || `turn_${turnStatus}`).slice(0, 300),
                   beforeRevision,
                   afterRevision,
                   turnId: stateTurnId,
@@ -500,7 +500,7 @@ class OfficeGuidedRefresh {
       }
       fence.dispatchRequestId = op.injectionRequestId;
       update({
-        status: "injecting",
+        status: "preparing",
         phase: "injecting",
         conversationVersion: version(row),
         stateRevision: snap.stateRevision,
@@ -524,7 +524,7 @@ class OfficeGuidedRefresh {
           stateRevision: snap.stateRevision,
           stateUpdate,
           wasBusy,
-          injection: { ...receipt, mode: injectionMode, requestId: op.injectionRequestId },
+          injection: { ...receipt, status: "failed", nativeStatus: receipt?.status, mode: injectionMode, requestId: op.injectionRequestId },
           reason: "No positive native start receipt for guided refresh injection; nothing will be resent",
         });
       }
@@ -533,7 +533,7 @@ class OfficeGuidedRefresh {
       if (wasBusy && originContext?.questions?.length) {
         row.questionConversationVersion = version(row);
       }
-      const injection = { ...receipt, mode: injectionMode, requestId: op.injectionRequestId };
+      const injection = { ...receipt, status: "sent", nativeStatus: receipt?.status, mode: injectionMode, requestId: op.injectionRequestId };
       return finish("completed", {
         phase: "completed",
         conversationVersion: version(row),

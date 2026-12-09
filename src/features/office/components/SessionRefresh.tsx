@@ -60,6 +60,7 @@ const HARD_BLOCKERS = new Set([
 ]);
 
 const GUIDED_PHASES = new Set(["interrupting", "updating_state", "refreshing", "injecting", "completed", "failed"]);
+const IN_PROGRESS_STATUSES = new Set(["waiting", "preparing", "committed", "injecting", "continuing"]);
 const TERMINAL_STATUSES = new Set(["completed", "blocked", "cancelled", "uncertain", "failed"]);
 
 const stateLabels: Record<string, string> = {
@@ -83,7 +84,7 @@ function StepIcon({ state }: { state: StepVisualState }) {
 }
 
 function deriveSteps(op: Operation, t: (text: string) => string) {
-  const inProgress = op.status === "waiting" || op.status === "preparing";
+  const inProgress = IN_PROGRESS_STATUSES.has(op.status);
   const terminalFailure = ["blocked", "cancelled", "uncertain", "failed"].includes(op.status);
   const phase = op.phase;
 
@@ -132,7 +133,7 @@ function deriveSteps(op: Operation, t: (text: string) => string) {
     step3State = "warn";
     step3Amber = true;
     step3Detail = t("Injection failed") + (op.injection.reason ? ` · ${op.injection.reason}` : "");
-  } else if (op.injection?.status === "sent") {
+  } else if (op.injection?.status && ["sent", "started", "accepted", "submitted"].includes(op.injection.status)) {
     step3State = "done";
     step3Detail = op.injection.mode === "continue" ? t("Resumed interrupted work") : t("Primed and ready");
   } else if (op.injection?.status === "skipped") {
@@ -256,7 +257,7 @@ export function SessionRefresh({
   }, []);
 
   const displayedOperation = liveOperation ?? status?.operation ?? null;
-  const opInProgress = displayedOperation?.status === "waiting" || displayedOperation?.status === "preparing";
+  const opInProgress = Boolean(displayedOperation && IN_PROGRESS_STATUSES.has(displayedOperation.status));
   const hardBlockers = status ? status.blockers.filter(reason => HARD_BLOCKERS.has(reason)) : [];
   const hardBlocked = hardBlockers.length > 0;
   const pending = busy || receiptNeeded || Boolean(status?.preparing) || opInProgress;
