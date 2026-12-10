@@ -116,3 +116,28 @@ it("places the real CEO at the existing monitor chair and uses normal work-state
   expect(worldPoint(agent).x).toBeCloseTo(chair.point.x, 10);
   expect(worldPoint(agent).z).toBeCloseTo(chair.point.z, 10);
 });
+
+it("keeps an idle CEO seated on the monitor chair on spawn, when chat is open, and after returning home", () => {
+  const roster = { projects: [{ id: "office", name: "Office" }], members: [{ id: CEO_ID, projectId: null }, { id: "worker", projectId: "office" }] };
+  const full = buildShipLayout(roster);
+  const seat = full.seats[CEO_ID], cabin = full.cabins.find(c => c.kind === "monitor")!, chair = monitorChairPose(full, cabin);
+  const layout = shipDeck(full, seat.deck);
+  const ceo = syncCrew([{ id: CEO_ID, name: "CEO", status: "idle", color: "#fff", item: "" }], layout, new Map(), 1000)[0];
+  expect(ceo.state).toBe("sitting");
+
+  // Idle pause at command chair keeps CEO seated (never standing inside the chair).
+  advanceCrew([ceo], layout, 1100, 1 / 60, null, []);
+  expect(ceo).toMatchObject({ state: "sitting", interactionTarget: undefined, facing: chair.facing });
+
+  // Opening chat on an idle CEO at the command chair keeps CEO seated.
+  advanceCrew([ceo], layout, 1200, 1 / 60, CEO_ID, []);
+  expect(ceo).toMatchObject({ state: "sitting", interactionTarget: undefined, facing: chair.facing });
+
+  // Returning to the command chair after an outing sits back down cleanly.
+  ceo.route = [{ ...chair.point }];
+  ceo.routeIndex = 0;
+  ceo.visiting = false;
+  ceo.state = "walking";
+  advanceCrew([ceo], layout, 50000, 1 / 60, null, []);
+  expect(ceo).toMatchObject({ state: "sitting", interactionTarget: undefined, facing: chair.facing });
+});

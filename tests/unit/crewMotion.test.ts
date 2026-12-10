@@ -53,7 +53,7 @@ describe("crew job arrival", () => {
     }
     current = syncCrew([{ ...agent, status: "idle" }], layout, new Map([[agent.id, current]]), 11000)[0];
     step(current, layout);
-    expect(current.state).toBe("standing");
+    expect(current.state).toBe("sitting");
     expect(current.interactionTarget).toBeUndefined();
   });
   it("keeps a walking worker's route and position when metadata refreshes", () => {
@@ -69,7 +69,7 @@ describe("crew job arrival", () => {
     const { agent, layout } = fixture(); agent.status = "working"; step(agent, layout);
     const moved = { ...layout, seats: { ...layout.seats, [agent.id]: { ...layout.seats[agent.id], x: layout.seats[agent.id].x + 1 } } };
     const refreshed = syncCrew([agent], moved, new Map([[agent.id, agent]]), 3000)[0];
-    expect(refreshed.state).toBe("standing");
+    expect(refreshed.state).toBe("sitting");
     expect(refreshed.interactionTarget).toBeUndefined();
     expect(refreshed.route).toEqual([]);
     expect(distance(worldPoint(refreshed), refreshed.home)).toBeLessThan(0.000001);

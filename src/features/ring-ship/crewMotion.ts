@@ -33,7 +33,7 @@ export function syncCrew(agents: OfficeAgent[], layout: ShipLayout, previousById
     const unchanged = previous && (previous.homeDeck ?? seat.deck) === seat.deck && Math.hypot(previous.home.x - seat.x, previous.home.z - seat.z) < 0.01;
     const keepRoute = unchanged;
     return [{ ...agent, x: unchanged ? previous.x : p.x, y: unchanged ? previous.y : p.y, targetX: p.x, targetY: p.y,
-      path: [], facing: unchanged ? previous.facing : seat.facing, frame: previous?.frame || hash(agent.id) % 100, state: unchanged ? previous.state : "standing" as const,
+      path: [], facing: unchanged ? previous.facing : seat.facing, frame: previous?.frame || hash(agent.id) % 100, state: unchanged ? previous.state : "sitting" as const,
       walkSpeed: unchanged ? previous.walkSpeed : 1, phaseOffset: hash(agent.id) % 100, interactionTarget: unchanged ? previous.interactionTarget : undefined,
       workstation: { ...p, deskUid: seat.cabinId + agent.id, facing: seat.facing, pose: "sitting" as const, seatHeight: seat.seatHeight ?? SHIP_WORKSTATION.seatHeight, surfaceHeight: seat.surfaceHeight ?? SHIP_WORKSTATION.surfaceHeight },
       home: { x: seat.x, z: seat.z }, route: keepRoute ? previous.route : [], routeIndex: keepRoute ? previous.routeIndex : 0,
@@ -49,6 +49,10 @@ export function syncCrew(agents: OfficeAgent[], layout: ShipLayout, previousById
   });
 }
 
+const HOME_SEAT_RADIUS = 0.08;
+function atHomeSeat(point: ShipPoint, agent: MovingAgent) {
+  return Math.hypot(point.x - agent.home.x, point.z - agent.home.z) < HOME_SEAT_RADIUS;
+}
 function departureKey(agent: MovingAgent) {
   const seat = agent.departingSeat;
   return seat && Math.hypot(worldPoint(agent).x - seat.point.x, worldPoint(agent).z - seat.point.z) < 1.5 ? seat.key : undefined;
@@ -240,13 +244,25 @@ export function advanceCrew(crew: MovingAgent[], layout: ShipLayout, now: number
     const amenities = allAmenities.filter(c => c.deck === a.deck);
     body.position = moveCharacter(body, body.position, 0, others, true, layout);
     Object.assign(a, canvasPoint(body.position));
-    if (a.id === chatAgentId && a.status === "idle" && !a.needsInput) { a.state = a.breakVisit && !a.route.length ? "sitting" : "standing"; continue; }
+    if (a.id === chatAgentId && a.status === "idle" && !a.needsInput) {
+      const seatedAtHome = !a.visiting && !a.route.length && atHomeSeat(body.position, a);
+      a.state = (a.breakVisit && !a.route.length) || seatedAtHome ? "sitting" : "standing";
+      if (seatedAtHome) { Object.assign(a, canvasPoint(a.home)); a.facing = seat.facing; a.interactionTarget = undefined; }
+      continue;
+    }
     const needsDesk = a.status === "working" || a.status === "error" || a.needsInput;
     if (!needsDesk && a.breakVisit && a.visiting && !a.route.length && now <= a.pauseUntil) {
       a.state = "sitting";
       const room = layout.cabins.find(c => c.id === a.breakVisit!.cabinId)!;
       a.breakVisit.chatting = hasBreakPartner(layout, room, a.breakVisit, others);
       a.facing = breakSeatPose(layout, room, a.breakVisit.seat).facing;
+      continue;
+    }
+    if (!needsDesk && !a.visiting && !a.route.length && now <= a.pauseUntil && atHomeSeat(body.position, a)) {
+      Object.assign(a, canvasPoint(a.home));
+      a.facing = seat.facing;
+      a.state = "sitting";
+      a.interactionTarget = undefined;
       continue;
     }
     const before=body.position;
@@ -287,6 +303,7 @@ export function advanceCrew(crew: MovingAgent[], layout: ShipLayout, now: number
     const target = walkableWaypoint(body, a.route, a.routeIndex, layout);
     if (!target) {
       a.recovery=undefined;const moved=Math.hypot(p.x-before.x,p.z-before.z)>.00001;
+      if (!moved && !a.visiting && atHomeSeat(p, a)) { Object.assign(a, canvasPoint(a.home)); a.facing = seat.facing; a.state = "sitting"; continue; }
       a.state=moved?"walking":"standing";if(moved)a.facing=Math.atan2(p.x-before.x,p.z-before.z);continue;
     }
     a.walkSpeed = needsDesk ? 2 : 1;
@@ -300,7 +317,7 @@ export function advanceCrew(crew: MovingAgent[], layout: ShipLayout, now: number
     const next = walkCharacter(a, body, target, stride, dt, others, layout);
     Object.assign(a, canvasPoint(next));
     body.position = next;
-    if (Math.hypot(next.x - p.x, next.z - p.z) < 1e-6) a.state = "standing";
+    if (Math.hypot(next.x - p.x, next.z - p.z) < 1e-6) a.state = atHomeSeat(next, a) ? "sitting" : "standing";
     else a.facing=Math.atan2(next.x-p.x,next.z-p.z);
     const remaining = Math.hypot(next.x - target.x, next.z - target.z), reached = remaining < 1e-6;
     // Shared amenity waypoints can be occupied. Stop nearby, or continue to the
@@ -312,10 +329,12 @@ export function advanceCrew(crew: MovingAgent[], layout: ShipLayout, now: number
     if (reached || closeEnough) {
       a.routeIndex += 1;
       if (a.routeIndex >= a.route.length) {
+        const seatedAtHome = !a.visiting && atHomeSeat(next, a);
         a.route = []; a.pauseUntil = now + 16000 + hash(a.id) % 20000;
-        a.state = needsDesk || finalBreakSeat ? "sitting" : "standing";
+        a.state = needsDesk || finalBreakSeat || seatedAtHome ? "sitting" : "standing";
         if (finalBreakSeat && breakRoom) a.facing = breakSeatPose(layout, breakRoom, a.breakVisit!.seat).facing;
-        if (needsDesk) { a.interactionTarget = "desk"; a.facing = seat.facing; }
+        if (needsDesk || seatedAtHome) { Object.assign(a, canvasPoint(a.home)); a.facing = seat.facing; }
+        if (needsDesk) a.interactionTarget = "desk";
       }
     }
   }
