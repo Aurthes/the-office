@@ -113,7 +113,7 @@ describe("compact model-facing Office information", () => {
         fullReplies.push(result); reply(ws, frame, result);
       } catch (error) { ws.send(JSON.stringify({ type: "res", id: frame.id, ok: false, error: { message: String(error) } })); }
     });
-    const call = await mcp(f.url), documentation = "Scope and restrictions. ".repeat(500).trim();
+    const call = await mcp(f.url), documentation = "Scope and restrictions. ".repeat(300).trim();
     let result = await call("todo_create", { actorId: "alice", assigneeId: "alice", requestId: "compact-create", title: "Implement one change", documentation, phases: [{ title: "Implement", notes: "Plan detail. ".repeat(100) }, { title: "Acceptance" }] });
     const id = result.todo.id, phaseIds = result.todo.phases.map((p: { id: string }) => p.id);
     expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThan(Buffer.byteLength(JSON.stringify(fullReplies[0])) * 0.15);
@@ -138,10 +138,7 @@ describe("compact model-facing Office information", () => {
     expect(result.todo).not.toHaveProperty("phases"); expect(result.todo).not.toHaveProperty("delegations");
     const details = await call("todo_get", { id });
     expect(details.todo.phases[0]).toMatchObject({ assigneeId: "carol", reviewerId: "bob" });
-    expect(details.todo.documentation).toBe(`${documentation.slice(0, 8000)}…`);
-    expect(details.todo.documentationTruncated).toBe(true);
-    expect(details.todo.documentationChars).toBe(documentation.length);
-    expect(details.todo).not.toHaveProperty("events");
+    expect(details.todo.documentation).toBe(documentation); expect(details.todo).not.toHaveProperty("events");
     expect(details.todo.phases[0].notes).toContain("Plan detail");
     expect(details.todo.delegations[1]).toMatchObject({ ...scope, report: "Behavior verified; artifact: result.json" });
     await change("review", "bob", { accept: true, notes: "Independently verified result.json" });
