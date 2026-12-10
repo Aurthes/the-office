@@ -726,7 +726,7 @@ class CodexSessionControls {
     const assertUserBoundary = () => {
       if (userBoundary && (this.closed || userBoundary.epoch !== dispatch.historyEpoch || userBoundary.generation !== this.generation() || userBoundary.stop !== (dispatch.inputStopVersion || 0) || this.options.userJournal.unavailable || this.options.userJournal.get(id, requestId)?.state === 'unknown' || (!userSend.recoveryOf && !userSend.acknowledgeUnconfirmed && this.options.userJournal.reviewPending(id, requestId).length))) throw new Error('Delivery state changed before dispatch. Input remains saved; review it before sending.');
     };
-    assertDispatch();
+    try { assertDispatch(); } catch (error) { if (agentSteer) this.sends.delete(requestId); throw error; }
     assertUserBoundary();
     const continuationStop = maintenanceContinuation ? (dispatch.inputStopVersion || 0) : null;
     const submittedAt = Date.now();

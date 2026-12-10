@@ -879,12 +879,12 @@ const methods = {
   "session.question.reply": async p => {
     store.get(p.threadId);
     const request = store.pendingQuestions(p.threadId).find(q => q.requestId === p.promptId);
-    if (!request) { requireCapability(p.threadId, "approvals"); const result = await runtime.replyQuestions(p.threadId, p.promptId, p.answers); changed(); return result; }
+    if (!request) { requireCapability(p.threadId, "approvals"); const result = await runtime.replyQuestions(p.threadId, p.promptId, p.answers); changed(); if (runtime.capabilities(p.threadId).queueWhenIdle) setImmediate(() => delivery.notify(p.threadId)); return result; }
     if (!(await account()).loggedIn) throw new Error("Sign in to Codex for Office before answering");
     const result = await controls.send(p.threadId, questionReplyMessage(request, p.answers), p.requestId, [], { usage: { purpose: "chat_work", trigger: "questionReply" } });
     store.clearQuestions(p.threadId, [request.requestId]); return result;
   },
-  "session.approval.reply": async p => { store.get(p.threadId); requireCapability(p.threadId, "approvals"); const result = await runtime.replyApproval(p.threadId, p.requestId, p.decision); changed(); return result; },
+  "session.approval.reply": async p => { store.get(p.threadId); requireCapability(p.threadId, "approvals"); const result = await runtime.replyApproval(p.threadId, p.requestId, p.decision); changed(); if (runtime.capabilities(p.threadId).queueWhenIdle) setImmediate(() => delivery.notify(p.threadId)); return result; },
   "session.workspace.list": p => workspace.files(store.get(p.threadId), p.path, p.root),
   "session.workspace.read": p => workspace.file(store.get(p.threadId), p.path, p.root),
   "session.terminal.subscribe": (p, ws) => terminal.subscribe(ws, p.threadId),
