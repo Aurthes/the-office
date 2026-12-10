@@ -310,7 +310,7 @@ class OfficeDelivery {
   }
   async submit(recipient, source) {
     // Claim synchronously, before preparation yields. No merging or priority.
-    if (this.current(source)?.state !== "pending" || this.dispatchReady?.(recipient) === false) return;
+    if (this.current(source)?.state !== "pending" || this.dispatchReady?.(recipient, source) === false) return;
     if (this.dispatchAllowed && !this.dispatchAllowed(recipient, source.id)) {
       this.recordWait(recipient, [source], "explicit-hold", ["refresh-or-stop"]); return;
     }
@@ -319,7 +319,7 @@ class OfficeDelivery {
       const proceed = await this.beforeSubmit(recipient, source, () => this.current(source));
       if (!proceed) return;
       const latest = this.current(source);
-      if (latest?.state !== "pending" || latest.hash !== source.hash || this.dispatchReady?.(recipient) === false) return;
+      if (latest?.state !== "pending" || latest.hash !== source.hash || this.dispatchReady?.(recipient, latest) === false) return;
       activeSource = latest;
     }
     const members = [structuredClone(activeSource)];
@@ -340,7 +340,7 @@ class OfficeDelivery {
       const result = await this.send(recipient, activeSource.message, id, context, false, originals, () => {
         const current = this.current(activeSource);
         if (!current || current.hash !== activeSource.hash || current.state !== "sending") throw Object.assign(new Error("Original delivery changed before native submission"), { nativeDispatchPrevented: true });
-      });
+      }, activeSource);
       // A native user item can arrive before the queue/add response.
       if (batch.state === "sent") return batch.result;
       if (!result?.queueId && !result?.turnId) throw new Error("Native queue acceptance is unconfirmed; do not resend");

@@ -738,7 +738,7 @@ class CodexOfficeStore {
         throw error;
       }
     } catch (error) {
-      if (dispatchGuard && ["turn/start", "turn/steer"].includes(method) && !nativeInvoked) error.nativeDispatchPrevented = true;
+      if ((dispatchGuard || runtimeDispatch?.dispatchGuard) && ["turn/start", "turn/steer"].includes(method) && !nativeInvoked) error.nativeDispatchPrevented = true;
       throw error;
     } finally {
       if (!dispatchObserved) measure(() => meter.record({ ...measurement, kind: "dispatch", status: "failedOrUnknown" }));

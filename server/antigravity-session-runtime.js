@@ -1140,32 +1140,33 @@ class AntigravitySessionRuntime {
       return this.prompt(id, message, requestId, { ...input, blocks, assets, attachments });
     });
   }
-  enqueueBlocked(id, state) {
-    return Boolean(state.turn || state.recovery.stopped || state.uncertain || this.scheduler.getRetry(id) || isNonRetryableModelIssue(state.recovery.modelIssue));
+  enqueueBlocked(id, state, { steer = false } = {}) {
+    return Boolean((steer ? state.turn?.stopped : state.turn) || state.approvals.size || state.questions.size || state.recovery.stopped || state.uncertain || this.scheduler.getRetry(id) || isNonRetryableModelIssue(state.recovery.modelIssue));
   }
   enqueue(id, message, requestId, context, originalInputs, guard, runtimeDispatch) {
+    const steer = Boolean(runtimeDispatch?.steer);
     const first = originalInputs?.[0];
     const human = first?.sourceKind === "human";
     const attachments = human && Array.isArray(first.payload?.attachments) ? first.payload.attachments : [];
     const clientId = human && typeof first?.uid === "string" && first.uid ? first.uid : requestId;
-    const input = { onlyIfIdle: true, guard, inbox: true, human, clientId, context, originalInputs, runtimeDispatch };
+    const input = { onlyIfIdle: !steer, steer, guard, inbox: true, human, clientId, context, originalInputs, runtimeDispatch };
     if (!attachments.length) return this.prompt(id, message, requestId, input);
     const prevented = text => Object.assign(new Error(text), { nativeDispatchPrevented: true });
     if (!this.ready()) throw prevented("Antigravity on this host is unavailable");
     const state = this.data(this.store.get(id)), stopVersion = state.stopVersion;
-    if (this.enqueueBlocked(id, state)) throw prevented("Wait for the conversation to become eligible");
+    if (this.enqueueBlocked(id, state, { steer })) throw prevented("Wait for the conversation to become eligible");
     return attachmentBlocks(id, attachments, this.agentCapabilities?.promptCapabilities || {}).then(({ blocks, assets }) => {
-      if (state.stopVersion !== stopVersion || this.enqueueBlocked(id, state)) throw prevented("Wait for the conversation to become eligible");
+      if (state.stopVersion !== stopVersion || this.enqueueBlocked(id, state, { steer })) throw prevented("Wait for the conversation to become eligible");
       guard?.();
       return this.prompt(id, message, requestId, { ...input, blocks, assets, attachments });
     });
   }
-  prompt(id, message, requestId, { onlyIfIdle, guard, inbox, human = false, clientId = requestId, context, originalInputs, background, automaticRetry = null, trigger, continuation, runtimeDispatch, blocks = [], assets, attachments = [] } = {}) {
+  prompt(id, message, requestId, { onlyIfIdle, steer = false, guard, inbox, human = false, clientId = requestId, context, originalInputs, background, automaticRetry = null, trigger, continuation, runtimeDispatch, blocks = [], assets, attachments = [] } = {}) {
     if (!this.ready()) throw unavailable("Antigravity on this host");
     this.validatePromptInput(message, requestId, blocks.length > 0);
     const row = this.store.get(id), state = this.data(row);
     const prevented = message => Object.assign(new Error(message), { nativeDispatchPrevented: true });
-    if (inbox && this.enqueueBlocked(id, state)) throw prevented("Wait for the conversation to become eligible");
+    if (inbox && this.enqueueBlocked(id, state, { steer })) throw prevented("Wait for the conversation to become eligible");
     if (automaticRetry) {
       if (this.closed || state.turn || state.recovery.stopped || state.approvals.size || state.questions.size) return { status: "cancelled" };
     } else if (onlyIfIdle && (state.turn || (background && (state.recovery.stopped || state.uncertain || Boolean(this.scheduler.getRetry(id)) || isNonRetryableModelIssue(state.recovery.modelIssue))))) {

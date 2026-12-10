@@ -294,9 +294,9 @@ class OfficeSessionRuntime {
         details.dispatchGuard(); options.dispatchGuard?.();
       } }));
   }
-  enqueue(id, message, requestId, context, originals, guard) {
+  enqueue(id, message, requestId, context, originals, guard, options = {}) {
     return this.dispatch(id, requestId, [message, originals], true, (adapter, details) =>
-      adapter.enqueue(id, message, requestId, context, originals, () => { details.dispatchGuard(); guard(); }, details));
+      adapter.enqueue(id, message, requestId, context, originals, () => { details.dispatchGuard(); guard(); }, { ...details, ...(options?.steer ? { steer: true } : {}) }));
   }
   async dispatch(id, requestId, payload, inbox, invoke) {
     const row = this.store.get(id);

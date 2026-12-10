@@ -552,16 +552,17 @@ delivery = new OfficeDelivery({ directory,
   sources: () => delegation.deliverySources(),
   update: (member, state, error) => todos.delivery(member.taskId, member.id, state, error),
   stopping: () => stopping || reservation.held,
-  send: (id, message, requestId, context, _urgent, originalInputs, assertOriginal) => {
+  send: (id, message, requestId, context, _urgent, originalInputs, assertOriginal, source) => {
     if (bufferRefresh?.active.get(id)?.deliveryUID) return runtime.send(id, message, requestId, [], {
       bufferContinuation: true, replyContext: context, originalInputs,
       dispatchGuard: () => { const fence = bufferRefresh.active.get(id); if (!fence) throw new Error("Continuation operation ended before dispatch"); bufferRefresh.dispatchGuard(fence); },
       usage: { purpose: "collaboration_mixed", trigger: "agentMessage", deliveryId: requestId },
     });
+    const steer = company.shouldSteerDelivery(source?.sender, id);
     return runtime.enqueue(id, message, requestId, context, originalInputs, () => {
       assertOriginal();
       if (refresh?.held(id) || stopping || reservation.held) throw Object.assign(new Error("Explicit refresh or shutdown holds the saved original"), { nativeDispatchPrevented: true });
-    });
+    }, { steer });
   },
   receipt: (id, requestId) => runtime.receipt(id, requestId),
   changed: id => broadcast("office.delivery", { recipientId: id }),
@@ -602,7 +603,13 @@ controls.options.assertRefreshAvailable = id => refresh.assertAvailable(id);
 controls.options.cancelRefresh = id => refresh.cancel(id);
 controls.options.refreshSettled = (id, requestId) => refresh.settleTrigger(id, requestId);
 // Agent messages retain the current conversation. Refresh is an explicit control.
-delivery.dispatchReady = id => runtime.readyForInput(id) && (!runtime.capabilities(id).queueWhenIdle || (!runtime.state(id).busy && !runtime.state(id).retrying && !runtime.state(id).waitingForInput && !delivery.isSending(id)));
+delivery.dispatchReady = (id, source) => {
+  if (!runtime.readyForInput(id)) return false;
+  if (!runtime.capabilities(id).queueWhenIdle) return true;
+  const state = runtime.state(id);
+  const steer = company.shouldSteerDelivery(source?.sender, id);
+  return (steer || !state.busy) && !state.retrying && !state.waitingForInput && !delivery.isSending(id);
+};
 delivery.dispatchAllowed = (id, originalId) => runtime.capabilities(id).queue && !runtime.state(id).stopped &&
   (bufferRefresh.active.get(id)?.deliveryUID ? originalId === bufferRefresh.active.get(id).deliveryUID : !refresh.held(id)) &&
   (!store.get(id).refreshNextRequest || store.get(id).refreshNextRequest.id === originalId && !store.get(id).refreshNextRequest.dispatchRequestId);

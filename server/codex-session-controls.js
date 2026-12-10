@@ -498,12 +498,17 @@ class CodexSessionControls {
       if (queued) return queued;
     }
     if (refreshBlock && !options.userSend) {
+      if (options.agentSteer) throw Object.assign(new Error(typeof refreshBlock === "string" ? refreshBlock : "Session refresh holds this saved original"), { nativeDispatchPrevented: true });
       return { status: options.automaticRetry ? "cancelled" : "busy" };
     }
     const journal = this.options.userJournal;
     if (!options.userSend || !journal) {
       if (refreshBlock && options.userSend) throw Object.assign(new Error(typeof refreshBlock === "string" ? refreshBlock : "Session refresh is preparing. Nothing was sent; keep your draft."), { code: "SESSION_REFRESHING" });
-      if (journal?.blocked(id) && !this.options.heldInputAllowed?.(id, requestId)) { if (options.resumeInterrupted) throw Object.assign(new Error('Earlier user input is not confirmed. Review saved messages before continuing.'), { code: 'USER_INPUT_UNCONFIRMED' }); return { status: options.automaticRetry ? 'cancelled' : 'busy' }; }
+      if (journal?.blocked(id) && !this.options.heldInputAllowed?.(id, requestId)) {
+        if (options.resumeInterrupted) throw Object.assign(new Error('Earlier user input is not confirmed. Review saved messages before continuing.'), { code: 'USER_INPUT_UNCONFIRMED' });
+        if (options.agentSteer) throw Object.assign(new Error("Earlier user input is not confirmed; holding agent steer"), { nativeDispatchPrevented: true });
+        return { status: options.automaticRetry ? 'cancelled' : 'busy' };
+      }
       return this.sendCore(id, text, requestId, attachments, options).then(result => { if (result?.turnId) this.options.refreshSettled?.(id, requestId); return result; });
     }
     const payload = { message: text, attachments, references: options.references || [], sourcePurpose: options.userSend.sourcePurpose ?? null };
@@ -598,6 +603,16 @@ class CodexSessionControls {
       }
     };
     assertUnstopped();
+    if (runtimeDispatch?.steer) {
+      const senderId = originals?.[0]?.senderId;
+      return this.send(id, text, requestId, [], {
+        agentSteer: true,
+        replyContext: context,
+        originalInputs: originals,
+        usage: { purpose: "collaboration_mixed", trigger: "agentMessage", deliveryId: requestId, ...(senderId ? { senderId } : {}) },
+        runtimeDispatch: { ...runtimeDispatch, dispatchGuard: assertUnstopped },
+      });
+    }
     const input = await this.prepareInput(id, text, [], []);
     try { await this.attach(id); } catch (error) { error.nativeDispatchPrevented = true; throw error; }
     assertUnstopped();
@@ -611,11 +626,19 @@ class CodexSessionControls {
     const state = this.state(id);
     let counted = false;
     try {
-      if (state.editCommit) throw new Error("An edit is being committed. Wait before sending.");
+      if (state.editCommit) {
+        const error = new Error("An edit is being committed. Wait before sending.");
+        if (options.agentSteer) error.nativeDispatchPrevented = true;
+        throw error;
+      }
       if (state.editUncertain && options.automaticRetry) return { status: "cancelled" };
       state.pendingSends++; counted = true;
       // Reconcile before a new native input, preserving the existing edit gate.
-      if (state.editUncertain && !await this.reconcileEdit(id)) throw new Error("A previous rewind is still unconfirmed. No new input was sent; check the conversation before retrying.");
+      if (state.editUncertain && !await this.reconcileEdit(id)) {
+        const error = new Error("A previous rewind is still unconfirmed. No new input was sent; check the conversation before retrying.");
+        if (options.agentSteer) error.nativeDispatchPrevented = true;
+        throw error;
+      }
       return await this.sendInput(id, text, requestId, attachments, options);
     } finally { if (counted) state.pendingSends--; }
   }
@@ -623,17 +646,21 @@ class CodexSessionControls {
     const prepared = this.options.composer ? await this.options.composer.prepare(id, text, references) : { text, items: [] };
     return [...await messageInput(prepared.text, attachments, id), ...prepared.items];
   }
-  async sendInput(id, text, requestId, attachments = [], { resumeInterrupted = false, onlyIfIdle = false, automaticRetry = null, references = [], replyContext = null, usage = null, editTransaction = null, userSend = null, journalPayload = null, preparedInput = null, originalInputs = null, continuation = false, dispatchGuard = null, runtimeDispatch = null, bufferContinuation = false, maintenanceContinuation = false } = {}) {
+  async sendInput(id, text, requestId, attachments = [], { resumeInterrupted = false, onlyIfIdle = false, automaticRetry = null, references = [], replyContext = null, usage = null, editTransaction = null, userSend = null, journalPayload = null, preparedInput = null, originalInputs = null, continuation = false, dispatchGuard = null, runtimeDispatch = null, bufferContinuation = false, maintenanceContinuation = false, agentSteer = false } = {}) {
     this.requireReady();
     const assertDispatch = () => {
-      try { dispatchGuard?.(); }
-      catch (error) { error.nativeDispatchPrevented = true; throw error; }
+      try {
+        dispatchGuard?.();
+        runtimeDispatch?.dispatchGuard?.();
+      } catch (error) { error.nativeDispatchPrevented = true; throw error; }
     };
     const userBoundary = userSend ? { epoch: this.state(id).historyEpoch, generation: this.generation(), stop: this.state(id).inputStopVersion || 0 } : null;
     if (editTransaction && this.state(id).editCommit !== editTransaction) throw new Error("This edit transaction is no longer current");
     const usageEntry = usage ? { ...usage, entryAt: Date.now(), entryId: requestId } : null;
-    if (!automaticRetry && !onlyIfIdle) this.cancelRetry(id);
-    const input = preparedInput || await this.prepareInput(id, text, attachments, references);
+    if (!automaticRetry && !onlyIfIdle && !agentSteer) this.cancelRetry(id);
+    let input;
+    try { input = preparedInput || await this.prepareInput(id, text, attachments, references); }
+    catch (error) { if (agentSteer) error.nativeDispatchPrevented = true; throw error; }
     if (typeof requestId !== "string" || requestId.length > 100 || !requestId) throw new Error("缺少发送请求 ID");
     assertDispatch();
     // Buffered continuation accepts repeated messages. Keep the shared cache
@@ -652,11 +679,17 @@ class CodexSessionControls {
     const entry = { id, clientId: requestId, resumeInterrupted, hash: crypto.createHash("sha256").update(JSON.stringify(input)).digest("hex") };
     this.sends.set(requestId, entry);
     if (this.sends.size > 128) this.sends.delete(this.sends.keys().next().value);
-    if (!automaticRetry && !onlyIfIdle && !maintenanceContinuation) this.saveRecovery(id, { attempts: 0, stopped: false });
-    const refreshed = await this.attach(id);
-    // Live lifecycle notifications keep ordinary sends current. Exceptional
-    // dispatches still verify native state; uncertain outcomes require a read.
-    if (!this.state(id).startDispatch && (!this.state(id).turnStateKnown || (!refreshed && (automaticRetry || onlyIfIdle || resumeInterrupted)))) await this.refreshTurn(id);
+    if (!automaticRetry && !onlyIfIdle && !maintenanceContinuation && !agentSteer) this.saveRecovery(id, { attempts: 0, stopped: false });
+    let refreshed;
+    try {
+      refreshed = await this.attach(id);
+      // Live lifecycle notifications keep ordinary sends current. Exceptional
+      // dispatches still verify native state; uncertain outcomes require a read.
+      if (!this.state(id).startDispatch && (!this.state(id).turnStateKnown || (!refreshed && (automaticRetry || onlyIfIdle || resumeInterrupted)))) await this.refreshTurn(id);
+    } catch (error) {
+      if (agentSteer) { this.sends.delete(requestId); error.nativeDispatchPrevented = true; }
+      throw error;
+    }
     let active = this.state(id).activeTurnId;
     if (automaticRetry) {
       const allowed = !this.options.canRetry || await this.options.canRetry(id);
@@ -707,8 +740,8 @@ class CodexSessionControls {
     // identities as text: native user role includes human, agent and control input.
     const dispatchInput = originals?.length ? [...input, { type: "text", text: "<office_message_identity>" + JSON.stringify({ dispatchUID: requestId,
       messages: originals.map(({ uid, sourceKind, senderId }) => ({ uid, sourceKind, ...(senderId ? { senderId } : {}) })) }) + "</office_message_identity>" }] : input;
-    this.options.replyContext?.prepare(id, requestId, replyContext || ((continuation || automaticRetry || resumeInterrupted) ? this.options.replyContext.current(id) : null), (continuation || automaticRetry || resumeInterrupted) ? "continue" : replyContext ? "handoff" : "user");
-    const queueActive = Boolean(active && this.queueMode(id) === "queue" && !onlyIfIdle && !automaticRetry && !resumeInterrupted && !editTransaction && !maintenanceContinuation);
+    this.options.replyContext?.prepare(id, requestId, replyContext || ((continuation || automaticRetry || resumeInterrupted) ? this.options.replyContext.current(id) : null), (continuation || automaticRetry || resumeInterrupted) ? "continue" : (replyContext || agentSteer) ? "handoff" : "user");
+    const queueActive = Boolean(active && this.queueMode(id) === "queue" && !onlyIfIdle && !automaticRetry && !resumeInterrupted && !editTransaction && !maintenanceContinuation && !agentSteer);
     if (queueActive) {
       let queuedResult;
       if (typeof this.client.enqueue === "function") {
@@ -767,6 +800,7 @@ class CodexSessionControls {
     } catch (error) {
       if (error.nativeDispatchPrevented) {
         entry.dispatched = false;
+        if (agentSteer) this.sends.delete(requestId);
         if (userSend?.queuedFor) this.options.userJournal.update(id, requestId, { state: "saved", dispatchedAt: null, turnId: null });
       }
       current.turnStateKnown = false; throw error;

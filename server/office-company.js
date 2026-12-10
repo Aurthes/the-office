@@ -168,6 +168,28 @@ class OfficeCompany {
     try { return compactCompanyContext(this.context(id)); }
     catch { return { agentId: id, canRecruit: false, delegationMode: "self", managers: [], directReports: [], unavailable: true, notice: "Reporting data is unavailable. Do not guess a delegation target; ordinary authorized work may continue directly." }; }
   }
+  shouldSteerDelivery(sender, recipientId) {
+    if (!sender || sender.source !== "agent" || typeof sender.id !== "string" || !sender.id) return false;
+    if (typeof recipientId !== "string" || !recipientId || sender.id === recipientId) return false;
+    try {
+      const people = this.organization();
+      const recipient = people.find(row => row.id === recipientId);
+      if (!recipient || !Array.isArray(recipient.reportsTo)) return false;
+      if (sender.id === CEO_ID) return recipient.reportsTo.includes(CEO_ID);
+      if (!recipient.reportsTo.includes(sender.id)) return false;
+      const senderPerson = people.find(row => row.id === sender.id);
+      if (!senderPerson) return false;
+      const senderDept = senderPerson.departmentId || OPEN_DEPARTMENT_ID;
+      const recipientDept = recipient.departmentId || OPEN_DEPARTMENT_ID;
+      if (senderDept === recipientDept) return true;
+      const directory = organizationDepartments(this.store.projects(), people, this.descriptions);
+      const department = directory.find(dept => dept.members.some(member => member.id === recipientId))
+        || directory.find(dept => dept.id === recipientDept);
+      return Boolean(department?.heads?.some(head => head.id === sender.id));
+    } catch {
+      return false;
+    }
+  }
   assertDelegate(managerId, workerId) {
     this.store.get(managerId); this.store.get(workerId);
     if (managerId === workerId) throw new Error("Start your own work directly instead of sending yourself a handoff");
