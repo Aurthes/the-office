@@ -468,6 +468,50 @@ function compactDeliveryStatus(result) {
   return out;
 }
 
+const DEFAULT_DOC_MAX_CHARS = 8000;
+const DEFAULT_FIELD_MAX_CHARS = 4000;
+const HISTORY_DOC_MAX_CHARS = 12000;
+const HISTORY_FIELD_MAX_CHARS = 2000;
+const HISTORY_MAX_EVENTS = 20;
+const HISTORY_MAX_DELEGATIONS = 10;
+
+function clipText(value, maxChars) {
+  return `${value.slice(0, maxChars)}…`;
+}
+
+function applyDocBound(details, maxChars) {
+  if (typeof details.documentation === "string" && details.documentation.length > maxChars) {
+    details.documentationChars = details.documentation.length;
+    details.documentation = clipText(details.documentation, maxChars);
+    details.documentationTruncated = true;
+  }
+}
+
+function boundPhase(phase, maxNotesChars) {
+  if (!phase || typeof phase !== "object") return phase;
+  if (typeof phase.notes === "string" && phase.notes.length > maxNotesChars) {
+    return { ...phase, notes: clipText(phase.notes, maxNotesChars), notesTruncated: true };
+  }
+  return { ...phase };
+}
+
+function boundDelegation(entry, maxFieldChars) {
+  if (!entry || typeof entry !== "object") return entry;
+  const clipInstructions = typeof entry.instructions === "string" && entry.instructions.length > maxFieldChars;
+  const clipReport = typeof entry.report === "string" && entry.report.length > maxFieldChars;
+  if (!clipInstructions && !clipReport) return { ...entry };
+  const out = { ...entry };
+  if (clipInstructions) {
+    out.instructions = clipText(entry.instructions, maxFieldChars);
+    out.instructionsTruncated = true;
+  }
+  if (clipReport) {
+    out.report = clipText(entry.report, maxFieldChars);
+    out.reportTruncated = true;
+  }
+  return out;
+}
+
 // Only model-facing responses are compact. Gateway/UI data and stored evidence
 // stay complete; task reads retain every phase and handoff report.
 function modelResult(name, args, result) {
@@ -501,16 +545,40 @@ function modelResult(name, args, result) {
   if (!result?.todo) return result;
   const todo = result.todo;
   if (name === "todo_get") {
-    if (args?.includeHistory) return result;
-    const details = { ...todo }; delete details.events;
     const targetPhaseId = typeof args?.phaseId === "string" && args.phaseId ? args.phaseId : null;
+    if (args?.includeHistory) {
+      const details = { ...todo };
+      applyDocBound(details, HISTORY_DOC_MAX_CHARS);
+      if (Array.isArray(todo.events)) {
+        if (todo.events.length > HISTORY_MAX_EVENTS) {
+          details.events = todo.events.slice(-HISTORY_MAX_EVENTS);
+          details.eventsOmitted = todo.events.length - HISTORY_MAX_EVENTS;
+        } else {
+          details.events = todo.events.slice();
+        }
+      }
+      if (Array.isArray(todo.phases)) {
+        details.phases = todo.phases.map(p => boundPhase(p, HISTORY_FIELD_MAX_CHARS));
+      }
+      if (Array.isArray(todo.delegations)) {
+        const scoped = targetPhaseId ? todo.delegations.filter(e => e && e.phaseId === targetPhaseId) : todo.delegations;
+        const kept = scoped.length > HISTORY_MAX_DELEGATIONS ? scoped.slice(-HISTORY_MAX_DELEGATIONS) : scoped;
+        details.delegations = kept.map(entry => boundDelegation(entry, HISTORY_FIELD_MAX_CHARS));
+        if (scoped.length > HISTORY_MAX_DELEGATIONS) {
+          details.delegationsOmitted = scoped.length - HISTORY_MAX_DELEGATIONS;
+        }
+      }
+      return { ...result, todo: details };
+    }
+    const details = { ...todo }; delete details.events;
+    applyDocBound(details, DEFAULT_DOC_MAX_CHARS);
     if (Array.isArray(todo.phases)) {
       if (targetPhaseId) {
         details.totalPhases = todo.phases.length;
-        details.phases = todo.phases.filter(p => p && p.id === targetPhaseId);
+        details.phases = todo.phases.filter(p => p && p.id === targetPhaseId).map(p => boundPhase(p, DEFAULT_FIELD_MAX_CHARS));
       } else {
         details.phases = todo.phases.map(p => {
-          if (!p || p.status !== "done") return p;
+          if (!p || p.status !== "done") return boundPhase(p, DEFAULT_FIELD_MAX_CHARS);
           return {
             id: p.id,
             title: p.title,
@@ -529,7 +597,7 @@ function modelResult(name, args, result) {
       let closedCount = 0;
       for (const entry of scoped) {
         if (entry && (entry.state === "accepted" || entry.state === "recalled")) closedCount += 1;
-        else active.push(entry);
+        else active.push(boundDelegation(entry, DEFAULT_FIELD_MAX_CHARS));
       }
       details.delegations = active;
       if (closedCount > 0) details.closedDelegations = closedCount;
