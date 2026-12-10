@@ -138,7 +138,10 @@ describe("compact model-facing Office information", () => {
     expect(result.todo).not.toHaveProperty("phases"); expect(result.todo).not.toHaveProperty("delegations");
     const details = await call("todo_get", { id });
     expect(details.todo.phases[0]).toMatchObject({ assigneeId: "carol", reviewerId: "bob" });
-    expect(details.todo.documentation).toBe(documentation); expect(details.todo).not.toHaveProperty("events");
+    expect(details.todo.documentation).toBe(`${documentation.slice(0, 8000)}…`);
+    expect(details.todo.documentationTruncated).toBe(true);
+    expect(details.todo.documentationChars).toBe(documentation.length);
+    expect(details.todo).not.toHaveProperty("events");
     expect(details.todo.phases[0].notes).toContain("Plan detail");
     expect(details.todo.delegations[1]).toMatchObject({ ...scope, report: "Behavior verified; artifact: result.json" });
     await change("review", "bob", { accept: true, notes: "Independently verified result.json" });
@@ -839,7 +842,16 @@ describe("R2-C compact todo_* MCP mutation receipts", () => {
       });
     }
     expect(pruned.todo.phases[5]).toEqual(phases[5]);
-    expect(full).toEqual(raw10Phase);
+    expect(full.todo.events).toEqual(raw10Phase.todo.events);
+    expect(full.todo.phases).toEqual(raw10Phase.todo.phases);
+    expect(full.todo.delegations).toHaveLength(6);
+    for (let i = 0; i < 5; i += 1) {
+      expect(full.todo.delegations[i].instructions).toBe(`${delegations[i].instructions.slice(0, 2000)}…`);
+      expect(full.todo.delegations[i].instructionsTruncated).toBe(true);
+      expect(full.todo.delegations[i].report).toBe(`${delegations[i].report.slice(0, 2000)}…`);
+      expect(full.todo.delegations[i].reportTruncated).toBe(true);
+    }
+    expect(full.todo.delegations[5]).toEqual(delegations[5]);
 
     // Optional phaseId filter scopes to that single phase (full details) + its delegations.
     const singlePhase = modelResult("todo_get", { id: uuid(1), phaseId: phases[5].id }, raw10Phase);
