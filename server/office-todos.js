@@ -8,6 +8,21 @@ const { isDeepStrictEqual } = require("node:util");
 const { taskReplyContext } = require("./office-reply-context");
 const { taskTracking, bookkeeping } = require("./office-todo-progress");
 const uuid = () => crypto.randomUUID();
+const DEFAULT_MAX_HOT_ARCHIVED = 200;
+const MAX_DOCUMENTATION_LENGTH = 8000;
+const UUID_JSON_RE = /^[a-f0-9-]{36}\.json$/;
+const taskCodeNumber = code => typeof code === "string" && /^T[1-9]\d*$/.test(code) && Number.isSafeInteger(Number(code.slice(1))) ? Number(code.slice(1)) : 0;
+const parseMaxHotArchived = value => {
+  if (value === undefined || value === null || value === "") return null;
+  if (typeof value === "number") return Number.isInteger(value) && value >= 0 ? value : null;
+  if (typeof value === "string" && /^\d+$/.test(value.trim())) {
+    const parsed = Number(value.trim());
+    return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
+  }
+  return null;
+};
+const archiveSortTime = row => row.completedAt || row.lastUpdateAt || row.createdAt || 0;
+const isEvictableArchived = row => (row.archived || row.status === "done") && !row.phases.some(p => p.status === "running" || p.startedAt != null);
 const text = (value, name, max, empty = false) => {
   if (typeof value !== "string" || (!empty && !value.trim()) || value.length > max) throw new Error(`${name} must contain ${empty ? "0" : "1"}–${max} characters`);
   return value.trim();
@@ -56,12 +71,14 @@ const handlingAgentId = (row, phaseId) => {
     ? phase?.assigneeId || phase?.acceptanceManagerId || taskOwnerId(row) : row.acceptanceManagerId || row.assigneeId;
 };
 class OfficeTodos {
-  constructor(directory, { projects, agents, changed = () => {}, now = Date.now, replyContext = () => null, activeTurn = () => null }) {
-    this.directory = path.join(directory, "todos"); this.projects = projects; this.agents = agents; this.changed = changed; this.now = now;
+  constructor(directory, { projects, agents, changed = () => {}, now = Date.now, replyContext = () => null, activeTurn = () => null, maxHotArchived } = {}) {
+    this.directory = path.join(directory, "todos"); this.coldDirectory = path.join(directory, "todos-cold"); this.metaPath = path.join(this.directory, "meta.json");
+    this.maxHotArchived = parseMaxHotArchived(maxHotArchived) ?? parseMaxHotArchived(process.env.OFFICE_MAX_HOT_ARCHIVED) ?? DEFAULT_MAX_HOT_ARCHIVED;
+    this.projects = projects; this.agents = agents; this.changed = changed; this.now = now;
     this.replyContext = replyContext; this.activeTurn = activeTurn;
     this.rows = new Map(); this.requests = new Map(); this.bindings = new Map();
     fs.mkdirSync(this.directory, { recursive: true, mode: 0o700 });
-    for (const file of fs.readdirSync(this.directory).filter(file => /^[a-f0-9-]{36}\.json$/.test(file))) {
+    for (const file of fs.readdirSync(this.directory).filter(file => UUID_JSON_RE.test(file))) {
       const row = JSON.parse(fs.readFileSync(path.join(this.directory, file), "utf8"));
       const checkpointAt = row.savedAt;
       let separated = false;
@@ -98,18 +115,74 @@ class OfficeTodos {
     }
     // Completed codes are retained: an old reference must never name another task.
     const codes = new Set();
+    let maxHotCode = 0;
     for (const row of this.rows.values()) if (row.code !== undefined) {
-      if (typeof row.code !== "string" || !/^T[1-9]\d*$/.test(row.code) || !Number.isSafeInteger(Number(row.code.slice(1))) || codes.has(row.code)) throw new Error("Invalid or duplicate task code; refusing to overwrite it");
+      const num = taskCodeNumber(row.code);
+      if (!num || codes.has(row.code)) throw new Error("Invalid or duplicate task code; refusing to overwrite it");
       codes.add(row.code);
+      if (num > maxHotCode) maxHotCode = num;
     }
+    const metaLastCode = this.readMetaLastCode();
+    const maxColdCode = this.scanColdMaxCode();
+    this.persistedLastCode = metaLastCode;
+    this.lastCode = Math.max(metaLastCode ?? 0, maxHotCode, maxColdCode);
     for (const row of [...this.rows.values()].sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id))) if (row.code === undefined) {
       row.code = this.nextCode(); this.save(row, false);
     }
+    if (this.persistedLastCode !== this.lastCode) this.saveMeta();
+    this.rolloverArchived();
+  }
+  readMetaLastCode() {
+    if (!fs.existsSync(this.metaPath)) return null;
+    const meta = JSON.parse(fs.readFileSync(this.metaPath, "utf8"));
+    if (!meta || meta.version !== 1 || !Number.isSafeInteger(meta.lastCode) || meta.lastCode < 0) throw new Error("Invalid to-do metadata; refusing to overwrite it");
+    return meta.lastCode;
+  }
+  scanColdMaxCode() {
+    if (!fs.existsSync(this.coldDirectory)) return 0;
+    let maxCode = 0;
+    for (const file of fs.readdirSync(this.coldDirectory).filter(file => UUID_JSON_RE.test(file))) {
+      const row = JSON.parse(fs.readFileSync(path.join(this.coldDirectory, file), "utf8"));
+      const num = taskCodeNumber(row?.code);
+      if (num > maxCode) maxCode = num;
+    }
+    return maxCode;
+  }
+  saveMeta() {
+    const file = this.metaPath, temporary = `${file}.${uuid()}.tmp`;
+    try { fs.writeFileSync(temporary, JSON.stringify({ version: 1, lastCode: this.lastCode }) + "\n", { mode: 0o600, flag: "wx" }); fs.renameSync(temporary, file); }
+    finally { fs.rmSync(temporary, { force: true }); }
+    this.persistedLastCode = this.lastCode;
   }
   nextCode() {
-    const next = Math.max(0, ...[...this.rows.values()].map(row => row.code ? Number(row.code.slice(1)) : 0)) + 1;
+    const next = this.lastCode + 1;
     if (!Number.isSafeInteger(next)) throw new Error("Task codes have reached their limit");
+    this.lastCode = next;
+    this.saveMeta();
     return `T${next}`;
+  }
+  rolloverArchived() {
+    const eligible = [...this.rows.values()].filter(isEvictableArchived);
+    const overflowCount = eligible.length - this.maxHotArchived;
+    if (overflowCount <= 0) return [];
+    eligible.sort((a, b) => archiveSortTime(a) - archiveSortTime(b) || a.id.localeCompare(b.id));
+    const overflow = eligible.slice(0, overflowCount);
+    for (const row of overflow) {
+      const num = taskCodeNumber(row.code);
+      if (num > this.lastCode) this.lastCode = num;
+    }
+    this.saveMeta();
+    fs.mkdirSync(this.coldDirectory, { recursive: true, mode: 0o700 });
+    const evicted = [];
+    for (const row of overflow) {
+      const source = path.join(this.directory, `${row.id}.json`);
+      const target = path.join(this.coldDirectory, `${row.id}.json`);
+      if (fs.existsSync(source)) fs.renameSync(source, target);
+      this.rows.delete(row.id);
+      if (row.requestId && this.requests.get(row.requestId) === row.id) this.requests.delete(row.requestId);
+      evicted.push(row.id);
+    }
+    return evicted;
   }
   actor(input = {}) {
     if (input.actorId) { const agent = this.agents().find(a => a.id === input.actorId); if (!agent) throw new Error("Choose an existing Office agent"); return { source: "agent", id: agent.id, name: agent.name }; }
@@ -303,10 +376,16 @@ class OfficeTodos {
     }
     if (this.rows.size >= 10000) throw new Error("The to-do registry has reached its limit");
     if (input.executionMode !== undefined && input.executionMode !== "phases") throw new Error("Choose a supported execution mode");
-    const actor = this.actor(input), row = { ...(input.executionMode ? { executionMode: input.executionMode } : {}), version: 1, id: uuid(), code: this.nextCode(), revision: 1, priority: priorityValue(input.priority), title: text(input.title, "To-do title", 200),
-      documentation: text(input.documentation || "", "Documentation", 24000, true), ...this.references({ ...input, ownerId: input.ownerId === undefined ? actor.id || null : input.ownerId }), phases: this.plan(input.phases, [], input.executionMode === "phases"),
+    const actor = this.actor(input);
+    const priority = priorityValue(input.priority);
+    const title = text(input.title, "To-do title", 200);
+    const documentation = text(input.documentation || "", "Documentation", MAX_DOCUMENTATION_LENGTH, true);
+    const references = this.references({ ...input, ownerId: input.ownerId === undefined ? actor.id || null : input.ownerId });
+    const phases = this.plan(input.phases, [], input.executionMode === "phases");
+    const row = { ...(input.executionMode ? { executionMode: input.executionMode } : {}), version: 1, id: uuid(), revision: 1, priority, title, documentation, ...references, phases,
       status: "queued", archived: false, completedAt: null, acceptanceManagerId: null, createdAt: this.now(), updatedAt: this.now(), events: [], requestId, requestHash: hash, sourceThreadId: input.sourceThreadId || null };
     if (isPhaseTask(row)) this.assignmentReviewers(row, [], input.phases);
+    row.code = this.nextCode();
     const origin = actor.id && this.replyContext(actor.id);
     if (origin) row.replyContext = origin;
     this.event(row, "To-do created", actor); this.save(row); this.requests.set(requestId, row.id); this.changed(row.id);
@@ -398,7 +477,7 @@ class OfficeTodos {
     if (action === "edit") {
       if (input.priority !== undefined) row.priority = priorityValue(input.priority);
       if (input.title !== undefined) row.title = text(input.title, "To-do title", 200);
-      if (input.documentation !== undefined) row.documentation = text(input.documentation, "Documentation", 24000, true);
+      if (input.documentation !== undefined) row.documentation = text(input.documentation, "Documentation", MAX_DOCUMENTATION_LENGTH, true);
       Object.assign(row, this.references(input, row));
       if (input.phases !== undefined) {
         const next = this.plan(input.phases, row.phases, true);
@@ -524,8 +603,11 @@ class OfficeTodos {
     for (const p of row.phases) if (p.status !== "paused") delete p.pauseContext;
     this.validatePhases(row);
     if (action === "start") this.bindings.set(phase.activity.agentId, { taskId: row.id, phaseId: phase.id, activityId: phase.activity.requestId });
-    row.revision++; row.updatedAt = this.now(); this.event(row, message, actor, followup ? { followup } : action === "pause" ? { action: "Paused", phaseId: phase.id } : {}); this.save(row); this.changed(row.id);
-    return this.get({ id: row.id });
+    row.revision++; row.updatedAt = this.now(); this.event(row, message, actor, followup ? { followup } : action === "pause" ? { action: "Paused", phaseId: phase.id } : {}); this.save(row);
+    const result = { todo: this.view(row, true), serverTime: this.now() };
+    if (row.archived && !previous.archived || row.status === "done" && previous.status !== "done") this.rolloverArchived();
+    this.changed(row.id);
+    return result;
   }
   assertPhaseAvailable(agentId, taskId, phaseId) {
     for (const row of this.rows.values()) if (isPhaseTask(row) && !row.archived) for (const p of row.phases) {
@@ -641,7 +723,7 @@ class OfficeTodos {
       if (input.status === undefined && !input.phasePatch && !input.appendPhases) this.stopClock(row);
       if (input.priority !== undefined) row.priority = priorityValue(input.priority);
       if (input.title !== undefined) row.title = text(input.title, "To-do title", 200);
-      if (input.documentation !== undefined) row.documentation = text(input.documentation, "Documentation", 24000, true);
+      if (input.documentation !== undefined) row.documentation = text(input.documentation, "Documentation", MAX_DOCUMENTATION_LENGTH, true);
       if (input.assigneeId !== undefined && input.assigneeId !== row.assigneeId) row.acceptanceManagerId = null;
       Object.assign(row, this.references(input, row));
       if (input.phases !== undefined) {
@@ -740,7 +822,9 @@ class OfficeTodos {
     row.revision++; row.updatedAt = this.now(); this.event(row, message, actor, followup ? { followup } : action === "pause" ? { action: "Paused", phaseId: null } : {}); this.save(row);
     for (const [agentId, id] of this.bindings) if (id === row.id && (row.archived || row.status === "done" || handler !== agentId)) this.bindings.delete(agentId);
     if (clockActive && handler) this.bindings.set(handler, row.id);
-    this.changed(row.id); return { todo: this.view(row, true), serverTime: this.now() };
+    const result = { todo: this.view(row, true), serverTime: this.now() };
+    if (row.archived && !previous.archived || row.status === "done" && previous.status !== "done") this.rolloverArchived();
+    this.changed(row.id); return result;
   }
   delivery(id, requestId, state, error) {
     const previous = this.raw(id), row = structuredClone(previous), entry = (row.delegations || []).find(e => e.delivery?.requestId === requestId);
