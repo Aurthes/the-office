@@ -845,7 +845,7 @@ describe("R2-C compact todo_* MCP mutation receipts", () => {
     for (let i = 0; i < 5; i += 1) {
       expect(full.todo.delegations[i].instructions).toBe(`${delegations[i].instructions.slice(0, 2000)}…`);
       expect(full.todo.delegations[i].instructionsTruncated).toBe(true);
-      expect(full.todo.delegations[i].report).toBe(`${delegations[i].report.slice(0, 2000)}…`);
+      expect(full.todo.delegations[i].report).toBe(`${delegations[i].report!.slice(0, 2000)}…`);
       expect(full.todo.delegations[i].reportTruncated).toBe(true);
     }
     expect(full.todo.delegations[5]).toEqual(delegations[5]);
