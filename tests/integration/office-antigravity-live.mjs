@@ -18,7 +18,8 @@ const { saveUpload } = require("../../server/codex-session-uploads");
 const hotSettings = process.argv.includes("--settings-hot-switch");
 const settingsOnly = hotSettings || process.argv.includes("--settings-only");
 const officeAutoTools = process.argv.includes("--office-auto-tools");
-const recoveryOnly = process.argv.includes("--recovery-only");
+const historicalQueue = process.argv.includes("--historical-queue-recovery");
+const recoveryOnly = historicalQueue || process.argv.includes("--recovery-only");
 const restartRecovery = process.argv.includes("--restart-recovery");
 const thinkingOnly = process.argv.includes("--thinking-only");
 const productPaths = process.argv.includes("--product-paths");
@@ -265,18 +266,29 @@ stream_max_retries = 0
     };
     const first = await send("recovery-first");
     await until("first Codex turn", finished);
-    await send("recovery-second");
+    const second = await send("recovery-second");
     await until("second Codex turn", finished);
+    let replacement;
+    if (historicalQueue) {
+      replacement = (await newSession("Replacement Codex context")).threadId;
+      await call("session.send", { threadId: replacement, requestId: "replacement-context",
+        message: "Use no tools. Reply exactly CODEX-614." });
+      await until("replacement Codex context", async () => (await call("session.attach", { threadId: replacement })).turnStatus === "completed");
+    }
     await office.close();
     // Reproduce an old exact-turn ownership receipt after a newer turn ended.
     // The fixture has an empty prior conversation, as a refreshed Office chat can.
     const file = path.join(root, "office", "office.json");
     const data = JSON.parse(fs.readFileSync(file));
     const row = data.sessions.find(row => row.id === threadId);
+    const priorNative = row.codexThreadId;
     row.queuedInputs = { "fixture-old-queue": { turnId: first.turnId,
       binding: { nativeThreadId: row.codexThreadId }, queueId: "old-queue" } };
     row.conversationVersion = 2;
-    row.previousConversations = [{ version: 1, nativeThreadId: "00000000-0000-4000-8000-000000000099", turnIds: [] }];
+    row.previousConversations = [{ version: 1,
+      nativeThreadId: historicalQueue ? priorNative : "00000000-0000-4000-8000-000000000099",
+      turnIds: historicalQueue ? [first.turnId, second.turnId] : [] }];
+    if (historicalQueue) row.codexThreadId = data.sessions.find(row => row.id === replacement).codexThreadId;
     fs.writeFileSync(file, JSON.stringify(data));
     office = await launch("codex");
     const choose = async provider => {
@@ -288,7 +300,16 @@ stream_max_retries = 0
     };
     await choose("antigravity");
     assert(!JSON.parse(fs.readFileSync(file)).sessions.find(row => row.id === threadId).queuedInputs["fixture-old-queue"]);
+    if (historicalQueue) {
+      const restoredRow = JSON.parse(fs.readFileSync(file)).sessions.find(row => row.id === threadId);
+      assert.equal(restoredRow.codexThreadId, row.codexThreadId);
+      assert.equal(restoredRow.conversationVersion, 2);
+      assert.equal((await call("session.inspect", { threadId, includeHistory: false })).controlsAvailable, true);
+      assert.equal(prompts().length, 0);
+      log("PASS retained native conversation's terminal queue reconciled after context replacement; agy ready; no model prompt or input replay.");
+    }
     log("Old terminal queue reconciled; idle Codex retired.");
+    if (!historicalQueue) {
     await choose("codex");
     await choose("antigravity");
     const choice = () => call("session.settings.choices", { threadId, provider: "antigravity" });
@@ -310,6 +331,7 @@ stream_max_retries = 0
     assert(wire().some(row => row.event === "otherConfigAck" && row.requested === "auto" && row.current === "auto"));
     assert.equal((await call("office.runtime.status")).target.ready, true);
     log("PASS bidirectional switching, prior context, native permission ACKs, two completed ACP prompts, live Gateway.");
+    }
   } else if (thinkingOnly) {
     const { threadId } = await newSession("AGY Thinking Level fixture");
     const choice = () => call("session.settings.choices", { threadId, provider: "antigravity" });

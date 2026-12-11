@@ -546,11 +546,11 @@ class CodexOfficeStore {
   nativeQueueOutstanding(id) {
     return this.data.sessions.some(row => (id === undefined || row.id === id) && Object.keys(row.queuedInputs || {}).length > 0);
   }
-  settleQueuedTurn(row, turnId, status) {
+  settleQueuedTurn(row, turnId, status, nativeThreadId = row.codexThreadId) {
     if (!turnId || !["completed", "failed", "interrupted"].includes(status)) return false;
     let settled = false;
     for (const [requestId, queued] of Object.entries(row.queuedInputs || {})) {
-      if (queued.turnId === turnId && queued.binding?.nativeThreadId === row.codexThreadId) {
+      if (queued.turnId === turnId && queued.binding?.nativeThreadId === nativeThreadId) {
         delete row.queuedInputs[requestId]; settled = true;
       }
     }

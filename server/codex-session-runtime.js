@@ -118,14 +118,20 @@ class CodexSessionRuntime {
   async reconcileDrain() {
     for (const row of this.store.data.sessions) {
       if (!this.store.nativeQueueOutstanding(row.id)) continue;
-      const binding = row.codexThreadId;
-      const page = await this.native.call("thread/turns/list", {
-        threadId: binding, limit: 100, itemsView: "notLoaded", sortDirection: "desc",
-      });
-      if (row.codexThreadId !== binding) continue;
-      let changed = false;
-      for (const turn of page.data) changed = this.store.settleQueuedTurn(row, turn.id, turn.status) || changed;
-      if (changed) this.store.save({ durable: true });
+      // A context refresh can move the row while an older native conversation
+      // still owns a queue receipt. Reconcile the captured owner, not the row's
+      // current conversation, and keep entries with no exact turn identity.
+      const bindings = new Set(Object.values(row.queuedInputs || {})
+        .filter(queued => queued.turnId && queued.binding?.nativeThreadId)
+        .map(queued => queued.binding.nativeThreadId));
+      for (const binding of bindings) {
+        const page = await this.native.call("thread/turns/list", {
+          threadId: binding, limit: 100, itemsView: "notLoaded", sortDirection: "desc",
+        });
+        let changed = false;
+        for (const turn of page.data) changed = this.store.settleQueuedTurn(row, turn.id, turn.status, binding) || changed;
+        if (changed) this.store.save({ durable: true });
+      }
     }
   }
   hasUnsettledExecution(id) {
