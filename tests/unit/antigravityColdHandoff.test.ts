@@ -53,9 +53,15 @@ it("uses the verified suffix when it fills the byte budget before the count limi
   expect(send).toHaveBeenCalledTimes(1);
 });
 
+it.each([unknown.content, ""])("omits an unconfirmed input from a fresh handoff even when recent (%s)", async content => {
+  const { runtime, send, id, unchanged } = await chat([reply("verified"), { ...unknown, content }]);
+  await expect(runtime.send(id, "Continue", "fresh-request", [])).resolves.toMatchObject({ status: "started" });
+  const excerpt = JSON.parse(send.mock.calls[0][4].handoffContext.split("\n")[1]);
+  expect(excerpt).toEqual([{ role: "assistant", text: "verified" }]);
+  unchanged();
+});
+
 it.each([
-  ["recent uncertainty", [unknown, reply("new")], "new-request"],
-  ["an attachment-only uncertain input", [{ ...unknown, content: "" }, reply("new")], "new-request"],
   ["a retry of the old uncertain request", [unknown, ...Array(24).fill(reply("new"))], unknown.clientId],
   ["an active input", [{ ...unknown, status: "inProgress", delivery: "sending" }, ...Array(24).fill(reply("new"))], "new-request"],
 ] as const)("keeps %s from dispatching to the new backend", async (_case, items, requestId) => {

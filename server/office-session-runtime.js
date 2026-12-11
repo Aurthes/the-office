@@ -346,7 +346,7 @@ class OfficeSessionRuntime {
         const messages = [];
         try { for (const version of [...(row.runtimeHistory || []), old].reverse()) {
           messages.unshift(await this.readCold(version, id, 24));
-          if (messages.flat().length >= 24) break;
+          if (messages.flat().filter(handoff.isExcerptMessage).length >= 24) break;
         } } catch { throw handoff.unavailableContext(); }
         if (!inbox) {
           const existing = messages.flat().find(item => item.role === "user" && item.clientId === requestId);
