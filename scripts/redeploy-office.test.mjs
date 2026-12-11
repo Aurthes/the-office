@@ -8,12 +8,28 @@ import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { prepare, cleanupPolicy } from "./redeploy-office.mjs";
+import { verifyReleaseSource } from "./office-release-source.mjs";
 
 const script = fileURLToPath(new URL("./redeploy-office.mjs", import.meta.url));
 const domain = `gui/${process.getuid?.()}`;
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const mac = { skip: process.platform !== "darwin", timeout: 45_000 };
 const launch = (...args) => execFileSync("/bin/launchctl", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+
+test("release provenance preserves Git executable status across private and launchd umasks", t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "office-git-mode-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const source = path.join(root, "remote"), staged = path.join(root, "stage");
+  for (const dir of [source, staged]) {
+    fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(dir, "gradlew"), "exit 0\n");
+  }
+  fs.chmodSync(path.join(source, "gradlew"), 0o755);
+  fs.chmodSync(path.join(staged, "gradlew"), 0o700);
+  assert.doesNotThrow(() => verifyReleaseSource(source, staged));
+  fs.chmodSync(path.join(staged, "gradlew"), 0o644);
+  assert.throws(() => verifyReleaseSource(source, staged), /differs.*gradlew/);
+});
 
 test("installed Office services follow local retention policy even when a deployment plan disables cleanup", () => {
   const local = { repo: "/source", releasesDir: "/releases", keepPreviousRelease: false };

@@ -33,7 +33,8 @@ export function withMainSource(use, remote = officeOrigin) {
   }
 }
 
-// Compare bytes and executable bits against an independently obtained tree.
+// Git tracks the owner execute bit; staging and launchd may have different umasks.
+// Compare that bit and the bytes against an independently obtained tree.
 // Only the known local build/dependency outputs are outside source admission.
 export function verifyReleaseSource(source, release) {
   const generated = new Map([["node_modules", "directory"], [".next", "directory"], ["next-env.d.ts", "file"]]);
@@ -54,7 +55,7 @@ export function verifyReleaseSource(source, release) {
       }
     } else if (e.isSymbolicLink() && a.isSymbolicLink()) {
       if (fs.readlinkSync(expected) !== fs.readlinkSync(actual)) mismatch(relative);
-    } else if (!e.isFile() || !a.isFile() || (e.mode & 0o111) !== (a.mode & 0o111) ||
+    } else if (!e.isFile() || !a.isFile() || (e.mode & 0o100) !== (a.mode & 0o100) ||
       e.size !== a.size || !fs.readFileSync(expected).equals(fs.readFileSync(actual))) {
       mismatch(relative);
     }
