@@ -29,9 +29,13 @@ async function coldAntigravityHistory(directory, id, binding) {
   }
   if (resolved !== file) throw unavailableContext();
   const state = JSON.parse(await fs.readFile(file, "utf8"));
-  if (!Array.isArray(state.items) || state.items.some(item => item.status === "inProgress" || ["sending", "unknown"].includes(item.delivery))) throw unavailableContext();
+  if (!Array.isArray(state.items)) throw unavailableContext();
+  for (const item of state.items) {
+    if (item.status === "inProgress" || item.delivery === "sending") throw unavailableContext();
+    if (item.delivery === "unknown" && !(item.role === "user" && ["failed", "interrupted"].includes(item.status))) throw unavailableContext();
+  }
   return state.items
-    .filter(item => ["user", "assistant"].includes(item.role) && item.phase !== "commentary" && item.status === "completed")
+    .filter(item => ["user", "assistant"].includes(item.role) && item.phase !== "commentary" && (item.status === "completed" || item.delivery === "unknown"))
     .map(item => withColdAssets(item, binding?.workspace));
 }
 function coldAntigravityState(directory, id, binding) {

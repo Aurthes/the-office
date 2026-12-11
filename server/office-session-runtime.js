@@ -351,6 +351,7 @@ class OfficeSessionRuntime {
         if (!inbox) {
           const existing = messages.flat().find(item => item.role === "user" && item.clientId === requestId);
           if (existing) {
+            if (existing.delivery === "unknown") throw handoff.unavailableContext();
             if (existing.content !== payload[0] || JSON.stringify(existing.attachments || []) !== JSON.stringify(payload[1] || [])) throw new Error("Operation ID conflict");
             return { status: "submitted", turnId: existing.turnId };
           }

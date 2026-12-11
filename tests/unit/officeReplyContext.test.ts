@@ -19,6 +19,7 @@ it("keeps readable and historical notices out of original-user provenance", () =
   const taskId = "00000000-0000-4000-8000-000000000100";
   const current = `**From agent: worker2**\n\n[T100 · Goal](task://${taskId})\n\nKey result`;
   const legacy = `**From agent: worker2**\n\nWork on delegated Office task ${taskId}: Goal\nTask update: {}`;
+  expect(sourceOf("head", { ...user("unconfirmed", "Review this"), delivery: "unknown" })).toBeNull();
   expect(sourceOf("head", user("new", current))).toBeNull();
   expect(sourceOf("head", user("old", legacy))).toBeNull();
   expect(sourceOf("head", user("question", `[Goal](task://${taskId}) needs review`))).not.toBeNull();

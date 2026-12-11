@@ -28,6 +28,7 @@ function isTrivialQuestionSummary(summary) {
 }
 const uniqueSources = sources => [...new Map(sources.filter(source => source && !controlText(source.excerpt || "")).map(source => [sourceKey(source), source])).values()];
 function sourceOf(threadId, item) {
+  if (item.delivery === "unknown") return null;
   const text = visibleUserText(item.content || "").trim();
   return text && item.turnId && !controlText(text) ? { threadId, turnId: item.turnId, itemId: item.id.slice(item.turnId.length + 1), excerpt: clipText(text, 512).content } : null;
 }

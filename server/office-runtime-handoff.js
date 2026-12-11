@@ -21,8 +21,10 @@ function packet(sources) {
   let remaining = 12_000;
   const messages = [];
   for (const item of sources.flat().filter(item => ["user", "assistant"].includes(item.role) &&
-      item.phase !== "commentary" && item.content?.trim()).slice(-24).reverse()) {
+      item.phase !== "commentary" && (item.delivery === "unknown" || item.content?.trim())).slice(-24).reverse()) {
     if (remaining < 4) break;
+    // An uncertain input matters only if this excerpt would reach it.
+    if (item.delivery === "unknown") throw unavailableContext();
     const text = clipText(item.content, Math.min(4000, remaining)).content;
     remaining -= Buffer.byteLength(text);
     messages.unshift({ role: item.role, text });
