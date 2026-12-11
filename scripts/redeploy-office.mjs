@@ -5,8 +5,10 @@ import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { spawnSync } from "node:child_process";
+import { isDeepStrictEqual } from "node:util";
 import { fileURLToPath } from "node:url";
 import { applyCleanup } from "./cleanup-workspace.mjs";
+import { assertSourceSha, verifyReleaseSource, withMainSource } from "./office-release-source.mjs";
 
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const domain = `gui/${process.getuid?.()}`;
@@ -123,6 +125,13 @@ function unchangedSource(description) {
     if (digest(fs.readFileSync(name)) !== hash) throw new Error(`Prepared source changed: ${name}`);
   }
 }
+const launchAgents = path.join(os.homedir(), "Library/LaunchAgents");
+function installedService(service) {
+  // An alternate plist can still target the registered installed label.
+  return path.dirname(service.plist) === launchAgents ||
+    fs.existsSync(path.join(launchAgents, `${service.label}.plist`));
+}
+
 function healthURL(raw) {
   const url = new URL(raw);
   if (url.protocol !== "http:" || !["127.0.0.1", "[::1]"].includes(url.hostname) || url.username || url.password) {
@@ -187,6 +196,36 @@ export function cleanupPolicy(plan, localPolicy = () =>
   return Object.hasOwn(plan, "releaseCleanup") ? plan.releaseCleanup : localPolicy();
 }
 
+export function stageRelease(release, original, health) {
+  release = path.resolve(release);
+  original = path.resolve(original);
+  health = healthURL(health);
+  const originalBytes = fs.readFileSync(original);
+  describe(originalBytes, original);
+  const next = plist(originalBytes);
+  next.ProgramArguments[1] = path.join(release, path.relative(next.WorkingDirectory, next.ProgramArguments[1]));
+  next.WorkingDirectory = release;
+  fs.mkdirSync(release, { mode: 0o700 }); // Never overwrite an existing release.
+  let directory;
+  try {
+    const sourceSha = withMainSource(({ sha, source }) => {
+      fs.cpSync(source, release, { recursive: true, verbatimSymlinks: true });
+      verifyReleaseSource(source, release);
+      return sha;
+    });
+    directory = fs.mkdtempSync(path.join(path.dirname(release), "deploy-plan-"));
+    const candidate = path.join(directory, "candidate.plist");
+    const plan = path.join(directory, "plan.json");
+    writePlist(candidate, next);
+    json(plan, { sourceSha, services: [{ plist: original, candidate, health }] });
+    return { sourceSha, release, plan };
+  } catch (error) {
+    if (directory) fs.rmSync(directory, { recursive: true, force: true });
+    fs.rmSync(release, { recursive: true, force: true });
+    throw error;
+  }
+}
+
 export function prepare(planFile, stateDirectory = defaultState) {
   const plan = JSON.parse(fs.readFileSync(planFile, "utf8"));
   const cleanup = cleanupPolicy(plan);
@@ -228,7 +267,7 @@ export function prepare(planFile, stateDirectory = defaultState) {
   const directory = fs.mkdtempSync(path.join(stateDirectory, "deploy-"));
   fs.chmodSync(directory, 0o700);
   const label = `local.claw3d.deploy.${path.basename(directory)}`;
-  const job = { directory, label, timeout,
+  const job = { directory, label, timeout, sourceSha: plan.sourceSha,
     cleanup: cleanup ? { ...cleanup, deploymentsDir: cleanup.deploymentsDir || path.resolve(stateDirectory), releasesOnly: true } : null,
     services: services.map(({ before, after, ...row }) => {
       fs.writeFileSync(path.join(directory, `${row.index}.before.plist`), before, { mode: 0o600 });
@@ -239,6 +278,7 @@ export function prepare(planFile, stateDirectory = defaultState) {
   // The controller is copied out of the worktree and never runs inside Office.
   fs.copyFileSync(fileURLToPath(import.meta.url), path.join(directory, "controller.mjs"));
   fs.copyFileSync(fileURLToPath(new URL("./cleanup-workspace.mjs", import.meta.url)), path.join(directory, "cleanup-workspace.mjs"));
+  fs.copyFileSync(fileURLToPath(new URL("./office-release-source.mjs", import.meta.url)), path.join(directory, "office-release-source.mjs"));
   writePlist(path.join(directory, "controller.plist"), {
     Label: label, ProgramArguments: [process.execPath, path.join(directory, "controller.mjs"), "--worker", directory],
     WorkingDirectory: directory, RunAtLoad: true, KeepAlive: false,
@@ -290,12 +330,40 @@ export function snapshotNativeState(upgrade) {
   json(path.join(target, "snapshot.json"), { jobId: upgrade.jobId, takenAt: new Date().toISOString(), files, automaticDowngrade: false });
 }
 
-export async function deploy(job) {
+function unchangedNativeApplication(service, before, after) {
+  const old = plist(before), next = plist(after);
+  const binary = next.EnvironmentVariables?.CLAW3D_CODEX_BIN;
+  if (service.kind !== "gateway" || !path.isAbsolute(binary || "") ||
+      !Object.hasOwn(service.nativeUpgrade.files, path.relative(service.nativeUpgrade.runtimePrefix, binary))) {
+    throw new Error("Native upgrade must use the verified Codex runtime");
+  }
+  const env = { ...next.EnvironmentVariables };
+  delete env.CLAW3D_CODEX_BIN;
+  const oldEnv = { ...old.EnvironmentVariables };
+  delete oldEnv.CLAW3D_CODEX_BIN;
+  if (!isDeepStrictEqual({ ...old, EnvironmentVariables: oldEnv }, { ...next, EnvironmentVariables: env })) {
+    throw new Error("Native upgrade must not change Office application source or service settings");
+  }
+}
+
+export async function deploy(job, { readMain = withMainSource } = {}) {
   const result = { phase: "checking", startedAt: new Date().toISOString(), controllerPid: process.pid, services: [] };
   const leases = [], attempted = [];
   const save = () => json(path.join(job.directory, "result.json"), result);
   const bytes = (service, kind) => fs.readFileSync(path.join(job.directory, `${service.index}.${kind}.plist`));
   try {
+    const releaseServices = [];
+    for (const service of job.services) {
+      const before = bytes(service, "before"), after = bytes(service, "after");
+      if (digest(before) !== service.beforeHash || digest(after) !== service.afterHash) {
+        throw new Error("Prepared service configuration changed");
+      }
+      if (installedService(service)) {
+        if (service.nativeUpgrade) unchangedNativeApplication(service, before, after);
+        else releaseServices.push(service);
+      } else if (job.sourceSha !== undefined) releaseServices.push(service);
+    }
+    if (releaseServices.length) assertSourceSha(job.sourceSha);
     for (const service of job.services) {
       const lock = `${service.plist}.redeploy-lock`;
       try { fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, directory: job.directory }), { flag: "wx", mode: 0o600 }); }
@@ -306,6 +374,14 @@ export async function deploy(job) {
       leases.push(lock);
     }
     // All checks and backups finish while the current Office remains available.
+    if (releaseServices.length) {
+      readMain(({ sha, source }) => {
+        if (sha !== job.sourceSha) throw new Error(`Pinned sourceSha is not current GitHub main (expected ${sha})`);
+        const roots = new Set(releaseServices.map(service => plist(bytes(service, "after")).WorkingDirectory));
+        for (const root of roots) verifyReleaseSource(source, root);
+        result.sourceSha = sha;
+      });
+    }
     for (const service of job.services) {
       if (digest(fs.readFileSync(service.plist)) !== service.beforeHash) throw new Error("Concurrent service configuration change");
       unchangedSource(service.old); unchangedSource(service); verifyNativeRuntime(service.nativeUpgrade);
@@ -379,7 +455,8 @@ export async function deploy(job) {
 async function main() {
   if (process.argv.includes("--help")) {
     console.log("node scripts/redeploy-office.mjs --plan /absolute/plan.json [--state-dir /private/directory] [--wait]\n" +
-      "Plan: {services:[{plist, candidate, health}], readyTimeoutMs?:15000}. Build before deploying. macOS only.");
+      "node scripts/redeploy-office.mjs --stage /absolute/new-release --plist /absolute/installed.plist --health http://127.0.0.1:PORT/health\n" +
+      "Stage source only, then install dependencies/build before deploying. macOS only.");
     return;
   }
   if (process.platform !== "darwin") throw new Error("Office LaunchAgent redeploy requires macOS");
@@ -392,6 +469,12 @@ async function main() {
     return;
   }
   const args = process.argv.slice(2), option = name => args[args.indexOf(name) + 1];
+  if (args.includes("--stage")) {
+    const values = ["--stage", "--plist", "--health"].map(name => args.includes(name) && option(name));
+    if (values.some(value => !value || value.startsWith("--"))) throw new Error("--stage requires --plist and --health");
+    console.log(JSON.stringify(stageRelease(...values), null, 2));
+    return;
+  }
   if (!args.includes("--plan") || !option("--plan")) throw new Error("--plan is required; see --help");
   const job = prepare(path.resolve(option("--plan")), args.includes("--state-dir") ? path.resolve(option("--state-dir")) : defaultState);
   const started = launch("bootstrap", domain, path.join(job.directory, "controller.plist"));

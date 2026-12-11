@@ -400,3 +400,82 @@ test("failed native startup never automatically opens possibly migrated data wit
   assert.equal(result.phase,'recovery_failed');assert.ok(result.recoveryErrors.some(x=>x.includes('may have migrated')));assert.equal(fs.readFileSync(path.join(dir,'state_5.sqlite'),'utf8'),'migrated');assert.equal(fs.readFileSync(path.join(f.root,'snapshot/state_5.sqlite'),'utf8'),'original');assert.equal(fs.readFileSync(f.services[0].plist,'utf8'),f.oldBytes[0].toString());
   let registered=true;try{launch('print',`${domain}/${JSON.parse(execFileSync('/usr/bin/plutil',['-convert','json','-o','-',f.services[0].plist])).Label}`);}catch{registered=false;}assert.equal(registered,false);
 });
+
+test("controller admits a full fresh main tree, rejects picked or mislabeled trees, and retains rollback", mac, async t => {
+  const { deploy } = await import("./redeploy-office.mjs");
+  const { withMainSource } = await import("./office-release-source.mjs");
+  const f = await fixture(t), candidate = path.join(f.root, "new");
+  const repo = path.join(f.root, "origin");
+  fs.cpSync(candidate, repo, { recursive: true });
+  const git = (...args) => execFileSync("/usr/bin/git", ["-C", repo, ...args], { encoding: "utf8" }).trim();
+  const commit = message => {
+    git("add", ".");
+    git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", message);
+    return git("rev-parse", "HEAD");
+  };
+  git("init", "-qb", "main");
+  const older = commit("older baseline");
+  const helper = "server/full-gateway.js", picked = "server/picked.js";
+  fs.writeFileSync(path.join(repo, helper), "module.exports = 'full main';\n");
+  fs.writeFileSync(path.join(repo, picked), "module.exports = 'T735 change';\n");
+  const current = commit("full main with adjacent changes");
+  const { services } = JSON.parse(fs.readFileSync(f.planFile));
+  const readMain = use => withMainSource(use, new URL(`file://${repo}`).href);
+  const preparePinned = sourceSha => {
+    fs.writeFileSync(f.planFile, JSON.stringify({ services, sourceSha, releaseCleanup: null }));
+    return prepare(f.planFile, path.join(f.root, "jobs"));
+  };
+  const attempt = async sha => {
+    const job = preparePinned(sha);
+    const result = await deploy(job, { readMain });
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(job.directory, "result.json"))), result);
+    return result;
+  };
+  const reject = async (sha, error) => {
+    const result = await attempt(sha);
+    assert.equal(result.phase, "rejected");
+    assert.match(result.error, error);
+    assert.equal(result.sourceSha, undefined);
+    assert.deepEqual(result.services, []);
+    assert.deepEqual(fs.readFileSync(services[0].plist), f.oldBytes[0]);
+    assert.equal(await version(services[0].health), "old");
+    assert.ok(!fs.existsSync(path.join(f.root, "gateway.old.exited")));
+  };
+  // The installed path must require a pin even if a plan omits it.
+  const unpinned = preparePinned(undefined);
+  unpinned.services[0].plist = path.join(os.homedir(), "Library/LaunchAgents", `${unpinned.services[0].label}.plist`);
+  const blocked = await deploy(unpinned, { readMain: () => assert.fail("no fetch without a pin") });
+  assert.equal(blocked.phase, "rejected");
+  assert.match(blocked.error, /pinned sourceSha is required/);
+
+  await reject(older, /not current GitHub main/);
+  fs.copyFileSync(path.join(repo, picked), path.join(candidate, picked));
+  await reject(current, /differs.*full-gateway/);
+  fs.copyFileSync(path.join(repo, helper), path.join(candidate, helper));
+  fs.writeFileSync(path.join(candidate, helper), "modified but unclaimed\n");
+  await reject(current, /differs.*full-gateway/);
+  fs.copyFileSync(path.join(repo, helper), path.join(candidate, helper));
+  fs.writeFileSync(path.join(candidate, "server/extra.js"), "unexpected");
+  await reject(current, /differs.*extra/);
+  fs.unlinkSync(path.join(candidate, "server/extra.js"));
+  const entry = path.join(repo, "server/codex-office-gateway.js");
+  const goodEntry = fs.readFileSync(entry);
+  fs.writeFileSync(entry, "process.exit(1);\n");
+  const broken = commit("full main whose runtime fails");
+  fs.copyFileSync(entry, path.join(candidate, "server/codex-office-gateway.js"));
+  const rolledBack = await attempt(broken);
+  assert.equal(rolledBack.phase, "rolled_back");
+  assert.equal(rolledBack.sourceSha, broken);
+  assert.equal(rolledBack.services[0].phase, "restored");
+  assert.deepEqual(fs.readFileSync(services[0].plist), f.oldBytes[0]);
+  assert.equal(await version(services[0].health), "old");
+
+  fs.writeFileSync(entry, goodEntry);
+  const final = commit("restore healthy startup");
+  fs.copyFileSync(entry, path.join(candidate, "server/codex-office-gateway.js"));
+  fs.mkdirSync(path.join(candidate, "node_modules"));
+  const result = await attempt(final);
+  assert.equal(result.phase, "succeeded", JSON.stringify(result));
+  assert.equal(result.sourceSha, final);
+  assert.equal(await version(services[0].health), "new");
+});

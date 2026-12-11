@@ -1,6 +1,22 @@
 # Office redeploy on macOS
 
-Build and validate the candidate in a separate directory **before** redeploying.
+Installed application releases ship the complete, pinned GitHub `origin/main`
+source tree. Stage into a new directory **before** installing dependencies or
+building. The staging command only reads the installed plist. It does not start
+or stop any service.
+
+```sh
+node scripts/redeploy-office.mjs --stage /absolute/private/releases/new-gateway \
+  --plist "$HOME/Library/LaunchAgents/com.ys.claw3d.gateway.plist" \
+  --health http://127.0.0.1:18790/health
+```
+
+The command prints the full `sourceSha`, release path, and a private `plan` path.
+Run `npm ci` **in the staged release**. Gateway and Auth need no browser build.
+For Studio, install with `npm ci --include=dev` and use its existing build
+mode, including `npm run build:office` for authenticated web access. Use the matching installed plist and loopback health
+URL when staging Studio or Auth. Then pass the printed plan path to the
+controller command below.
 Never build over a running or rollback release. Keep its dependencies and build
 available until the replacement has passed acceptance.
 
@@ -23,12 +39,13 @@ Use the shared entry point instead of writing a new stop/start script:
 node scripts/redeploy-office.mjs --plan /absolute/private/deploy.json --wait
 ```
 
-The private plan lists only services that need replacing, in cutover order. A
+The private plan pins `sourceSha` and lists only services that need replacing, in cutover order. A
 frontend-only update should list only Studio. For a full update, put the gateway
 first so Studio remains available while its backend restarts:
 
 ```json
 {
+  "sourceSha": "<full GitHub main SHA printed by --stage>",
   "services": [
     {
       "plist": "/absolute/Library/LaunchAgents/local.claw3d.gateway.plist",
@@ -45,8 +62,9 @@ first so Studio remains available while its backend restarts:
 }
 ```
 
-Create candidate plists by copying the existing Office plists and updating the
-working directory and script path to the prepared release. Preserve environment,
+For a combined cutover, stage each service and combine their generated
+`services` rows only if the printed source SHAs match. The candidate plists
+point each service at its staged release. Preserve environment,
 ports, account/data directories, and tokens. Production Studio requires an
 existing `.next/BUILD_ID` and Next dependency. Plists and backups can contain
 credentials: keep them outside Git in private directories. Do not print them.
@@ -57,8 +75,14 @@ browser, ending the initiating chat, or stopping Office does not stop that job.
 No task continuation or message submission is needed for recovery.
 
 Before stopping anything, the controller locks the selected service plists,
-checks source fingerprints and existing service health, and checks for concurrent
-configuration changes. It replaces services one at a time. After `bootout`, it
+fetches current main independently from the canonical GitHub remote, and
+compares the candidate source tree with that commit before checking existing
+service health. An old pin, missing or changed source, or unexpected source
+file rejects the job. A release name or a local Git ref does not establish
+provenance. If main has advanced, stage again in a new directory. The source
+comparison excludes the local `node_modules`, `.next`, and `next-env.d.ts`
+build outputs. The existing entry point and build fingerprint checks still apply.
+The controller also checks for concurrent configuration changes. It replaces services one at a time. After `bootout`, it
 waits for **both deregistration and old PID exit** before `bootstrap`. A running
 PID and a successful loopback health response are required for readiness; the
 gateway must also return `ok: true`. Health checks reject redirects.
@@ -70,8 +94,12 @@ If any cutover fails, all attempted services are restored in reverse order,
 including the service whose stop/start failed. Each recovery has its own error
 handling and health check, so a failed recovery cannot skip another service.
 External configuration changes are reported instead of overwritten. The tool
-only accepts Office gateway/studio labels and entry points. It does not edit
-native App state, schedules, credentials, auth proxies, or tunnels.
+only accepts Office Gateway, Studio, and Auth labels and entry points. Automatic
+rollback restores the exact previous configuration and does not require the
+previous source to be current main. Managed Codex runtime upgrades keep the
+current Office application source and use their separate runtime checks.
+Application redeploys do not edit native App state, schedules, credentials, or
+tunnels.
 
 For production Studio updates, preflight carries the previous release's
 `.next/static` files into the candidate before starting it. An already-open tab
@@ -90,7 +118,9 @@ The command prints `result.json` in
 `--wait` only waits for that independent job; a caller timeout never cancels it.
 The result distinguishes `succeeded`, `rolled_back`, `rejected`, and
 `recovery_failed`; only `succeeded` exits zero with `--wait`. It records PIDs,
-cutover durations, rollback health, and errors. The one-shot controller removes
+cutover durations, rollback health, and errors. On a successful installed
+application deployment, `sourceSha` is the verified deployed commit. On a
+rolled-back job, it identifies the attempted candidate, not the restored release. The one-shot controller removes
 its own launchd registration after writing the result and releasing its locks.
 Keep the private receipt/configuration backups available for release retention;
 they are separate from the much larger disposable builds.
