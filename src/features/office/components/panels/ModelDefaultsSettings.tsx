@@ -2,11 +2,12 @@
 
 import { useEffect, useState } from "react";
 import { useUiText } from "@/lib/i18n/ui-language";
+import { FastModeToggle } from "../FastModeToggle";
 import type { SessionClient } from "../SessionControls";
 import type { SettingsModel } from "../SessionSettings";
 import type { OfficeRuntimeProvider } from "../OfficeRuntimeSwitch";
 
-type ModelPair = { model: string; effort: string };
+type ModelPair = { model: string; effort: string; fastMode?: boolean };
 export type ModelDefaults = {
   leadership: ModelPair;
   others: ModelPair;
@@ -52,7 +53,8 @@ export function ModelDefaultsSettings({ client, connected, provider }: {
 
   const models = loaded?.models ?? [];
   const dirty = draft && loaded && groups.some(([group]) =>
-    draft[group].model !== loaded[group].model || draft[group].effort !== loaded[group].effort,
+    draft[group].model !== loaded[group].model || draft[group].effort !== loaded[group].effort ||
+    Boolean(draft[group].fastMode) !== Boolean(loaded[group].fastMode),
   );
   const valid = draft && groups.every(([group]) => {
     const { model, effort } = draft[group];
@@ -65,7 +67,14 @@ export function ModelDefaultsSettings({ client, connected, provider }: {
     setError("");
     setNotice("");
     try {
-      const values = await client.call("office.modelDefaults.update", { provider, ...draft }) as ModelDefaultsChoices;
+      const selection = ({ model, effort, fastMode }: ModelPair) => {
+        if (agy) return { model, effort };
+        const supported = models.find(option => option.id === model)?.fastSupported === true;
+        return { model, effort, fastMode: supported && fastMode === true };
+      };
+      const values = await client.call("office.modelDefaults.update", {
+        provider, leadership: selection(draft.leadership), others: selection(draft.others),
+      }) as ModelDefaultsChoices;
       setLoaded(values);
       setDraft({ leadership: values.leadership, others: values.others });
       setNotice("Saved for next turn");
@@ -93,7 +102,9 @@ export function ModelDefaultsSettings({ client, connected, provider }: {
               if (!next?.efforts.length) return;
               const modelDefault = next.defaultEffort && next.efforts.includes(next.defaultEffort) ? next.defaultEffort : next.efforts[0];
               const effort = next.efforts.includes(pair.effort) ? pair.effort : modelDefault;
-              setDraft({ ...draft, [group]: { model: next.id, effort } });
+              const selection: ModelPair = { model: next.id, effort };
+              if (!agy && model?.fastSupported === true && next.fastSupported === true && pair.fastMode === true) selection.fastMode = true;
+              setDraft({ ...draft, [group]: selection });
               setNotice("");
             }}>
               {!model ? <option value={pair.model}>{pair.model}</option> : null}
@@ -109,6 +120,10 @@ export function ModelDefaultsSettings({ client, connected, provider }: {
               {model?.efforts.map(effort => <option key={effort} value={effort}>{model.effortNames?.[effort] ?? t(effort)}</option>)}
             </select>
           </label>
+          {!agy && model?.fastSupported === true ? <FastModeToggle checked={pair.fastMode === true} onChange={fastMode => {
+            setDraft({ ...draft, [group]: { ...pair, fastMode } });
+            setNotice("");
+          }} /> : null}
         </fieldset>;
       })}
       <button type="submit" disabled={!connected || !dirty || !valid || busy} className="min-h-10 justify-self-start rounded-lg border border-cyan-300/40 px-4 text-sm text-cyan-100 disabled:opacity-45">{t(busy ? "Saving…" : "Save")}</button>

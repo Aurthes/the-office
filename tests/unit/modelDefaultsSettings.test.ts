@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from "react";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ModelDefaultsSettings, type ModelDefaults } from "@/features/office/components/panels/ModelDefaultsSettings";
 import { SettingsPanel } from "@/features/office/components/panels/SettingsPanel";
@@ -10,7 +10,7 @@ afterEach(cleanup);
 
 const astra = "gpt-6.3-astra";
 const models = [
-  { id: astra, name: "GPT-6.3 Astra", efforts: ["medium", "high"], defaultEffort: "medium" },
+  { id: astra, fastSupported: true, name: "GPT-6.3 Astra", efforts: ["medium", "high"], defaultEffort: "medium" },
   { id: "other", name: "Other model", efforts: ["low", "xhigh"], defaultEffort: "low" },
 ];
 const defaults: ModelDefaults = {
@@ -52,14 +52,25 @@ describe("Studio model defaults", () => {
     const others = within(screen.getByRole("group", { name: "Everyone else" }));
     expect(leadership.getByLabelText("Reasoning effort")).toHaveValue("high");
     expect(others.getByLabelText("Reasoning effort")).toHaveValue("medium");
+    const fast = { name: /Fast.*Uses more quota/ };
+    expect(leadership.getByRole("checkbox", fast)).not.toBeChecked();
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    fireEvent.click(leadership.getByRole("checkbox", fast));
+    expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
+    expect(others.getByRole("checkbox", fast)).not.toBeChecked();
+    fireEvent.click(others.getByRole("checkbox", fast));
     fireEvent.change(leadership.getByLabelText("Reasoning effort"), { target: { value: "medium" } });
+    fireEvent.change(others.getByLabelText("Model"), { target: { value: "other" } });
+    expect(others.queryByRole("checkbox", fast)).toBeNull();
+    fireEvent.change(others.getByLabelText("Model"), { target: { value: astra } });
+    expect(others.getByRole("checkbox", fast)).not.toBeChecked();
     fireEvent.change(others.getByLabelText("Model"), { target: { value: "other" } });
     expect(others.getByLabelText("Reasoning effort")).toHaveValue("low");
     fireEvent.change(others.getByLabelText("Reasoning effort"), { target: { value: "xhigh" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
     expect(call).toHaveBeenCalledWith("office.modelDefaults.update", {
-      provider: "codex", leadership: { model: astra, effort: "medium" }, others: { model: "other", effort: "xhigh" },
+      provider: "codex", leadership: { model: astra, effort: "medium", fastMode: true }, others: { model: "other", effort: "xhigh", fastMode: false },
     });
     await screen.findByText("Saved for next turn", { selector: "section p" });
     // The session stream advances settingsRevision when the Gateway resolves new defaults.
@@ -79,7 +90,7 @@ describe("Studio model defaults", () => {
       leadership: { model: neon, effort: "high" },
       others: { model: neon, effort: "medium" },
       models: [
-        { id: neon, name: "Neon", efforts: ["medium", "high"] },
+        { id: neon, fastSupported: true, name: "Neon", efforts: ["medium", "high"] },
         { id: "carbon", name: "Carbon", efforts: ["low"], defaultEffort: "low" },
       ],
     };
@@ -101,6 +112,7 @@ describe("Studio model defaults", () => {
     expect(screen.getByRole("tab", { name: "Antigravity" })).toHaveAttribute("aria-selected", "true");
     const group = await others();
     expect(call).toHaveBeenCalledWith("office.modelDefaults.get", { provider: "antigravity" });
+    expect(group.queryByRole("checkbox")).toBeNull();
     expect(group.queryByRole("option", { name: "Other model" })).toBeNull();
     expect(group.getByLabelText("Thinking Level")).toHaveValue("medium");
     fireEvent.change(group.getByLabelText("Model"), { target: { value: "carbon" } });
@@ -146,6 +158,38 @@ describe("Studio model defaults", () => {
     expect(screen.getByLabelText("Thinking Level")).toHaveValue("high");
   });
 
+  it("pins Fast on and off, then resets to inherited speed for the next turn", async () => {
+    const target = { provider: "codex", ready: true, revision: 7 };
+    let override: boolean | undefined;
+    const call = vi.fn(async (method: string, params: unknown) => {
+      if (method === "session.settings.update") {
+        override = (params as { settings: { fastMode?: boolean } }).settings.fastMode;
+        return {};
+      }
+      return {
+        ...target, models, modelAvailable: true, accessModes: [], modelOverride: override !== undefined,
+        current: { ...defaults.others, fastMode: override }, effective: defaults.others, defaults: defaults.others,
+      };
+    });
+    render(React.createElement(SessionSettings, {
+      client: { call }, threadId: "agent", target, active: true, disabled: false, initialPanel: "model",
+    }));
+    const toggle = await screen.findByRole("checkbox", { name: /Fast.*Uses more quota/ });
+    expect(toggle).not.toBeChecked();
+    const request = { provider: "codex", threadId: "agent", targetRevision: 7 };
+    for (const fastMode of [true, false, true]) {
+      fireEvent.click(toggle);
+      expect(call).toHaveBeenCalledWith("session.settings.update", { ...request, settings: { fastMode } });
+      await waitFor(() => expect((toggle as HTMLInputElement).checked).toBe(fastMode));
+      expect(screen.getByText("Personal override")).toBeVisible();
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Reset to default" }));
+    expect(call).toHaveBeenCalledWith("session.settings.update", { ...request, settings: { resetModelDefaults: true } });
+    await screen.findByText("Using group default");
+    expect(toggle).not.toBeChecked();
+    expect(screen.getByRole("status")).toHaveTextContent("The current turn keeps its settings.");
+  });
+
   it("shows a personal override and resets only the Codex model and effort pair", async () => {
     let modelOverride = false;
     let current = { ...defaults.others, accessMode, queueMode: "queue" };
@@ -171,6 +215,7 @@ describe("Studio model defaults", () => {
     expect(screen.queryByRole("button", { name: "Reset to default" })).toBeNull();
     fireEvent.change(screen.getByLabelText("Select model"), { target: { value: "other" } });
     const reset = await screen.findByRole("button", { name: "Reset to default" });
+    expect(screen.queryByRole("checkbox", { name: /Fast/ })).toBeNull();
     expect(screen.getByLabelText("Reasoning effort")).toHaveValue("low");
     expect(screen.getByText("Personal override")).toBeVisible();
     expect(call).toHaveBeenCalledWith("session.settings.update", {
@@ -178,6 +223,7 @@ describe("Studio model defaults", () => {
     });
     view.rerender(React.createElement(SessionSettings, { ...props, target: { ...target, provider: "antigravity" } }));
     await screen.findByLabelText("Thinking Level");
+    expect(screen.queryByRole("checkbox", { name: /Fast/ })).toBeNull();
     expect(screen.getByRole("button", { name: "Reset to default" })).toBeVisible();
     view.rerender(React.createElement(SessionSettings, { ...props, target }));
     expect(reset).not.toBeInTheDocument();
