@@ -2392,6 +2392,7 @@ export const ZH_CN: Record<string, string> = {
   "Model": "模型",
   "Select model": "选择模型",
   "Reasoning effort": "推理强度",
+  "Uses more quota": "消耗更多额度",
   "Codex defaults": "Codex 默认设置",
   "CEO and department Heads": "CEO 和部门负责人",
   "Everyone else": "其他所有成员",

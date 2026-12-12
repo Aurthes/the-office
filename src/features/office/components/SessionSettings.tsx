@@ -1,17 +1,19 @@
 "use client";
 import { useEffect, useState, type ReactNode } from "react";
+import { FastModeToggle } from "./FastModeToggle";
 import { ChevronDown } from "lucide-react";
 import type { SessionClient } from "./SessionControls";
 import { useUiText } from "@/lib/i18n/ui-language";
 
 export type QueueMode = "queue" | "steer";
-type ChatSettings = { model: string | null; effort: string | null; accessMode: string | null; queueMode?: QueueMode | null };
+type ChatSettings = { fastMode?: boolean; model: string | null; effort: string | null; accessMode: string | null; queueMode?: QueueMode | null };
 export type SettingsTarget = { provider: string; ready: boolean; revision?: string | number };
 type QueueModeOption = { id: QueueMode; name: string; description?: string | null; allowed: boolean };
 export type SettingsModel = {
   id: string;
   name: string;
   efforts: string[];
+  fastSupported?: boolean;
   effortNames?: Record<string, string>;
   defaultEffort: string | null;
 };
@@ -19,7 +21,7 @@ type Choices = SettingsTarget & { models: SettingsModel[];
   modelOverride?: boolean;
   accessModes: { id: string; name: string; description?: string | null; allowed: boolean }[];
   queueModes?: QueueModeOption[];
-  current: ChatSettings; effective: ChatSettings; defaults: Pick<ChatSettings, "model" | "accessMode" | "queueMode"> & { effort?: string | null };
+  current: ChatSettings; effective: ChatSettings; defaults: Pick<ChatSettings, "fastMode" | "model" | "accessMode" | "queueMode"> & { effort?: string | null };
   modelAvailable: boolean; accessAvailable: boolean; queueModeAvailable?: boolean; nativeMode?: string | null };
 const empty: ChatSettings = { model: null, effort: null, accessMode: null, queueMode: null };
 const defaultQueueModes: QueueModeOption[] = [
@@ -65,7 +67,7 @@ export function SessionSettings({ client, threadId, target, revision, disabled, 
     return () => { stopped = true; };
   }, [client, threadId, provider, ready, connected, key, targetRevision, revision, attempt]);
   const update = async (settings: Partial<ChatSettings> & { confirmFullAccess?: boolean; resetModelDefaults?: true }) => {
-    const unavailable = (settings.model !== undefined || settings.effort !== undefined) && !choices?.modelAvailable
+    const unavailable = (settings.model !== undefined || settings.effort !== undefined || settings.fastMode !== undefined) && !choices?.modelAvailable
       || settings.resetModelDefaults && (choices?.modelOverride !== true || !connected)
       || settings.accessMode !== undefined && !choices?.accessAvailable
       || settings.queueMode !== undefined && !choices?.queueModeAvailable;
@@ -164,6 +166,10 @@ export function SessionSettings({ client, threadId, target, revision, disabled, 
         {!effort || !model?.efforts.includes(effort) ? <option value={effort || ""} disabled>{effort ? effortName(effort) : t(agy ? "Backend default" : "Default")}</option> : null}
         {model?.efforts.map(value => <option key={value} value={value}>{effortName(value)}</option>)}
       </select></label> : null}
+      {provider === "codex" && model?.fastSupported === true ? <FastModeToggle
+        checked={saved.fastMode === true} disabled={modelBlocked || !connected}
+        onChange={fastMode => void update({ fastMode })}
+      /> : null}
       {supportsInheritance ? <div className="col-span-full flex flex-wrap items-center justify-between gap-2 text-xs text-white/65">
         <span>{t(choices?.modelOverride ? "Personal override" : "Using group default")}</span>
         {choices?.modelOverride ? <button type="button" disabled={disabled || busy || !connected} onClick={() => void update({ resetModelDefaults: true })} className="min-h-10 rounded-lg border border-white/15 px-3 text-white/85 disabled:opacity-45">
