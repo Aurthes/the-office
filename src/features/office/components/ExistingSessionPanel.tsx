@@ -8,7 +8,7 @@ import type { CharacterMode } from "@/features/ring-ship/DuckCharacterPanel";
 import type { AgentAvatarProfile } from "@/lib/avatars/profile";
 import type { CompanyProject } from "@/features/retro-office/core/companyLayout";
 import type { SessionVoiceController } from "./useSessionVoice";
-import { SessionControls, type LiveSessionItem, type SessionClient, type ReplySource } from "./SessionControls";
+import { SessionControls, type LiveSessionItem, type SessionClient } from "./SessionControls";
 import { SessionPreviewContext } from "./SessionPreviewContext";
 import { LibraryContext } from "./SaveToLibrary";
 import { SessionLibrary, sessionDepartment } from "./SessionLibrary";
@@ -97,8 +97,6 @@ export function ExistingSessionPanel({ client, threadId, active = true, onReturn
   onExternalReceipt?: (threadId: string, clientId: string) => void;
 }) {
   const t = useUiText();
-  const [questionTarget, setQuestionTarget] = useState<{ ownerId: string; target: MessageSearchTarget } | null>(null);
-  const shownMessageTarget = messageTarget || (questionTarget?.ownerId === threadId ? questionTarget.target : null);
 
   const [stateTarget, setStateTarget] = useState<{ ownerId: string; request: number } | null>(null);
   const refreshReturn = useRef<string | null>(null);
@@ -161,9 +159,9 @@ export function ExistingSessionPanel({ client, threadId, active = true, onReturn
   const settingsTarget = liveSettingsTarget?.client === client ? liveSettingsTarget.target : data?.settingsTarget;
   useLayoutEffect(() => {
     pendingCommand.current = null;
-  }, [client, threadId, active, connected, shownMessageTarget, visibleVersion, data?.controlsAvailable, data?.terminalAvailable]);
+  }, [client, threadId, active, connected, messageTarget, visibleVersion, data?.controlsAvailable, data?.terminalAvailable]);
   const runShell = useCallback((command: string) => {
-    if (!active || !connected || shownMessageTarget || data?.id !== threadId || !data.terminalAvailable) {
+    if (!active || !connected || messageTarget || data?.id !== threadId || !data.terminalAvailable) {
       setError(t("Terminal unavailable")); return;
     }
     if (pendingCommand.current) return;
@@ -178,24 +176,11 @@ export function ExistingSessionPanel({ client, threadId, active = true, onReturn
     pendingCommand.current = request; setCommandRequest(request);
     setWorkspaceView(previous => ({ tab: "terminal", sequence: (previous?.sequence || 0) + 1 }));
     setWorkspaceOpen(true); onOpenWorkspace?.();
-  }, [active, connected, shownMessageTarget, data, threadId, t, onOpenWorkspace]);
+  }, [active, connected, messageTarget, data, threadId, t, onOpenWorkspace]);
   const scroll = useRef<HTMLDivElement>(null);
   const transcriptContent = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
   const lastTop = useRef(0);
-  const sourceScroll = useRef<{ ownerId: string; top: number; following: boolean } | null>(null);
-  const openQuestion = useCallback((source: ReplySource) => {
-    sourceScroll.current = { ownerId: threadId, top: scroll.current?.scrollTop || 0, following: follow.current };
-    follow.current = false;
-    setQuestionTarget({ ownerId: threadId, target: { ...source, messageId: `${source.turnId}:${source.itemId}`, name: t("Original message"), project: "", archived: false, snippet: source.excerpt, snippetMatchRange: { start: 0, end: 0 }, requestId: crypto.randomUUID() } });
-  }, [t, threadId]);
-  useLayoutEffect(() => {
-    const saved = sourceScroll.current;
-    if (shownMessageTarget || !saved) return;
-    if (saved.ownerId === threadId && scroll.current) { scroll.current.scrollTop = saved.top; lastTop.current = saved.top; follow.current = saved.following; }
-    sourceScroll.current = null;
-  }, [shownMessageTarget, threadId]);
-
   const touchY = useRef(0);
   const anchor = useRef<{ height: number; top: number } | null>(null);
   const load = useRef<((mode: LoadMode) => Promise<void>) | null>(null);
@@ -233,7 +218,7 @@ export function ExistingSessionPanel({ client, threadId, active = true, onReturn
 
   const syncScroll = useCallback(() => {
     const node = scroll.current;
-    if (!active || shownMessageTarget || !node?.clientHeight || !loaded) return;
+    if (!active || messageTarget || !node?.clientHeight || !loaded) return;
     if (follow.current) node.scrollTop = bottom(node);
     else if (anchor.current) {
       node.scrollTop = anchor.current.top + node.scrollHeight - anchor.current.height;
@@ -241,7 +226,7 @@ export function ExistingSessionPanel({ client, threadId, active = true, onReturn
     anchor.current = null;
     lastTop.current = node.scrollTop;
     setShowLatest(!follow.current && bottom(node) - node.scrollTop > BOTTOM_TOLERANCE);
-  }, [active, loaded, shownMessageTarget]);
+  }, [active, loaded, messageTarget]);
 
   useLayoutEffect(() => {
     syncScroll();
@@ -438,8 +423,8 @@ export function ExistingSessionPanel({ client, threadId, active = true, onReturn
     setCharacterMode(mode);
   };
   return <SessionSubagents key={threadId} client={client} threadId={threadId} enabled={subagentDiscovery}><LibraryContext.Provider value={{ departmentId: sessionDepartment(threadId, organization, gateway), scope: `${gateway}:${threadId}`, saved: librarySaved, inFlight: libraryInFlight, open: () => { setLibraryRequest(n=>n+1); setWorkspaceOpen(true); onOpenWorkspace?.(); } }}><SessionPreviewContext.Provider value={openPreview}><section className="session-panel relative flex min-h-0 min-w-0 flex-1 flex-col text-white" aria-label={data?.runtimeLabel ? `${data.runtimeLabel} session` : t("Codex session")}>
-    {shownMessageTarget ? <SessionMessageLocation client={client} target={shownMessageTarget} onClose={messageTarget && onCloseMessage ? onCloseMessage : () => setQuestionTarget(null)} headerStart={headerStart} /> : null}
-    <div inert={Boolean(shownMessageTarget) || refreshOpen} aria-hidden={Boolean(shownMessageTarget) || refreshOpen} className="flex min-h-0 flex-1 flex-col">
+    {messageTarget ? <SessionMessageLocation client={client} target={messageTarget} onClose={onCloseMessage ?? (() => {})} headerStart={headerStart} /> : null}
+    <div inert={Boolean(messageTarget) || refreshOpen} aria-hidden={Boolean(messageTarget) || refreshOpen} className="flex min-h-0 flex-1 flex-col">
     <header className="session-panel-header flex shrink-0 items-center gap-2 border-b border-white/10 px-3 py-2">
       {headerStart}
       <div className="min-w-0 flex-1">
@@ -490,7 +475,7 @@ export function ExistingSessionPanel({ client, threadId, active = true, onReturn
     {error ? <p role="alert" className="p-3 text-xs text-amber-200">{t(error)} <button onClick={() => void load.current?.(failedMode.current)} className="underline">{t("Retry")}</button></p> : null}
     <div className="relative flex min-h-0 flex-1 flex-col">
     <div ref={scroll} aria-label={t("Session history")} onScroll={event => {
-      if (!active || shownMessageTarget || !event.currentTarget.clientHeight) return;
+      if (!active || messageTarget || !event.currentTarget.clientHeight) return;
       const node = event.currentTarget;
       const end = bottom(node);
       const top = Math.min(end, Math.max(0, node.scrollTop));
@@ -517,13 +502,13 @@ export function ExistingSessionPanel({ client, threadId, active = true, onReturn
       {loaded && messages.length === 0 && activeInboxIds.size === 0 ? <p className="text-center text-xs text-white/50">{t("No chat text on this page (tool activity omitted).")}{olderCursor ? t("Scroll up or use the button above to load older messages.") : ""}</p> : null}
       {retired.map((segment, index) => <div key={segment.version} data-history-version={segment.version} className="space-y-3">
         <SessionVoiceHistory messages={segment.messages} currentBoundaryId={null} currentCallId={null} />
-        <SessionTranscript runtimeLabel={runtimeLabel} messages={segment.messages} onOpenQuestion={openQuestion} />
+        <SessionTranscript runtimeLabel={runtimeLabel} messages={segment.messages} />
         <p className="border-y border-white/10 py-2 text-center text-[10px] text-white/45" aria-label={t("Context refreshed")}>
           {t("Context refreshed")} · v{segment.version} → v{retired[index + 1]?.version ?? visibleVersion} · {t("Earlier messages are read-only and are not in the current model context")}
         </p>
       </div>)}
       <SessionVoiceHistory messages={messages} currentBoundaryId={voice?.threadId === threadId && voice.visible ? voice.boundaryId : null} currentCallId={voice?.threadId === threadId && voice.visible ? voice.nativeCallId : null} />
-      <SessionTranscript runtimeLabel={runtimeLabel} onRunShell={active && connected && data?.id === threadId && data.terminalAvailable ? runShell : undefined} messages={transcriptMessages} activeTurnId={activeTurnId} recoveryStatus={recoveryStatus} workActivity={workActivity} onForkFrom={onFork && nativeTools ? lastTurnId => onFork(undefined, lastTurnId) : undefined} forkDisabled={forkDisabled || !data?.controlsAvailable} onOpenQuestion={openQuestion} />
+      <SessionTranscript runtimeLabel={runtimeLabel} onRunShell={active && connected && data?.id === threadId && data.terminalAvailable ? runShell : undefined} messages={transcriptMessages} activeTurnId={activeTurnId} recoveryStatus={recoveryStatus} workActivity={workActivity} onForkFrom={onFork && nativeTools ? lastTurnId => onFork(undefined, lastTurnId) : undefined} forkDisabled={forkDisabled || !data?.controlsAvailable} />
       {data?.capabilities?.queue !== false ? <SessionInbox key={threadId} client={client} threadId={threadId} nativeClientIds={nativeClientIds} onOwnedIds={onInboxOwnedIds} /> : null}
       </div>
     </div>
@@ -533,10 +518,10 @@ export function ExistingSessionPanel({ client, threadId, active = true, onReturn
     }} className="absolute bottom-3 left-1/2 z-10 min-h-10 -translate-x-1/2 rounded-full border border-white/20 bg-[#243346] px-4 text-xs text-white shadow-xl hover:bg-[#30445c]">{t("↓ Latest messages")}</button> : null}
     </div>
     {data?.runtime === "office" && nativeTools ? <OfficeCodexAccount client={client} quiet /> : null}
-    {data?.id === threadId && (data.runtime === "office" || data.controlsAvailable) ? <SessionControls key={threadId} active={active && !shownMessageTarget} client={client} threadId={threadId} runtimeLabel={data.runtimeLabel} settingsTarget={settingsTarget} connected={connected} canRefresh={canRefresh} onItems={onLiveItems} onHistorySync={onHistorySync} onHistoryReset={onHistoryReset} onActiveTurnChange={setActiveTurnId} onRecoveryChange={setRecoveryStatus} onWorkActivityChange={setWorkActivity} onSendState={onSendState} refreshIntent={nextIntent} onRefreshIntentConsumed={() => setNextTopic(null)} voice={voice} onOpenThread={onOpenThread} onFork={onFork} onRenamed={name => { setData(previous => previous ? { ...previous, name } : previous); onSessionRenamed?.(name); }} /> : data?.id === threadId && settingsTarget ? <div className="border-t border-white/10 p-3"><SessionSettings client={client} threadId={threadId} target={settingsTarget} connected={connected} disabled={!connected} active={false} /></div> : null}
+    {data?.id === threadId && (data.runtime === "office" || data.controlsAvailable) ? <SessionControls key={threadId} active={active && !messageTarget} client={client} threadId={threadId} runtimeLabel={data.runtimeLabel} settingsTarget={settingsTarget} connected={connected} canRefresh={canRefresh} onItems={onLiveItems} onHistorySync={onHistorySync} onHistoryReset={onHistoryReset} onActiveTurnChange={setActiveTurnId} onRecoveryChange={setRecoveryStatus} onWorkActivityChange={setWorkActivity} onSendState={onSendState} refreshIntent={nextIntent} onRefreshIntentConsumed={() => setNextTopic(null)} voice={voice} onOpenThread={onOpenThread} onFork={onFork} onRenamed={name => { setData(previous => previous ? { ...previous, name } : previous); onSessionRenamed?.(name); }} /> : data?.id === threadId && settingsTarget ? <div className="border-t border-white/10 p-3"><SessionSettings client={client} threadId={threadId} target={settingsTarget} connected={connected} disabled={!connected} active={false} /></div> : null}
     </div>
     {workspaceOpen ? <SessionListDivider pane="workspace" /> : null}
-    {workspaceOpen ? <SessionWorkspace commandRequest={commandRequest} viewRequest={workspaceView} stateRequest={stateRequest} onAgentStateSaved={() => { if (owner.current === threadId && refreshReturn.current === threadId) { refreshReturn.current = null; setRefreshOpen(true); } }} libraryRequest={libraryRequest} key={`${gateway}:${threadId}`} noteAgents={noteAgents} gateway={gateway} connected={connected} library={<SessionLibrary threadId={threadId} organization={organization} gateway={gateway} />} toolbox={<SessionToolbox gateway={gateway} threadId={threadId} organization={organization} />} taskProgress={taskProgress} progressRequest={progressRequest} active={active && !shownMessageTarget} client={client} threadId={threadId} asset={previewAsset} terminalAvailable={data?.terminalAvailable ?? false} nativeViews={nativeTools}
+    {workspaceOpen ? <SessionWorkspace commandRequest={commandRequest} viewRequest={workspaceView} stateRequest={stateRequest} onAgentStateSaved={() => { if (owner.current === threadId && refreshReturn.current === threadId) { refreshReturn.current = null; setRefreshOpen(true); } }} libraryRequest={libraryRequest} key={`${gateway}:${threadId}`} noteAgents={noteAgents} gateway={gateway} connected={connected} library={<SessionLibrary threadId={threadId} organization={organization} gateway={gateway} />} toolbox={<SessionToolbox gateway={gateway} threadId={threadId} organization={organization} />} taskProgress={taskProgress} progressRequest={progressRequest} active={active && !messageTarget} client={client} threadId={threadId} asset={previewAsset} terminalAvailable={data?.terminalAvailable ?? false} nativeViews={nativeTools}
       assets={[...new Map(messages.flatMap(message => message.assets || []).map(asset => [asset.url, asset])).values()].slice(-40)}
       onSelectAsset={setPreviewAsset} onRefreshSession={canRefresh ? () => setRefreshOpen(true) : undefined} onClose={() => { pendingCommand.current?.cancel(); refreshReturn.current = null; setWorkspaceOpen(false); setWorkspaceView(null); }} /> : null}
     </div>

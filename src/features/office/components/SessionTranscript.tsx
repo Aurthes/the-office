@@ -1,7 +1,8 @@
 "use client";
-import { memo, useState } from "react";
+import { memo, useContext, useState } from "react";
 import { GitFork } from "lucide-react";
-import type { LiveSessionItem, ReplySource, ReplyContext, WorkActivity } from "./SessionControls";
+import type { LiveSessionItem, ReplyContext, WorkActivity } from "./SessionControls";
+import { SessionTaskContext } from "./SessionTaskContext";
 import { SessionMarkdown } from "./SessionMarkdown";
 import { useUiText } from "@/lib/i18n/ui-language";
 import { latestProgress } from "@/lib/office/work-progress";
@@ -16,19 +17,22 @@ const MessageTime = memo(function MessageTime({ timestamp }: { timestamp?: numbe
   </time>;
 });
 
-function ReplyHeading({ context, onOpenSource }: { context?: ReplyContext; onOpenSource?: (source: ReplySource) => void }) {
-  const t = useUiText();
-  const questions = context?.questions || [];
-  const sourceLinks = (sources: ReplySource[]) => sources.map((source, index) => <button type="button" key={`${source.threadId}:${source.turnId}:${source.itemId}`} disabled={!onOpenSource} onClick={() => onOpenSource?.(source)} className="block max-w-full truncate text-left text-teal-200/80 underline decoration-teal-400/30 underline-offset-2 hover:text-teal-100 disabled:text-slate-400" title={source.excerpt}>{t("Original message")}{sources.length > 1 ? ` ${index + 1}` : ""}</button>);
-  return <div className="mb-2 space-y-1 border-l-2 border-teal-400/40 pl-2 text-xs text-slate-400" aria-label={t("Answering")}>
-    {questions.map(question => <div key={question.id} data-question-id={question.id}>
-      {question.parents?.length ? <p className="break-words text-[10px] text-slate-500">{question.parents.map(parent => parent.summary).join(" › ")}</p> : null}
-      <p className="break-words font-medium text-teal-100">{question.summary}</p>
-      {sourceLinks(question.sources)}
-    </div>)}
-    {!questions.length ? <><p>{t("Question not identified")}</p>{sourceLinks(context?.sources || [])}</> : null}
-    {context?.taskTitle ? <p className="truncate" title={context.taskTitle}>{t("Task")}: {context.taskTitle}{context.phaseTitle ? ` · ${context.phaseTitle}` : ""}</p> : null}
-  </div>;
+function replyTask(context?: ReplyContext) {
+  if (context?.taskId) return context;
+  // Handoff replies can carry the task only on the delivery notice.
+  const notices = context?.deliveries;
+  const task = notices?.find(notice => notice.taskId);
+  if (task && !notices?.some(notice => notice.taskId && notice.taskId !== task.taskId)) return task;
+}
+
+function ReplyTaskLink({ task }: { task?: Pick<ReplyContext, "taskId" | "taskTitle"> }) {
+  const t = useUiText(), openTask = useContext(SessionTaskContext);
+  const id = task?.taskId;
+  if (!id || !openTask) return null;
+  return <button type="button" onClick={() => openTask(id)} title={t("Open task details")}
+    className="mb-1 block max-w-full truncate text-left text-xs text-sky-200 underline underline-offset-2 hover:text-sky-100">
+    {task.taskTitle?.trim() || t("Open task details")}
+  </button>;
 }
 
 const MessageBody = memo(function MessageBody({ message, truncatedLabel, onRunShell }: { onRunShell?: (command: string) => void; message: LiveSessionItem; truncatedLabel: string }) {
@@ -91,15 +95,6 @@ function ToolCalls({ items }: { items: LiveSessionItem[] }) {
   </details>;
 }
 
-// Group by semantic Q/step and exact provenance, never by prompt or title.
-function replyOrigin(context?: ReplyContext) {
-  const questions = context?.questions;
-  if (!questions?.length || questions.some(question => !question.id || !question.sources.length)) return null;
-  return JSON.stringify([context?.taskId, context?.phaseId, questions.map(question => JSON.stringify([question.id,
-    question.sources.map(source => `${source.threadId}:${source.turnId}:${source.itemId}`).sort(),
-  ])).sort()]);
-}
-
 const completedAction: Record<string, string> = {
   "Checking working directory": "Checked working directory",
   "Checking types": "Checked types", "Checking code style": "Checked code style", "Inspecting files": "Inspected files", "Reading a web page": "Read web pages",
@@ -117,7 +112,7 @@ const completedAction: Record<string, string> = {
   "Updating question context": "Updated question context", "Using a tool": "Used tools", "Using an Office tool": "Used Office tools", "Running Office tool": "Ran Office tools",
 };
 
-function WorkProcess({ items, defaultOpen, highlightedMessageId, onOpenQuestion, recoveryStatus, activity, isCurrent, onRunShell }: { onRunShell?: (command: string) => void; isCurrent: boolean; activity?: WorkActivity | null; items: LiveSessionItem[]; defaultOpen: boolean; recoveryStatus?: string | null; highlightedMessageId?: string; onOpenQuestion?: (source: ReplySource) => void }) {
+function WorkProcess({ items, defaultOpen, highlightedMessageId, recoveryStatus, activity, isCurrent, onRunShell }: { onRunShell?: (command: string) => void; isCurrent: boolean; activity?: WorkActivity | null; items: LiveSessionItem[]; defaultOpen: boolean; recoveryStatus?: string | null; highlightedMessageId?: string }) {
   const t = useUiText();
   const [open, setOpen] = useState(defaultOpen);
   const latestFinished = [...items].reverse().find(item => item.status === "completed" && item.workSummary && completedAction[item.workSummary.key]);
@@ -131,15 +126,15 @@ function WorkProcess({ items, defaultOpen, highlightedMessageId, onOpenQuestion,
   const actionTarget = lastAction?.target || activity?.target;
   const action = activity && (activity.key !== "Working on the response" || !report || lastAction) ? activity.text || `${t(actionLabel!)}${actionTarget ? ` · ${actionTarget}` : ""}` : null;
   const line = [report ? `${t(sourceLabel!)}: ${report.text}` : null, completed || action, (activity?.parallel || 0) > 1 ? t("{count} actions in progress", { count: activity!.parallel! }) : null].filter(Boolean).join(" · ");
-  const blocks: ({ message: LiveSessionItem; showOrigin: boolean; separator: boolean } | { tools: LiveSessionItem[] })[] = [];
-  let previousOrigin: string | null = null, hasMessage = false;
+  const blocks: ({ message: LiveSessionItem; task?: ReturnType<typeof replyTask> } | { tools: LiveSessionItem[] })[] = [];
+  let previousTaskId: string | undefined;
   for (const message of items) {
     const previous = blocks.at(-1);
     if (message.collaboration) continue;
     if (message.role !== "tool") {
-      const origin = replyOrigin(message.replyContext), showOrigin = origin === null || origin !== previousOrigin;
-      blocks.push({ message, showOrigin, separator: hasMessage && showOrigin });
-      previousOrigin = origin; hasMessage = true;
+      const task = replyTask(message.replyContext);
+      blocks.push({ message, task: task?.taskId === previousTaskId ? undefined : task });
+      previousTaskId = task?.taskId;
     }
     else if (previous && "tools" in previous) previous.tools.push(message);
     else blocks.push({ tools: [message] });
@@ -148,14 +143,14 @@ function WorkProcess({ items, defaultOpen, highlightedMessageId, onOpenQuestion,
     <summary className="cursor-pointer text-xs text-white/50"><span>{items.length ? t("Work process · {count} items", { count: items.length }) : t("Work process")}</span>{recoveryStatus || line ? <span role="status" className={`mt-1 block break-words [overflow-wrap:anywhere] ${recoveryStatus ? "text-amber-200" : "text-white/75"}`}>{recoveryStatus || line}</span> : null}</summary>
     {/* Hidden work logs can contain hundreds of Markdown blocks and images. */}
     {open && blocks.length ? <div className="mt-2 space-y-2 border-l border-white/15 pl-3">{blocks.map(block => "tools" in block ? <ToolCalls key={block.tools[0].id} items={block.tools} /> : <div key={block.message.id} data-message-id={block.message.id} data-search-match={block.message.id === highlightedMessageId || undefined} tabIndex={block.message.id === highlightedMessageId ? -1 : undefined}>
-      {block.showOrigin ? <>{block.separator ? <hr className="my-3 border-white/15" /> : null}<ReplyHeading context={block.message.replyContext} onOpenSource={onOpenQuestion} /></> : null}
+      {block.task ? <ReplyTaskLink task={block.task} /> : null}
       <MessageBody onRunShell={onRunShell} message={block.message} truncatedLabel={t("This message is long. View the rest in the desktop app.")} />
       <MessageTime timestamp={block.message.timestamp} />
     </div>)}</div> : null}
   </details>;
 }
 
-export const SessionTranscript = memo(function SessionTranscript({ messages, runtimeLabel, activeTurnId = null, recoveryStatus, workActivity, onForkFrom, forkDisabled = false, highlightedMessageId, onOpenQuestion, onRunShell }: { onRunShell?: (command: string) => void; messages: LiveSessionItem[]; runtimeLabel?: string; activeTurnId?: string | null; recoveryStatus?: string | null; workActivity?: WorkActivity | null; onForkFrom?: (lastTurnId: string) => void; forkDisabled?: boolean; highlightedMessageId?: string; onOpenQuestion?: (source: ReplySource) => void }) {
+export const SessionTranscript = memo(function SessionTranscript({ messages, runtimeLabel, activeTurnId = null, recoveryStatus, workActivity, onForkFrom, forkDisabled = false, highlightedMessageId, onRunShell }: { onRunShell?: (command: string) => void; messages: LiveSessionItem[]; runtimeLabel?: string; activeTurnId?: string | null; recoveryStatus?: string | null; workActivity?: WorkActivity | null; onForkFrom?: (lastTurnId: string) => void; forkDisabled?: boolean; highlightedMessageId?: string }) {
   const t = useUiText();
   const visible = messages.filter(message => message.source !== "voice" && message.source !== "voice-delegation" && !message.collaboration);
   const answeredTurns = new Set(visible.filter(message => message.role === "assistant" && message.phase === "final_answer").map(message => message.turnId));
@@ -219,12 +214,12 @@ export const SessionTranscript = memo(function SessionTranscript({ messages, run
       const working = block === blocks.at(-1) && block.group.turnId === activeTurnId && !answeredTurns.has(block.group.turnId);
       // Reset the default only when work starts or the official answer begins.
       const highlight = block.group.items.some(item => item.id === highlightedMessageId) ? highlightedMessageId : undefined;
-      return <WorkProcess onRunShell={onRunShell} key={`process:${block.group.id}:${working}:${highlight || ""}`} items={block.group.items} isCurrent={working} recoveryStatus={block === blocks.at(-1) ? recoveryStatus : null} activity={working && workActivity?.turnId === activeTurnId ? workActivity : null} defaultOpen={Boolean(highlight)} highlightedMessageId={highlight} onOpenQuestion={onOpenQuestion} />;
+      return <WorkProcess onRunShell={onRunShell} key={`process:${block.group.id}:${working}:${highlight || ""}`} items={block.group.items} isCurrent={working} recoveryStatus={block === blocks.at(-1) ? recoveryStatus : null} activity={working && workActivity?.turnId === activeTurnId ? workActivity : null} defaultOpen={Boolean(highlight)} highlightedMessageId={highlight} />;
     }
     const author = block.message.role === "user" ? t("You") : runtimeLabel || t("Assistant");
     return <article key={block.message.id} data-message-id={block.message.id} data-search-match={block.message.id === highlightedMessageId || undefined} tabIndex={block.message.id === highlightedMessageId ? -1 : undefined} aria-label={author} className={block.message.role === "user" ? "session-user-message" : "mr-2 rounded-lg border border-slate-500/40 bg-[#242932] px-3 py-2.5 text-slate-100"}>
     {block.message.role !== "user" || block.message.source === "voice" ? <div className="mb-1 text-[10px] font-semibold text-slate-300">{author}{block.message.source === "voice" ? ` · ${t("Voice")}` : ""}</div> : null}
-    {block.message.role === "assistant" ? <ReplyHeading context={block.message.replyContext} onOpenSource={onOpenQuestion} /> : null}
+    {block.message.role === "assistant" ? <ReplyTaskLink task={replyTask(block.message.replyContext)} /> : null}
     <MessageBody onRunShell={onRunShell} message={block.message} truncatedLabel={t("This message is long. View the rest in the desktop app.")} />
     <div className="session-message-footer">
       {onForkFrom && block.message.turnId && forkPoints.get(block.message.turnId) === block.message.id ? <button type="button" disabled={forkDisabled} onClick={() => onForkFrom(block.message.turnId!)} className="inline-flex min-h-8 min-w-0 items-center gap-1.5 rounded-md px-2 text-[11px] whitespace-nowrap text-slate-400 hover:bg-white/5 hover:text-teal-200 disabled:opacity-40" title={t("Keep this turn and earlier context; later messages are excluded.")}><GitFork size={13} className="shrink-0" aria-hidden="true" /><span className="truncate">{t("Fork from here")}</span></button> : null}

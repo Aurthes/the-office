@@ -20,65 +20,56 @@ it("keeps the system-generated sender visible before a collapsed long handoff", 
   expect(openTask).toHaveBeenCalledWith(taskId);
 });
 
-it("shows one origin per continuous work run, including A to B to A, while retaining final citations", () => {
-  const source = { threadId: "ceo", turnId: "original", itemId: "prompt", excerpt: "Q1 memory, Q2 capacity" };
-  const a = { questions: [{ id: "qa", summary: "Memory", sources: [source] }] };
-  const b = { questions: [{ id: "qb", summary: "Capacity", sources: [source] }] };
-  const progress = (id: string, replyContext: typeof a) => ({ id, turnId: "t", role: "assistant", phase: "commentary", content: id, replyContext });
-  const messages = [progress("a1", a), { id: "call", turnId: "t", role: "tool", content: "command" }, progress("a2", a), progress("b1", b), progress("b2", b), progress("a3", a)];
-  const original = JSON.stringify(messages), onOpenQuestion = vi.fn();
-  const view = render(React.createElement(SessionTranscript, { messages, activeTurnId: "t", onOpenQuestion }));
+const source = { threadId: "ceo", turnId: "original", itemId: "prompt", excerpt: "Full question text" };
+const questions = [
+  { id: "qa", summary: "Memory", sources: [source], parents: [{ id: "root", summary: "Parent question" }] },
+  { id: "qb", summary: "Capacity", sources: [source] },
+];
+
+it("shows one task link per continuous work run and another on the final reply", () => {
+  const a = { taskId: "task-a", taskTitle: "Release", phaseId: "p1", questions };
+  const b = { taskId: "task-b", taskTitle: "Review" };
+  const progress = (id: string, replyContext?: typeof b) => ({ id, turnId: "t", role: "assistant", phase: "commentary", content: id, replyContext });
+  const nextPhase = { ...a, phaseId: "p2", questions: [questions[1]] };
+  const messages = [progress("a1", a), { id: "call", turnId: "t", role: "tool", content: "command" },
+    progress("a2", nextPhase), progress("b1", b), progress("a3", a), progress("plain"), progress("a4", a),
+    { id: "final", turnId: "t", role: "assistant", phase: "final_answer", content: "Done", replyContext: a }];
+  const original = JSON.stringify(messages), openTask = vi.fn();
+  render(React.createElement(SessionTaskContext.Provider, { value: openTask }, React.createElement(SessionTranscript, { messages })));
   const work = screen.getByLabelText("Work process");
   (work as HTMLDetailsElement).open = true; fireEvent(work, new Event("toggle"));
-  expect(within(work).getAllByLabelText("Answering")).toHaveLength(3);
-  expect(within(work).getAllByRole("separator")).toHaveLength(2);
-  expect([...work.querySelectorAll('[data-question-id]')].map(node => node.getAttribute('data-question-id'))).toEqual(["qa", "qb", "qa"]);
-  expect(work.querySelector('[data-message-id="a2"] [aria-label="Answering"]')).toBeNull();
-  fireEvent.click(within(work).getAllByRole("button", { name: "Original message" })[1]);
-  expect(onOpenQuestion).toHaveBeenCalledExactlyOnceWith(source); expect(JSON.stringify(messages)).toBe(original);
-  view.rerender(React.createElement(SessionTranscript, { messages: [...messages, { id: "final", turnId: "t", role: "assistant", phase: "final_answer", content: "Done", replyContext: a }], onOpenQuestion }));
-  expect(view.container.querySelector('[data-message-id="final"] [data-question-id="qa"]')).not.toBeNull();
+  expect(within(work).getAllByTitle("Open task details").map(node => node.textContent)).toEqual(["Release", "Review", "Release", "Release"]);
+  expect(within(work).queryByRole("separator")).toBeNull();
+  fireEvent.click(within(work).getByRole("button", { name: "Review" }));
+  fireEvent.click(within(screen.getByRole("article")).getByRole("button", { name: "Release" }));
+  expect(openTask.mock.calls).toEqual([["task-b"], ["task-a"]]);
+  expect(JSON.stringify(messages)).toBe(original);
 });
 
-it("starts a new run for changed steps, sources or Q sets and never assumes unknown origins match", () => {
-  const source = { threadId: "ceo", turnId: "t", itemId: "first", excerpt: "Original" };
-  const a = { id: "qa", summary: "A", sources: [source] }, b = { id: "qb", summary: "B", sources: [source] };
-  const contexts = [
-    { taskId: "task", phaseId: "p1", questions: [a] },
-    { taskId: "task", phaseId: "p2", questions: [a] },
-    { taskId: "task", phaseId: "p2", questions: [{ ...a, sources: [{ ...source, itemId: "second" }] }] },
-    { questions: [a, b] }, { questions: [b, a] }, undefined, undefined, { questions: [a, b] },
+it("renders no heading, placeholder, sources or empty spacing without a linked task", () => {
+  const contexts = [undefined, { questions }, { taskTitle: "Old task", sources: [source] },
+    { deliveries: [{ deliveryId: "one", taskId: "1" }, { deliveryId: "two", taskId: "2" }] }];
+  const messages = contexts.map((replyContext, i) => ({ id: String(i), role: "assistant", content: "Answer " + i, replyContext }));
+  render(React.createElement(SessionTaskContext.Provider, { value: vi.fn() }, React.createElement(SessionTranscript, { messages })));
+  const articles = screen.getAllByRole("article");
+  expect(articles.map(node => node.textContent)).toEqual(messages.map(message => "Assistant" + message.content));
+  expect(screen.queryByRole("button")).toBeNull();
+});
+
+it("shows only the bound task and uses its ID even when titles match or a notice refers elsewhere", () => {
+  const openTask = vi.fn();
+  const deliveries = [{ deliveryId: "notice", taskId: "other", taskTitle: "Ship" }];
+  const messages = [
+    { id: "reply", role: "assistant", content: "Done", replyContext: { taskId: "task", taskTitle: "Ship", phaseTitle: "Verify", questions, deliveries } },
+    { id: "notice-reply", role: "assistant", content: "Report", replyContext: { deliveries } },
+    { id: "untitled", role: "assistant", content: "Started", replyContext: { taskId: "third" } },
   ];
-  const messages = contexts.map((replyContext, i) => ({ id: "m" + i, turnId: "t", role: "assistant", phase: "commentary", content: "Progress " + i, replyContext }));
-  const view = render(React.createElement(SessionTranscript, { messages, activeTurnId: "t" }));
-  const work = screen.getByLabelText("Work process") as HTMLDetailsElement; work.open = true; fireEvent(work, new Event("toggle"));
-  expect(screen.getAllByLabelText("Answering")).toHaveLength(7);
-  expect(screen.getAllByRole("separator")).toHaveLength(6);
-  expect(view.container.querySelector('[data-message-id="m4"] [aria-label="Answering"]')).toBeNull();
-  expect(screen.getAllByText("Question not identified")).toHaveLength(2);
-});
-
-it("shows a dense Q summary separately from its original message link and task step", () => {
-  const source = { threadId: "ceo", turnId: "original", itemId: "q", excerpt: "Q1 memory; Q2 capacity; also verify and deploy" };
-  const onOpenQuestion = vi.fn();
-  render(React.createElement(SessionTranscript, { messages: [{ id: "reply", role: "assistant", content: "Capacity is shared.", replyContext: { taskTitle: "Maker markout", phaseTitle: "Verify", questions: [{ id: "q-child", summary: "Capacity scope: global or per symbol", parents: [{ id: "q-parent", summary: "One hour markout" }], sources: [source] }] } }], onOpenQuestion }));
-  expect(screen.getByText("Task: Maker markout · Verify")).toBeVisible();
-  expect(screen.getByText("Capacity scope: global or per symbol")).toBeVisible(); expect(screen.getByText("One hour markout")).toBeVisible();
-  expect(screen.queryByText(source.excerpt)).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Original message" })); expect(onOpenQuestion).toHaveBeenCalledExactlyOnceWith(source);
-});
-
-it("shows independent Qs sharing one source without creating a task label", () => {
-  const source = { threadId: "ceo", turnId: "t", itemId: "q", excerpt: "Explain A and B" };
-  render(React.createElement(SessionTranscript, { messages: [{ id: "reply", role: "assistant", content: "A and B", replyContext: { questions: [{ id: "qa", summary: "A meaning", sources: [source] }, { id: "qb", summary: "B meaning", sources: [source] }] } }] }));
-  expect(screen.getByText("A meaning")).toBeVisible(); expect(screen.getByText("B meaning")).toBeVisible();
-  expect(screen.getAllByRole("button", { name: "Original message" })).toHaveLength(2); expect(screen.queryByText(/^Task:/)).toBeNull();
-});
-
-it("labels legacy Qs unknown and preserves only their proven message source", () => {
-  const source = { threadId: "ceo", turnId: "t", itemId: "q", excerpt: "A multi request prompt" };
-  render(React.createElement(SessionTranscript, { messages: [{ id: "old", role: "assistant", content: "Legacy answer", replyContext: { taskTitle: "Known task", sources: [source] } }] }));
-  expect(screen.getByText("Question not identified")).toBeVisible(); expect(screen.getByRole("button", { name: "Original message" })).toHaveAttribute("title", source.excerpt);
+  render(React.createElement(SessionTaskContext.Provider, { value: openTask }, React.createElement(SessionTranscript, { messages })));
+  const links = screen.getAllByRole("button");
+  expect(links.map(link => link.textContent)).toEqual(["Ship", "Ship", "Open task details"]);
+  for (const link of links) fireEvent.click(link);
+  expect(openTask.mock.calls).toEqual([["task"], ["other"], ["third"]]);
+  expect(screen.getAllByRole("article")[0].textContent).toBe("AssistantShipDone");
 });
 
 it("continues below each steer in a new work box while updates stay with their original calls", async () => {
