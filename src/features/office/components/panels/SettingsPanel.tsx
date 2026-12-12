@@ -2,7 +2,7 @@
 
 import { BackendUpdatesEntry } from "../BackendUpdates";
 import type { OfficeRuntimeProvider } from "../OfficeRuntimeSwitch";
-import { useId, useState, type ReactNode } from "react";
+import { Fragment, useId, useState, type ReactNode } from "react";
 import type { StudioGatewayAdapterType } from "@/lib/studio/settings";
 import { useUiLanguage } from "@/lib/i18n/ui-language";
 import { useUiText } from "@/lib/i18n/ui-language";
@@ -24,7 +24,7 @@ type SettingsPanelProps = {
   onGatewayTokenChange?: (value: string) => void;
   onGatewayAdapterTypeChange?: (value: StudioGatewayAdapterType) => void;
   onOpenOnboarding?: () => void;
-  codexSettings?: ReactNode;
+  modelDefaultsSettings?: ReactNode;
   voiceSettings?: ReactNode;
   notificationSettings?: ReactNode;
   runtimeProvider?: OfficeRuntimeProvider;
@@ -47,7 +47,7 @@ export function SettingsPanel({
   onGatewayTokenChange,
   onGatewayAdapterTypeChange,
   onOpenOnboarding,
-  codexSettings,
+  modelDefaultsSettings,
   voiceSettings,
   notificationSettings,
   runtimeProvider = "codex",
@@ -57,7 +57,7 @@ export function SettingsPanel({
 
 }: SettingsPanelProps) {
   const t = useUiText();
-  type SettingsTab = "general" | "codex" | "voice" | "notifications";
+  type SettingsTab = "general" | "defaults" | "voice" | "notifications";
   const [tab, setTab] = useState<SettingsTab>("general");
   const tabId = useId();
   const isAntigravity = runtimeProvider === "antigravity";
@@ -65,13 +65,13 @@ export function SettingsPanel({
   const showNotifications = Boolean(notificationSettings);
   const visibleTabs: SettingsTab[] = [
     "general",
-    ...(codexSettings && !isAntigravity ? ["codex" as const] : []),
+    ...(modelDefaultsSettings ? ["defaults" as const] : []),
     ...(showVoice ? ["voice" as const] : []),
     ...(showNotifications ? ["notifications" as const] : []),
   ];
   const showTabs = visibleTabs.length > 1;
   const activeTab = visibleTabs.includes(tab) ? tab : "general";
-  const tabLabels = { general: "General", codex: "Codex", voice: "Voice", notifications: "Notifications" };
+  const tabLabels = { general: "General", defaults: isAntigravity ? "Antigravity" : "Codex", voice: "Voice", notifications: "Notifications" };
   const { language, setLanguage } = useUiLanguage();
   const dictationShortcut = useDictationShortcutSetting();
   const normalizedGatewayUrl = gatewayUrl?.trim() ?? "";
@@ -96,7 +96,7 @@ export function SettingsPanel({
         if (next < 0) return; event.preventDefault(); tabs[next].focus(); tabs[next].click();
       }}>{visibleTabs.map(value => <button key={value} type="button" role="tab" id={`${tabId}-${value}`} aria-controls={`${tabId}-panel`} aria-selected={activeTab === value} tabIndex={activeTab === value ? 0 : -1} onClick={() => setTab(value)} className={`min-h-10 rounded-lg border px-4 text-sm ${activeTab === value ? "border-cyan-300/40 bg-cyan-400/10 text-cyan-100" : "border-white/10 text-white/65"}`}>{t(tabLabels[value])}</button>)}</div> : null}
       <div role={showTabs ? "tabpanel" : undefined} id={`${tabId}-panel`} aria-labelledby={showTabs ? `${tabId}-${activeTab}` : undefined}>
-      {activeTab === "codex" ? codexSettings : activeTab === "notifications" ? notificationSettings : activeTab === "voice" ? voiceSettings : <>
+      {activeTab === "defaults" ? <Fragment key={runtimeProvider}>{modelDefaultsSettings}</Fragment> : activeTab === "notifications" ? notificationSettings : activeTab === "voice" ? voiceSettings : <>
       {!isAntigravity && voiceSettings ? <BackendUpdatesEntry /> : null}
 
       <div className="mb-3 rounded-lg border border-cyan-500/10 bg-black/20 px-4 py-3">
