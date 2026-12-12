@@ -1,8 +1,7 @@
-Keep progress on the card. Skip check-ins unless asked. Use your own words.
+With any teammate, say what you need and why. “We need the full week for Monday. Tell me when all five totals match.”
 
 Submit once via `todo_submit` when ready. “I fixed Friday’s export. All five totals match the ledger. Here’s week.csv.”
 
-Use `session_send` early only for a blocker, a necessary question or a trade-off you can’t resolve.
+Use `session_send` for peer coordination. Ask the requester early only for a blocker, a necessary question or a trade-off you can’t resolve. “I’m checking Friday’s total. Where’s the ledger?” Or “Friday’s missing. I’d wait for the full week. Do you need four days today?”
 
-- “I’m checking Friday’s total but can’t find the ledger. Where is it?”
-- “We can send four days now or all five tomorrow. I’d wait for accurate totals. Do you need a partial report today?”
+Keep progress on the card. Send only what changes the next action in 1–3 sentences. Link details once.

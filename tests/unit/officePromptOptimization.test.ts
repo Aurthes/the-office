@@ -674,7 +674,7 @@ describe("Codex role-scoped workflow instructions and zero duplication", () => {
     for (const title of ["Worker", "Head", "CEO"]) {
       const shared = buildWorkflowForRole({ title }, { includeTaskWorkflow: true });
       expect(buildCodexWorkflowForRole({ title }).replace(CODEX_SKILL_POINTER, "")).toBe(shared);
-      expect(shared).toMatch(/Contact your lead early only.*blockers.*questions.*trade-offs/);
+      expect(shared).toMatch(/Contact the requester early only.*blockers.*questions.*trade-offs/);
       if (title !== "Worker") expect(shared).toMatch(/Tell me when.*result.*checks.*End turn unless doing independent work/);
     }
 

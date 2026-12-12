@@ -64,14 +64,14 @@ const properties = {
   limit: { type: "integer", maximum: 25 },
   instructions: { type: "string", minLength: 1, maxLength: 6000, description: "In your teammate's language, explain what you need and why. Give constraints and cite shared context. The executor chooses implementation. Specify the result here or in acceptanceCriteria." },
   acceptanceCriteria: { type: "string", maxLength: 3000, description: "Optional additional paragraph in the same voice. ‘Tell me when you have…’ Name the exact result to send back and how to verify it." },
-  report: { type: "string", minLength: 1, maxLength: 6000, description: "Tell your lead the actual result first, then checks, evidence link, limits and decisions. Keep progress on the card. Follow up with new facts only." },
+  report: { type: "string", minLength: 1, maxLength: 6000, description: "Give the requester the actual result first in 1–3 sentences. Include deliverable, material limits and one evidence link. Keep status headings and test lists on the card. Follow up with new facts only." },
   accept: { type: "boolean" },
-  notes: { type: "string", minLength: 1, maxLength: 6000, description: "Verification conclusion and evidence link. For changes, say what is missing and what to bring back." },
+  notes: { type: "string", minLength: 1, maxLength: 6000, description: "Verification conclusion and evidence link. Return only the remaining gap and what would resolve it." },
 };
 const definitions = [
   ["organization", "Read role, reporting line & departments.", ["actorId", "departmentId", "allDepartments"], ["actorId"]],
   ["recruit", "Heads: recruit direct report (templateId: omit=default, null=fresh).", ["actorId", "name", "reason", "requestId", "templateId"], ["actorId", "name", "reason", "requestId"]],
-  ["delegate", "Brief an available teammate. They report when ready or contact you early for a blocker, question or trade-off they cannot resolve.", ["id", "revision", "actorId", "assigneeId", "instructions", "acceptanceCriteria", "requestId", "phaseId"], ["id", "revision", "actorId", "assigneeId", "instructions", "requestId"]],
+  ["delegate", "Hand off your phase to any available teammate. Ask for one outcome in 1–3 sentences.", ["id", "revision", "actorId", "assigneeId", "instructions", "acceptanceCriteria", "requestId", "phaseId"], ["id", "revision", "actorId", "assigneeId", "instructions", "requestId"]],
   ["submit", "Submit phase work (handoffId if active, else acceptance manager).", ["id", "revision", "actorId", "report", "requestId", "phaseId", "handoffId"], ["id", "revision", "actorId", "report", "requestId"]],
   ["review", "Accept submitted phase with evidence or return feedback.", ["id", "revision", "actorId", "accept", "notes", "requestId", "phaseId", "handoffId"], ["id", "revision", "actorId", "accept", "notes", "requestId"]],
   ["recall", "Recall unfinished handoff after stopping worker.", ["id", "revision", "actorId", "reason", "requestId", "phaseId", "handoffId"], ["id", "revision", "actorId", "reason", "requestId"]],
@@ -96,7 +96,7 @@ tools.push({ name: "todo_department_assets", description: "Read department asset
 }, required: ["actorId", "departmentId"] } });
 tools.push({ name: "todo_company_tools", description: "Read company tools (list, then assetId).", annotations: { readOnlyHint: true }, inputSchema: { type: "object", properties: { actorId: properties.actorId, assetId: { type: "string" }, query: { type: "string" }, offset: { type: "integer" }, limit: { type: "integer", maximum: 25 } }, required: ["actorId"] } });
 tools.push({ name: "session_send", description: "Message colleague via durable delivery (agent messages steer active turns and respect explicit Stop); shared token does not authenticate an individual.", annotations: { readOnlyHint: false }, inputSchema: { type: "object", properties: {
-  urgency: properties.urgency, urgentReason: properties.urgentReason, actorId: properties.actorId, threadId: { type: "string" }, message: { type: "string", description: "When asking your lead for help, say what you’re trying to do, what’s missing or which options matter, and ask a specific question. Keep routine updates on the card." }, requestId: { type: "string" },
+  urgency: properties.urgency, urgentReason: properties.urgentReason, actorId: properties.actorId, threadId: { type: "string" }, message: { type: "string", description: "For any teammate, send one actionable request or result in 1–3 sentences. Give the reason and desired outcome or ask a specific question. Bundle related inputs before saying ready. Link details. Skip routine updates." }, requestId: { type: "string" },
 }, required: ["actorId", "threadId", "message", "requestId"] } });
 tools.push({ name: "delivery_status", description: "Read outgoing receipts, backlog & uncertain sends.", annotations: { readOnlyHint: true }, inputSchema: { type: "object", properties: { actorId: properties.actorId, threadId: { type: "string" } }, required: ["actorId"] } });
 tools.push({ name: "important_notify", description: "Heads: notify owner of result/decision/block (reuse eventId).", annotations: { readOnlyHint: false }, inputSchema: { type: "object", properties: {

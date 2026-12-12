@@ -225,6 +225,21 @@ describe("real-session Office delegation", () => {
     expect(f.todos.raw(task.id).phases.map((phase: { id: string }) => phase.id)).toEqual(task.phases.map((phase: { id: string }) => phase.id));
     expect(f.todos.rows.size).toBe(1); expect(f.todos.raw(task.id).events.some((event: { message: string }) => event.message.includes("First result"))).toBe(true);
   });
+  it("returns a peer’s result to the requesting worker for review before the original manager", async () => {
+    const f = await fixture(), task = f.create();
+    await f.delegate(task.id);
+    await f.delegate(task.id, f.worker, f.peer);
+    const report = "The test pair is ready. Both versions are in the linked manifest.";
+    await f.runtime.submit(f.input(task.id, f.peer, { report }));
+    await f.settle();
+    expect(f.send.mock.calls.at(-1)![0]).toBe(f.worker);
+    expect(f.send.mock.calls.at(-1)![1].split("\n\n").slice(2).join("\n\n")).toBe(report);
+    await expect(f.runtime.review(f.input(task.id, f.manager, { accept: true, notes: "Skip requester" }))).rejects.toThrow("delegating manager");
+    await f.runtime.review(f.input(task.id, f.worker, { accept: true, notes: "Verified the version pair." }));
+    await f.runtime.submit(f.input(task.id, f.worker, { report: "The shared run passed. See the test report." }));
+    await f.settle();
+    expect(f.send.mock.calls.map(([id]) => id)).toEqual([f.worker, f.peer, f.worker, f.manager]);
+  });
   it("requires acceptance at each level of a nested reporting chain", async () => {
     const f = await fixture(), task = f.create(CEO); await f.delegate(task.id, CEO, f.manager); await f.delegate(task.id);
     await f.runtime.submit(f.input(task.id, f.worker, { report: "Worker evidence" })); await f.settle();
