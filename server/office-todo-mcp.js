@@ -62,8 +62,8 @@ const properties = {
   query: { type: "string" },
   offset: { type: "integer" },
   limit: { type: "integer", maximum: 25 },
-  instructions: { type: "string", minLength: 1, maxLength: 6000, description: "In your teammate's language, explain what you need and why. Give constraints and cite shared context. The executor chooses implementation. Specify the result here or in acceptanceCriteria." },
-  acceptanceCriteria: { type: "string", maxLength: 3000, description: "Optional additional paragraph in the same voice. ‘Tell me when you have…’ Name the exact result to send back and how to verify it." },
+  instructions: { type: "string", minLength: 1, maxLength: 6000, description: "Say what you need and why in plain language. Include only firm limits and cite shared context on the card. The executor chooses implementation." },
+  acceptanceCriteria: { type: "string", maxLength: 3000, description: "Optional additional sentence. ‘Tell me when…’ Name the observable result. Keep test steps on the card." },
   report: { type: "string", minLength: 1, maxLength: 6000, description: "Give the requester the actual result first in 1–3 sentences. Include deliverable, material limits and one evidence link. Keep status headings and test lists on the card. Follow up with new facts only." },
   accept: { type: "boolean" },
   notes: { type: "string", minLength: 1, maxLength: 6000, description: "Verification conclusion and evidence link. Return only the remaining gap and what would resolve it." },
@@ -96,7 +96,7 @@ tools.push({ name: "todo_department_assets", description: "Read department asset
 }, required: ["actorId", "departmentId"] } });
 tools.push({ name: "todo_company_tools", description: "Read company tools (list, then assetId).", annotations: { readOnlyHint: true }, inputSchema: { type: "object", properties: { actorId: properties.actorId, assetId: { type: "string" }, query: { type: "string" }, offset: { type: "integer" }, limit: { type: "integer", maximum: 25 } }, required: ["actorId"] } });
 tools.push({ name: "session_send", description: "Message colleague via durable delivery (agent messages steer active turns and respect explicit Stop); shared token does not authenticate an individual.", annotations: { readOnlyHint: false }, inputSchema: { type: "object", properties: {
-  urgency: properties.urgency, urgentReason: properties.urgentReason, actorId: properties.actorId, threadId: { type: "string" }, message: { type: "string", description: "For any teammate, send one actionable request or result in 1–3 sentences. Give the reason and desired outcome or ask a specific question. Bundle related inputs before saying ready. Link details. Skip routine updates." }, requestId: { type: "string" },
+  urgency: properties.urgency, urgentReason: properties.urgentReason, actorId: properties.actorId, threadId: { type: "string" }, message: { type: "string", description: "For any teammate, send one actionable request or result in 1–3 sentences. Give the reason and desired outcome or ask a specific question. Leave the approach to them. Bundle related inputs before saying ready. Link details. Skip routine updates." }, requestId: { type: "string" },
 }, required: ["actorId", "threadId", "message", "requestId"] } });
 tools.push({ name: "delivery_status", description: "Read outgoing receipts, backlog & uncertain sends.", annotations: { readOnlyHint: true }, inputSchema: { type: "object", properties: { actorId: properties.actorId, threadId: { type: "string" } }, required: ["actorId"] } });
 tools.push({ name: "important_notify", description: "Heads: notify owner of result/decision/block (reuse eventId).", annotations: { readOnlyHint: false }, inputSchema: { type: "object", properties: {

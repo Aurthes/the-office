@@ -675,7 +675,7 @@ describe("Codex role-scoped workflow instructions and zero duplication", () => {
       const shared = buildWorkflowForRole({ title }, { includeTaskWorkflow: true });
       expect(buildCodexWorkflowForRole({ title }).replace(CODEX_SKILL_POINTER, "")).toBe(shared);
       expect(shared).toMatch(/Contact the requester early only.*blockers.*questions.*trade-offs/);
-      if (title !== "Worker") expect(shared).toMatch(/Tell me when.*result.*checks.*End turn unless doing independent work/);
+      if (title !== "Worker") expect(shared).toMatch(/why it matters.*Tell me when.*observable result.*They choose how.*End turn unless doing independent work/);
     }
 
     // Worker saves >=1,500 chars vs Head and >=1,650 chars vs legacy global instructions.

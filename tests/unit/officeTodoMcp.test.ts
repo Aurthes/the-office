@@ -653,10 +653,10 @@ it.each(["codex", "antigravity"])("gives %s a conversational brief and preserves
   const { handle } = createRequire(import.meta.url)("../../server/office-todo-mcp.js");
   const catalog = await handle({ method: "tools/list" }, { backend, verify: null });
   const brief = catalog.tools.find((tool: { name: string }) => tool.name === "todo_delegate").inputSchema.properties;
-  expect(brief.instructions.description).toMatch(/what you need.*why.*context/);
-  expect(brief.acceptanceCriteria.description).toMatch(/Tell me when.*exact result.*verify/);
+  expect(brief.instructions.description).toMatch(/what you need.*why.*only firm limits.*context on the card/);
+  expect(brief.acceptanceCriteria.description).toMatch(/Tell me when.*observable result.*test steps on the card/);
   const field = (name: string, key: string) => catalog.tools.find((tool: { name: string }) => tool.name === name).inputSchema.properties[key].description;
-  expect(field("session_send", "message")).toMatch(/any teammate.*actionable.*Bundle related inputs.*Link details/);
+  expect(field("session_send", "message")).toMatch(/any teammate.*actionable.*approach to them.*Bundle related inputs.*Link details/);
   expect(field("todo_submit", "report")).toMatch(/requester.*actual result first.*material limits.*status headings.*on the card/);
   for (const state of ["uncertain", "failed"]) {
     const call = async () => ({ todo: { id: "task", delegations: [{ id: "h", workerId: "bob", state: "working", delivery: { state } }] } });

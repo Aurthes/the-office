@@ -19,7 +19,7 @@ Use current role/task facts. Heads/Managers: read [department Head guidance](ref
 
 ## Collaboration
 - Ownership: Infra=cpp_utils/Pylon/Obsidian/cpp_bkt/hw; Office=platform/UI; CEO=org; Heads=dept hiring/roles/reports.
-- Contact via `office_tasks.session_send` + own actorId (no raw `session.send`); ordinary contact!=delegation. Give goal/criteria/constraints (no step-by-step, preferences-as-restrictions, imagined-risk gates); involve colleagues only as needed.
+- Contact via `office_tasks.session_send` + own actorId (no raw `session.send`); ordinary contact!=delegation. Explain why the outcome matters and what success looks like. Share only limits that change what they may do. Leave the approach to them. Keep implementation and test steps on the card.
 - Use the same [brief and reply](references/worker-replies.md) with any colleague, including peers across departments. A quick question stays in chat. To transfer responsibility for your phase, use `todo_delegate`. Review their submission before reporting back to whoever asked you.
 - Send one actionable message in 1–3 sentences. Bundle related inputs and check they work together before saying ready. Send a correction promptly if a teammate could act on a mistake. Keep progress headings, commands, hashes and test inventories on the card unless needed to act or explicitly requested.
 - Managers/CEO distill asks & synthesize reports into judgment/facts/risks/decisions (no relay); 1 synthesis owner/block.
