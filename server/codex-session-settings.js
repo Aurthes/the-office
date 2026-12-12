@@ -23,16 +23,18 @@ function sessionSettings(value) {
   return { model: value.model, effort: value.effort ?? value.reasoningEffort ?? null, accessMode, ...(queueMode ? { queueMode } : {}) };
 }
 
+async function modelChoices(client) {
+  const models = await client.call("model/list", { includeHidden: false });
+  return models.data.filter(model => !model.hidden).map(model => ({
+    id: model.model, name: model.displayName, ...(model.isDefault ? { isDefault: true } : {}),
+    efforts: model.supportedReasoningEfforts.map(option => option.reasoningEffort), defaultEffort: model.defaultReasoningEffort,
+  }));
+}
+
 async function sessionChoices(client, cwd) {
-  const [models, permissions] = await Promise.all([
-    client.call("model/list", { includeHidden: false }),
-    client.call("permissionProfile/list", { cwd }),
-  ]);
+  const [models, permissions] = await Promise.all([modelChoices(client), client.call("permissionProfile/list", { cwd })]);
   return {
-    models: models.data.filter(model => !model.hidden).map(model => ({
-      id: model.model, name: model.displayName, ...(model.isDefault ? { isDefault: true } : {}),
-      efforts: model.supportedReasoningEfforts.map(option => option.reasoningEffort), defaultEffort: model.defaultReasoningEffort,
-    })),
+    models,
     accessModes: permissions.data.map(profile => ({ id: profile.id, name: accessModes[profile.id]?.name || profile.id, description: profile.description, allowed: profile.allowed })),
     queueModes: QUEUE_MODES.map(mode => ({ ...mode })),
     queueModeAvailable: true,
@@ -68,4 +70,4 @@ function settingsPatch(input, current, choices) {
   return patch;
 }
 
-module.exports = { QUEUE_MODES, normalizeQueueMode, sessionSettings, sessionChoices, settingsPatch };
+module.exports = { QUEUE_MODES, normalizeQueueMode, sessionSettings, modelChoices, sessionChoices, settingsPatch };

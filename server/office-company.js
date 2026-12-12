@@ -126,6 +126,11 @@ class OfficeCompany {
     const graph = reconcileOrganization(this.saved, { projects: this.store.projects(), members: sessions.map(({ id, projectId, recruitment }) => ({ id, projectId, recruitedBy: recruitment?.managerId })) });
     return sessions.map(row => ({ id: row.id, name: row.name, departmentId: row.projectId, department: row.project, ...graph[row.id] }));
   }
+  codexLeadershipIds() {
+    const people = this.organization();
+    const departments = organizationDepartments(this.store.projects(), people, this.descriptions);
+    return new Set([CEO_ID, ...departments.flatMap(department => department.heads.map(head => head.id))]);
+  }
   context(id, options = {}) {
     const people = this.organization(), person = people.find(row => row.id === id);
     if (!person) throw new Error("Choose an existing Office agent");

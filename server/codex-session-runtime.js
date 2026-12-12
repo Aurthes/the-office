@@ -67,17 +67,19 @@ class CodexSessionRuntime {
     const defaultQueueMode = normalizeQueueMode(config?.config?.followUpQueueMode ?? config?.config?.follow_up_queue_mode) || "steer";
     this.store.defaultQueueMode = defaultQueueMode;
     const queueMode = normalizeQueueMode(row.settings?.queueMode) || defaultQueueMode;
+    const model = this.store.modelSettings(row);
     return { ...choices, modelAvailable: choices.models.length > 0, accessAvailable: choices.accessModes.length > 0,
       queueModes: QUEUE_MODES.map(mode => ({ ...mode })), queueModeAvailable: true,
-      current: { ...row.settings, queueMode },
+      current: { ...row.settings, ...(model.defaults ? model.current : {}), queueMode },
+      modelOverride: model.modelOverride,
       effective: { model: effective?.model ?? null, effort: effective?.effort ?? null,
         accessMode: effective ? (effective.approvalPolicy === approval && access[policy] || "custom") : null,
         queueMode },
-      defaults: { model: config?.config?.model ?? choices.models.find(model => model.isDefault)?.id ?? null, accessMode: null, queueMode: defaultQueueMode } };
+      defaults: { model: config?.config?.model ?? choices.models.find(model => model.isDefault)?.id ?? null, ...model.defaults, accessMode: null, queueMode: defaultQueueMode } };
   }
   settingsUpdate(id, input, guard, isBound) {
     const live = isBound && (this.controls.attaching.get(id)?.ready || this.activeTurn(id) ||
-      this.store.currentNativeSettings().has(this.store.get(id).codexThreadId));
+      this.store.currentNativeSettings().has(this.store.get(id).codexThreadId) || this.store.nativeQueueOutstanding(id));
     return this.store.update(id, input, { guard, sync: Boolean(live), allowResume: false }).then(result => {
       this.controls?.saveSettings?.(id, {});
       return result;
@@ -100,7 +102,9 @@ class CodexSessionRuntime {
     const snapshot = this.controls.snapshot(id, since);
     const row = this.store.get(id);
     const effective = this.store.currentNativeSettings().get(row.codexThreadId);
-    return { ...snapshot, settingsRevision: JSON.stringify([snapshot.settings, row.settings?.queueMode ?? null, effective?.model, effective?.effort, effective?.approvalPolicy, effective?.sandboxPolicy?.type]) };
+    const model = this.store.modelSettings(row);
+    const settings = model.defaults ? { ...snapshot.settings, ...model.current, accessMode: row.settings.accessMode, queueMode: this.store.queueMode(id) } : snapshot.settings;
+    return { ...snapshot, settings, settingsRevision: JSON.stringify([settings, model.defaults, model.modelOverride, row.settings?.queueMode ?? null, effective?.model, effective?.effort, effective?.approvalPolicy, effective?.sandboxPolicy?.type]) };
   }
   history(id, { continuous, cursor, historyEpoch, conversationVersion } = {}) {
     const context = { ...this.historyContext, journalUnavailable: () => this.historyContext.journalUnavailable(id) };

@@ -8,21 +8,26 @@ import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import { expect, it, vi } from "vitest";
 const { createGatewayClient } = createRequire(import.meta.url)("../../server/office-todo-mcp");
+const { ceo: ceoId } = createRequire(import.meta.url)("../../src/lib/office/identities.json");
 const { saveUpload } = createRequire(import.meta.url)("../../server/codex-session-uploads");
 
 const nativeFixture = `#!/usr/bin/env node
 const fs=require('node:fs');if(process.argv.includes('--version')){console.log('codex-cli 0.166.0');process.exit(0);}
-let serial=0,active=null,last=fs.existsSync(process.env.FIXTURE_CALLS+'.turns')?JSON.parse(fs.readFileSync(process.env.FIXTURE_CALLS+'.turns','utf8'))[0]:null;const queue=[],seen=[],history=[];
+let serial=0,active=null,last=fs.existsSync(process.env.FIXTURE_CALLS+'.turns')?JSON.parse(fs.readFileSync(process.env.FIXTURE_CALLS+'.turns','utf8'))[0]:null;const queue=[],seen=[],history=[],policies=new Map();
+const log=(method,params)=>fs.appendFileSync(process.env.FIXTURE_CALLS,JSON.stringify({method,params})+'\\n');
 function event(method,params){console.log(JSON.stringify({method,params}));}
 function input(p){const item={id:'user-'+p.clientUserMessageId,type:'userMessage',clientId:p.clientUserMessageId,content:p.input};const row={threadId:p.threadId,turnId:active.id,item};seen.push(row);if(process.env.FIXTURE_ECHO!=='0')emit(row);}
 function emit(row){if(row.sent)return;row.sent=true;history.push({type:'item',turnId:row.turnId,item:row.item});event('item/completed',row);}
-function start(p){active={threadId:p.threadId,id:'turn-'+(++serial)};event('turn/started',{threadId:active.threadId,turn:{id:active.id}});input(p);}
+function start(p){log('fixture/turnPolicy',{requestId:p.clientUserMessageId,...(p.model?p:policies.get(p.threadId))});active={threadId:p.threadId,id:'turn-'+(++serial)};event('turn/started',{threadId:active.threadId,turn:{id:active.id}});input(p);}
 function drain(){if(!active&&queue.length&&last?.status!=='interrupted'){const q=queue.shift();start(q);event('thread/queue/changed',{threadId:q.threadId});}}
 function end(status){if(active){last={...active,status};fs.writeFileSync(process.env.FIXTURE_CALLS+'.turns',JSON.stringify([last]));event('turn/completed',{threadId:active.threadId,turn:{id:active.id,status}});active=null;drain();}}
 process.on('SIGUSR2',()=>seen.forEach(emit));process.on('SIGUSR1',()=>end(process.env.FIXTURE_END_STATUS||'completed'));
 fs.writeFileSync(process.env.FIXTURE_PID,String(process.pid));
 require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
  const f=JSON.parse(line);if(f.id===undefined)return;fs.appendFileSync(process.env.FIXTURE_CALLS,JSON.stringify({method:f.method,params:f.params})+'\\n');let result={};
+ if(f.method==='model/list')result={data:['gpt-6.3-astra','gpt-5.4'].map(model=>({model,displayName:model,supportedReasoningEfforts:[{reasoningEffort:'medium'},{reasoningEffort:'high'}],defaultReasoningEffort:'medium'}))};
+ if(f.method==='permissionProfile/list')result={data:[{id:':workspace',allowed:true}]};
+ if(f.method==='config/read')result={config:{model:'legacy-native'}};
  if(f.method==='account/read')result={account:{type:'chatgpt',planType:'pro'},requiresOpenaiAuth:true};
  if(f.method==='thread/start')result={thread:{id:'native-'+(++serial)}};
  if(f.method==='thread/turns/list')result={data:active?[{...active,status:'inProgress'}]:last?[last]:[]};
@@ -32,7 +37,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
  if(f.method==='turn/interrupt')end('interrupted');
  if(f.method==='thread/queue/add'){const q={...f.params,id:'queue-'+(++serial)};queue.push(q);result={queuedSubmission:q};setImmediate(drain);}
  if(f.method==='thread/queue/list')result={data:queue,nextCursor:null};
- if(f.method==='thread/settings/update')event('thread/settings/updated',{threadId:f.params.threadId,threadSettings:f.params});
+ if(f.method==='thread/settings/update'){policies.set(f.params.threadId,f.params);event('thread/settings/updated',{threadId:f.params.threadId,threadSettings:f.params});}
  console.log(JSON.stringify({id:f.id,result}));
 }).on('close',()=>process.exit(0));`;
 
@@ -55,6 +60,23 @@ it("routes voice-connected idle and busy Agent inputs to native queue while huma
     await vi.waitFor(async () => expect((await fetch(`http://127.0.0.1:${port}/health`)).ok, errors).toBe(true), { timeout: 8000 });
     const create = async (name: string) => (await client.call("session.create", { name, workspace: root, requestId: name })).threadId;
     const target = await create("Head"), a = await create("Contributor A"), b = await create("Contributor B");
+    const initialDefaults = await client.call("office.codexDefaults.get");
+    const leadership = { model: "gpt-6.3-astra", effort: "high" };
+    const others = { model: "gpt-6.3-astra", effort: "medium" };
+    expect(initialDefaults).toMatchObject({ leadership, others });
+    expect(initialDefaults.models).toEqual((await client.call("session.settings.choices", { threadId: target })).models);
+    expect(await client.call("session.settings.choices", { threadId: ceoId })).toMatchObject({ current: leadership, defaults: leadership, modelOverride: false });
+    expect(await client.call("session.settings.choices", { threadId: a })).toMatchObject({ current: others, defaults: others, modelOverride: false });
+    await expect(client.call("office.codexDefaults.update", { leadership, others: { ...others, effort: "bogus" } })).rejects.toThrow();
+    expect(await client.call("office.codexDefaults.get")).toEqual(initialDefaults);
+    const sessionSettings = (settings: Record<string, unknown>) =>
+      client.call("session.settings.update", { threadId: b, settings });
+    await sessionSettings({ model: "gpt-5.4" });
+    expect(await client.call("session.settings.choices", { threadId: b })).toMatchObject({
+      current: { model: "gpt-5.4", effort: "medium" }, defaults: others, modelOverride: true,
+    });
+    await sessionSettings({ resetModelDefaults: true });
+    expect(await client.call("session.settings.choices", { threadId: b })).toMatchObject({ current: others, modelOverride: false });
     const image = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aRfkAAAAASUVORK5CYII=", "base64");
     const attachment = await saveUpload(new Request("http://local", { method: "POST", body: image }), target, "pixel.png", {
       root: path.join(root, "uploads"), key: token,
@@ -77,12 +99,32 @@ it("routes voice-connected idle and busy Agent inputs to native queue while huma
     await vi.waitFor(() => expect(rows().filter(row => row.method === "thread/queue/add")).toHaveLength(4));
     expect(rows().filter(row => row.method === "turn/steer")).toHaveLength(0);
     await client.call("session.send", { threadId: target, message: "user correction", requestId: "user-correction" });
-    expect(rows().filter(row => row.method === "turn/steer")).toHaveLength(1);
+    const steers = rows().filter(row => row.method === "turn/steer");
+    expect(steers).toHaveLength(1);
+    expect(steers[0].params).not.toHaveProperty("model");
+    expect(steers[0].params).not.toHaveProperty("effort");
+    const organizationFile = path.join(root, "studio/claw3d/settings.json");
+    fs.mkdirSync(path.dirname(organizationFile), { recursive: true });
+    const organization = {
+      [target]: { title: "Worker", reportsTo: [a] },
+      [a]: { title: "Head", reportsTo: [ceoId] },
+      [b]: { title: "Worker", reportsTo: [a] },
+    };
+    fs.writeFileSync(organizationFile, JSON.stringify({ office: { [`ws://127.0.0.1:${port}`]: { organization } } }));
+    expect(await client.call("session.settings.choices", { threadId: a })).toMatchObject({ current: leadership, modelOverride: false });
+    expect(await client.call("session.settings.choices", { threadId: target })).toMatchObject({ current: others, modelOverride: false });
+    await vi.waitFor(() => expect(rows().filter(row => row.method === "thread/settings/update").at(-1)?.params).toMatchObject(others));
+    const changedOthers = { model: "gpt-5.4", effort: "medium" };
+    expect(await client.call("office.codexDefaults.update", { leadership, others: changedOthers }))
+      .toMatchObject({ leadership, others: changedOthers });
+    expect(rows().filter(row => row.method === "thread/settings/update").at(-1)?.params).toMatchObject(changedOthers);
+    expect(rows().find(row => row.method === "fixture/turnPolicy" && row.params.requestId === "user-first")?.params).toMatchObject(leadership);
     const beforeInject = rows().filter(row=>row.method==='thread/inject_items').length;
     expect(rows().filter(row=>row.method==='turn/interrupt')).toHaveLength(0);
     process.kill(Number(fs.readFileSync(pid, "utf8")), "SIGUSR1");
     await vi.waitFor(async()=>expect((await client.call('session.delivery',{actorId:target})).inbox.queued).toBe(2));
     expect(rows().filter(row=>row.method==='thread/inject_items')).toHaveLength(beforeInject);
+    expect(rows().filter(row => row.method === "fixture/turnPolicy").at(-1)?.params).toMatchObject(changedOthers);
     const adds=rows().filter(row=>row.method==='thread/queue/add');
     expect(adds).toHaveLength(4);expect(adds.slice(1).every(row=>row.params.input.some((i:{text?:string})=>i.text?.includes('office_message_identity')))).toBe(true);
     await client.call('session.stop',{threadId:target});

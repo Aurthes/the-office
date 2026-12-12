@@ -51,9 +51,15 @@ function createFixture({ config = {} as Record<string, unknown>, activeTurnId = 
         return {
           data: [
             {
+              model: "gpt-6.3-astra",
+              displayName: "GPT-6.3 Astra",
+              isDefault: true,
+              supportedReasoningEfforts: [{ reasoningEffort: "medium" }, { reasoningEffort: "high" }],
+              defaultReasoningEffort: "high",
+            },
+            {
               model: "gpt-5.4",
               displayName: "GPT-5.4",
-              isDefault: true,
               supportedReasoningEfforts: [{ reasoningEffort: "medium" }, { reasoningEffort: "high" }],
               defaultReasoningEffort: "high",
             },
@@ -539,4 +545,78 @@ describe("Codex human session.send Steer vs Queue dispatch", () => {
     expect(f.native.call.mock.calls.some(([method]) => method === "thread/queue/add")).toBe(false);
     expect(f.store.nativeQueueOutstanding(id)).toBe(false);
   });
+});
+
+it("migrates the Codex pair once and preserves access, queue, history and Antigravity state", async () => {
+  const f = createFixture({ activeTurnId: null });
+  const id = await f.createBoundSession();
+  const legacy = f.store.get(id);
+  legacy.settings = { model: "gpt-5.4", effort: "high", accessMode: ":workspace", queueMode: "queue" };
+  legacy.antigravityModel = "independent-model";
+  legacy.antigravityEffort = "independent-effort";
+  legacy.codexThreadId = "same-conversation";
+  f.store.save();
+  let leadership = false;
+  const apply = () => leadership;
+  const started = new CodexOfficeStore(f.root, f.native);
+  started.configureCodexDefaults(apply);
+  expect(started.get(id)).toMatchObject({
+    settings: { model: null, effort: null, accessMode: ":workspace", queueMode: "queue" },
+    antigravityModel: "independent-model", antigravityEffort: "independent-effort", codexThreadId: "same-conversation",
+  });
+  expect(started.current(id)).toMatchObject({ model: "gpt-6.3-astra", effort: "medium" });
+  await started.update(id, { effort: "high" }, { sync: false });
+  await started.codexDefaults(f.native, {
+    leadership: { model: "gpt-5.4", effort: "medium" },
+    others: { model: "gpt-6.3-astra", effort: "medium" },
+  }, () => {});
+  const restarted = new CodexOfficeStore(f.root, f.native);
+  restarted.configureCodexDefaults(apply);
+  leadership = true;
+  expect(restarted.modelSettings(restarted.get(id))).toEqual({
+    current: { model: "gpt-6.3-astra", effort: "high" },
+    defaults: { model: "gpt-5.4", effort: "medium" },
+    modelOverride: true,
+  });
+  await restarted.update(id, { resetModelDefaults: true }, { sync: false });
+  const afterReset = new CodexOfficeStore(f.root, f.native);
+  afterReset.configureCodexDefaults(apply);
+  expect(afterReset.current(id)).toEqual({ model: "gpt-5.4", effort: "medium", accessMode: ":workspace", queueMode: "queue" });
+  expect(afterReset.modelSettings(afterReset.get(id)).modelOverride).toBe(false);
+  const { threadId } = await afterReset.createSession({ name: "New hire", workspace: f.workspace, requestId: "new-hire" });
+  expect(afterReset.modelSettings(afterReset.get(threadId)).modelOverride).toBe(false);
+});
+
+it("resolves Codex defaults again after stale native settings and app-server replacement", async () => {
+  const f = createFixture({ activeTurnId: null });
+  const id = await f.createBoundSession();
+  const row = f.store.get(id);
+  row.hasTurns = true;
+  let leadership = false;
+  f.store.configureCodexDefaults(() => leadership);
+  const input = [{ type: "text", text: "queued work" }];
+  await f.store.enqueue(id, input, "first", {}, () => {});
+  expect(f.native.call.mock.calls.map(([method]) => method).slice(-3)).toEqual(["thread/resume", "thread/settings/update", "thread/queue/add"]);
+  expect(f.native.call.mock.calls.at(-2)?.[1]).toMatchObject({ model: "gpt-6.3-astra", effort: "medium" });
+
+  f.setGeneration("replacement");
+  leadership = true;
+  await f.store.enqueue(id, input, "second", {}, () => {});
+  expect(f.native.call.mock.calls.map(([method]) => method).slice(-3)).toEqual(["thread/resume", "thread/settings/update", "thread/queue/add"]);
+  expect(f.native.call.mock.calls.at(-2)?.[1]).toMatchObject({ model: "gpt-6.3-astra", effort: "high" });
+});
+
+it("uses a promotion made during preparation on the imminent native turn/start", async () => {
+  const f = createFixture({ activeTurnId: null });
+  const id = await f.createBoundSession();
+  let leadership = false;
+  f.store.configureCodexDefaults(() => leadership);
+  const upstream = f.native.call.getMockImplementation()!;
+  f.native.call.mockImplementation(async (method, params) => {
+    if (method === "thread/inject_items") leadership = true;
+    return upstream(method, params);
+  });
+  await f.store.call("turn/start", { threadId: id, input: [{ type: "text", text: "start" }] });
+  expect(f.native.call.mock.calls.find(([method]) => method === "turn/start")?.[1])
+    .toMatchObject({ model: "gpt-6.3-astra", effort: "high", approvalPolicy: "on-request" });
 });

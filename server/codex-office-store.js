@@ -2,7 +2,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
-const { QUEUE_MODES, normalizeQueueMode, sessionChoices, settingsPatch } = require("./codex-session-settings");
+const { QUEUE_MODES, normalizeQueueMode, modelChoices, sessionChoices, settingsPatch } = require("./codex-session-settings");
 const { sessionStatus } = require("./office-session-recovery");
 const { loadSessionHistoryPage } = require("./codex-session-history");
 const { clipText } = require("./codex-session-items");
@@ -11,6 +11,12 @@ const { OFFICE_CHAT_TOOLS } = require("./codex-session-composer");
 const { ceo: CEO_ID } = require("../src/lib/office/identities.json");
 const { version: conversationVersion, conversation, forTurn, versionChanged } = require("./codex-conversations");
 const { createDuckAppearanceFromSeed } = require("../src/lib/avatars/duck-appearance");
+
+const INITIAL_CODEX_DEFAULTS = {
+  leadership: { model: "gpt-6.3-astra", effort: "high" },
+  others: { model: "gpt-6.3-astra", effort: "medium" },
+};
+const inheritModel = settings => ({ ...settings, model: null, effort: null });
 
 const sha256 = text => crypto.createHash("sha256").update(text).digest("hex");
 
@@ -106,7 +112,7 @@ class CodexOfficeStore {
     this._dirty = false;
     this._onExit = () => { try { this.flush(); } catch { /* best-effort flush on exit */ } };
     fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
-    this.file = path.join(directory, "office.json"); this.requestsFile = path.join(directory, "office-requests.json"); this.client = client; this.changed = changed; this.inflight = new Map(); this.mutableOperations = new Map(); this.starting = new Set(); this.isBusy = isBusy; this.settingsWaiters = new Map(); this.nativeSettings = new Map();
+    this.file = path.join(directory, "office.json"); this.requestsFile = path.join(directory, "office-requests.json"); this.client = client; this.changed = changed; this.inflight = new Map(); this.mutableOperations = new Map(); this.starting = new Set(); this.isBusy = isBusy; this.settingsWaiters = new Map(); this.nativeSettings = new Map(); this.nativeSettingsWrites = new Map();
     this.data = fs.existsSync(this.file) ? JSON.parse(fs.readFileSync(this.file, "utf8")) : { projects: [], sessions: [], requests: {} };
     if (!Array.isArray(this.data.projects) || !Array.isArray(this.data.sessions) || !this.data.requests) throw new Error("Invalid Office state; refusing to overwrite it");
     const legacyInlineRequests = Object.keys(this.data.requests).length > 0;
@@ -249,7 +255,7 @@ class CodexOfficeStore {
       this.directory(workspace);
       if (project && !this.project(project.id).rootPaths.includes(workspace)) throw new Error("Project folders changed. Reload before recruiting.");
       const id = crypto.randomUUID();
-      const session = { id, name, workspace, ...(provider ? { runtimeProvider: provider } : {}), projectId: project?.id ?? null, ...(recruitment ? { recruitment } : {}), updatedAt: Date.now(), status: "idle", settings,
+      const session = { id, name, workspace, ...(provider ? { runtimeProvider: provider } : {}), projectId: project?.id ?? null, ...(recruitment ? { recruitment } : {}), updatedAt: Date.now(), status: "idle", settings: this.data.codexDefaults ? inheritModel(settings) : settings,
         avatarSeed: id, avatarProfile: { version: 1, seed: id, duck: createDuckAppearanceFromSeed(id) } };
       if (template?.title !== undefined) {
         if (!this.initializePosition) throw new Error("Recruitment positions are unavailable; no employee was created");
@@ -340,7 +346,7 @@ class CodexOfficeStore {
     if (input.lastTurnId !== undefined && (typeof input.lastTurnId !== "string" || !input.lastTurnId.trim() || input.lastTurnId.length > 160 || !source.codexThreadId)) throw new Error("Choose a completed turn from this conversation");
     return this.mutation(source.id, () => this.once(input, async () => {
       const result = source.codexThreadId ? await this.client.call("thread/fork", { threadId: source.codexThreadId, ...(input.lastTurnId === undefined ? {} : { lastTurnId: input.lastTurnId }), excludeTurns: true, deferGoalContinuation: true }) : null;
-      const row = { id: crypto.randomUUID(), name, workspace: source.workspace, projectId: source.projectId, updatedAt: Date.now(), status: "idle", settings: { ...source.settings },
+      const row = { id: crypto.randomUUID(), name, workspace: source.workspace, projectId: source.projectId, updatedAt: Date.now(), status: "idle", settings: this.data.codexDefaults ? inheritModel(source.settings) : { ...source.settings },
         ...(result ? { codexThreadId: result.thread.id, hasTurns: source.hasTurns, projectContext: source.projectContext, composerToolsVersion: source.composerToolsVersion, ...(source.developerInstructionsThreadId ? { developerInstructionsThreadId: result.thread.id } : {}) } : {}) };
       this.data.sessions.push(row); return { threadId: row.id };
     }));
@@ -351,9 +357,51 @@ class CodexOfficeStore {
     const row = this.get(id);
     return normalizeQueueMode(row.settings?.queueMode) || normalizeQueueMode(this.defaultQueueMode) || "steer";
   }
+  configureCodexDefaults(isLeadership) {
+    this.isCodexLeadership = isLeadership;
+    if (this.data.codexDefaults) return;
+    // Write the migration marker and cleared legacy pairs in the same commit.
+    for (const row of this.data.sessions) row.settings = inheritModel(row.settings);
+    this.data.codexDefaults = structuredClone(INITIAL_CODEX_DEFAULTS);
+    this.save({ durable: true });
+  }
+  modelSettings(row, result = {}, leadership) {
+    const groups = this.data.codexDefaults;
+    if (!groups) return { current: { model: row.settings.model || result.model || this.defaultModel || "",
+      effort: row.settings.effort ?? result.reasoningEffort ?? null }, modelOverride: false };
+    const defaults = groups[(leadership ?? this.isCodexLeadership(row.id)) ? "leadership" : "others"];
+    const modelOverride = typeof row.settings.model === "string";
+    const current = modelOverride ? { model: row.settings.model, effort: row.settings.effort } : defaults;
+    return { current, defaults, modelOverride };
+  }
+  async codexDefaults(client, input, guard) {
+    const models = await modelChoices(client);
+    guard();
+    if (input !== undefined) {
+      const groups = {};
+      for (const key of ["leadership", "others"]) {
+        const pair = input?.[key];
+        if (typeof pair?.model !== "string" || typeof pair?.effort !== "string") throw new Error("Choose a model and effort for both Codex defaults");
+        settingsPatch(pair, pair, { models });
+        groups[key] = { model: pair.model, effort: pair.effort };
+      }
+      this.data.codexDefaults = groups;
+      this.save({ durable: true });
+      await this.refreshQueuedModelSettings();
+    }
+    return { ...this.data.codexDefaults, models };
+  }
+  async refreshQueuedModelSettings() {
+    if (!this.ready) return;
+    const pending = this.data.sessions.filter(row => !row.archived && row.codexThreadId &&
+      Object.values(row.queuedInputs || {}).some(input => !input.turnId && input.binding?.nativeThreadId === row.codexThreadId));
+    await Promise.all(pending.map(row => this.syncQueuedSettings(row, { allowResume: false }).catch(error => {
+      console.warn("Could not synchronize Codex settings for queued input:", error.message);
+    })));
+  }
   current(id, result = {}) {
     const row = this.get(id);
-    return { model: row.settings.model || result.model || this.defaultModel || "", effort: row.settings.effort ?? result.reasoningEffort ?? null, accessMode: row.settings.accessMode, queueMode: this.queueMode(id) };
+    return { ...this.modelSettings(row, result).current, accessMode: row.settings.accessMode, queueMode: this.queueMode(id) };
   }
   async choices(id) {
     const choices = await sessionChoices(this.client, this.get(id).workspace);
@@ -366,20 +414,30 @@ class CodexOfficeStore {
     const row = this.get(id);
     const needsRemoteChoices = Boolean(input && typeof input === "object" && !Array.isArray(input) && (input.model !== undefined || input.effort !== undefined || input.accessMode !== undefined));
     const choices = needsRemoteChoices ? await this.choices(id) : { models: [], accessModes: [], queueModes: QUEUE_MODES.map(mode => ({ ...mode })), queueModeAvailable: true };
-    const patch = settingsPatch(input, this.current(id), choices);
+    const reset = this.data.codexDefaults && input?.resetModelDefaults === true;
+    if (reset && (input.model !== undefined || input.effort !== undefined)) throw new Error("Reset or select a model and effort");
+    const current = this.current(id);
+    const fields = reset ? Object.fromEntries(Object.entries(input).filter(([key]) => key !== "resetModelDefaults")) : input;
+    const patch = reset && !Object.keys(fields).length ? {} : settingsPatch(fields, current, choices);
+    const modelChanged = patch.model !== undefined || patch.effort !== undefined;
+    if (this.data.codexDefaults && modelChanged) {
+      patch.model ??= current.model;
+      patch.effort ??= current.effort ?? choices.models.find(model => model.id === patch.model)?.defaultEffort;
+    }
     this.assertMutable(id);
     guard();
-    row.settings = { ...row.settings, ...(patch.model ? { model: patch.model } : {}), ...(patch.effort ? { effort: patch.effort } : {}), ...(patch.permissions ? { accessMode: patch.permissions } : {}), ...(patch.queueMode ? { queueMode: patch.queueMode } : {}) };
-    this.save();
-    if (sync && row.codexThreadId && (patch.model || patch.effort || patch.permissions)) await this.syncQueuedSettings(row, { allowResume });
+    row.settings = { ...(reset ? inheritModel(row.settings) : row.settings), ...(patch.model ? { model: patch.model } : {}), ...(patch.effort ? { effort: patch.effort } : {}), ...(patch.permissions ? { accessMode: patch.permissions } : {}), ...(patch.queueMode ? { queueMode: patch.queueMode } : {}) };
+    this.save({ durable: Boolean(this.data.codexDefaults && (modelChanged || reset)) });
+    if (sync && row.codexThreadId && (modelChanged || reset || patch.permissions)) await this.syncQueuedSettings(row, { allowResume });
     return { updated: true };
   }
   overrides(id) {
     const row = this.get(id), access = ACCESS[row.settings.accessMode];
-    return { cwd: row.workspace, ...(row.settings.model ? { model: row.settings.model } : {}), ...(row.settings.effort ? { effort: row.settings.effort } : {}), approvalPolicy: access.approvalPolicy,
+    const pair = this.data.codexDefaults ? this.modelSettings(row).current : row.settings;
+    return { cwd: row.workspace, ...(pair.model ? { model: pair.model } : {}), ...(pair.effort ? { effort: pair.effort } : {}), approvalPolicy: access.approvalPolicy,
       sandboxPolicy: { type: access.policy, ...(access.policy === "workspaceWrite" ? { writableRoots: this.sessionFolders(row), networkAccess: false } : access.policy === "readOnly" ? { networkAccess: false } : {}) } };
   }
-  emptyContext(row) { return { ...this.current(row.id), cwd: row.workspace, thread: { id: row.id }, reasoningEffort: row.settings.effort }; }
+  emptyContext(row) { const current = this.current(row.id); return { ...current, cwd: row.workspace, thread: { id: row.id }, reasoningEffort: current.effort }; }
   async ensureThread(row, configuration = {}) {
     if (row.codexThreadId) return;
     if (!this.inflight.has(row.id)) this.inflight.set(row.id, (async () => {
@@ -390,12 +448,13 @@ class CodexOfficeStore {
         const company = suppliedCompany !== undefined ? suppliedCompany : (this.companyContext?.(row.id) ?? null);
         developerInstructions = this.developerInstructions(row, company);
       }
+      const pair = this.data.codexDefaults ? this.modelSettings(row).current : row.settings;
       const hasDeveloperInstructions = typeof developerInstructions === "string" && developerInstructions.length > 0;
       const result = await this.client.call("thread/start", {
         cwd: row.workspace,
         sandbox: mode.sandbox,
         approvalPolicy: mode.approvalPolicy,
-        ...(row.settings.model ? { model: row.settings.model } : {}),
+        ...(pair.model ? { model: pair.model } : {}),
         ...(hasDeveloperInstructions ? { developerInstructions } : {}),
         ...threadConfig,
         dynamicTools: OFFICE_CHAT_TOOLS,
@@ -464,16 +523,36 @@ class CodexOfficeStore {
   currentNativeSettings() {
     // Evidence is local to one app-server. A restarted child can reuse native
     // thread IDs without confirming the previous child's live settings.
-    if (this.nativeSettingsClient !== this.client) {
+    if (this.nativeSettingsClient !== this.client || this.nativeSettingsGeneration !== this.client?.scopeGeneration) {
       this.nativeSettings.clear();
       this.nativeSettingsClient = this.client;
+      this.nativeSettingsGeneration = this.client?.scopeGeneration;
     }
     return this.nativeSettings;
   }
-  async syncQueuedSettings(row, { allowResume = true } = {}) {
+  syncQueuedSettings(row, options) {
+    const id = row.codexThreadId;
+    const previous = this.nativeSettingsWrites.get(id) ?? Promise.resolve();
+    const next = previous.catch(() => {}).then(() => {
+      if (row.codexThreadId !== id) throw versionChanged("Native conversation changed before applying next-turn settings");
+      return this.applyQueuedSettings(row, options);
+    }).finally(() => {
+      if (this.nativeSettingsWrites.get(id) === next) this.nativeSettingsWrites.delete(id);
+    });
+    this.nativeSettingsWrites.set(id, next);
+    return next;
+  }
+  async applyQueuedSettings(row, { allowResume = true } = {}) {
     const nativeId = row.codexThreadId;
+    const client = this.client, generation = client.scopeGeneration;
+    const assertTarget = () => {
+      if (this.client !== client || client.scopeGeneration !== generation || row.codexThreadId !== nativeId) {
+        throw versionChanged("Native conversation changed while applying next-turn settings");
+      }
+    };
     if (allowResume && !this.currentNativeSettings().has(nativeId) && row.hasTurns) {
-      const current = await this.client.call("thread/resume", { threadId: nativeId, excludeTurns: true });
+      const current = await client.call("thread/resume", { threadId: nativeId, excludeTurns: true });
+      assertTarget();
       this.settingsApplied(nativeId, { ...current, effort: current.reasoningEffort, sandboxPolicy: current.sandbox });
     }
     const policy = this.overrides(row.id);
@@ -488,8 +567,9 @@ class CodexOfficeStore {
     try {
       // RPC ACK only confirms submission. The native applied notification is
       // the policy boundary for an autonomous next turn, including busy threads.
-      await this.client.call("thread/settings/update", { threadId: nativeId, ...policy });
+      await client.call("thread/settings/update", { threadId: nativeId, ...policy });
       await applied;
+      assertTarget();
     } finally {
       clearTimeout(timer); waiters.delete(wait); if (!waiters.size) this.settingsWaiters.delete(nativeId);
     }
@@ -511,7 +591,10 @@ class CodexOfficeStore {
     assertDispatch();
     try { await this.ensureThread(row); } catch (error) { error.nativeDispatchPrevented = true; throw error; }
     assertDispatch();
-    try { await this.syncQueuedSettings(row); } catch (error) { error.nativeDispatchPrevented = true; throw error; }
+    try {
+      do { await this.syncQueuedSettings(row); }
+      while (this.data.codexDefaults && !this.settingsMatch(this.currentNativeSettings().get(row.codexThreadId), this.overrides(id)));
+    } catch (error) { error.nativeDispatchPrevented = true; throw error; }
     assertDispatch();
     // Snapshot in the queued user input, not developer injection into a busy turn.
     const tasks = this.todoContext?.(id);
@@ -624,7 +707,7 @@ class CodexOfficeStore {
         questionIds: Array.isArray(dispatchQuestions?.answering) ? [...dispatchQuestions.answering] : [] } : null;
       // Dispatch identity stays local; nonce changes must not churn model context.
       const packet = starting ? this.contextPacket(row, { tasks: dispatchTasks, questionContext: dispatchQuestions, company: dispatchCompany, agentState: this.agentStateContext?.(row.id) }) : null;
-      const overrides = starting ? this.overrides(row.id) : null;
+      let overrides = starting ? this.overrides(row.id) : null;
       const voiceSettings = voiceStarting ? { cwd: row.workspace, sandbox: ACCESS[row.settings.accessMode].sandbox, approvalPolicy: overrides.approvalPolicy,
         ...(overrides.model ? { model: overrides.model } : {}), config: {
           ...(overrides.effort ? { model_reasoning_effort: overrides.effort } : {}),
@@ -634,7 +717,7 @@ class CodexOfficeStore {
       if (starting) await this.ensureThread(row, voiceSettings ? { ...voiceSettings, company: dispatchCompany } : { company: dispatchCompany });
       if (!row.codexThreadId) throw new Error("This Office session has no Codex turn yet");
       if (measurement) Object.assign(measurement, { nativeThreadId: row.codexThreadId, generation: this.client.scopeGeneration,
-        role: dispatchCompany?.title || "unknown", configuredModel: row.settings?.model || this.defaultModel || "unknown", configuredEffort: row.settings?.effort || "unknown" });
+        role: dispatchCompany?.title || "unknown", configuredModel: overrides?.model || this.defaultModel || "unknown", configuredEffort: overrides?.effort || "unknown" });
       const mapped = { ...params, ...(!voiceStarting && overrides || {}), threadId: row.codexThreadId };
       delete mapped.officeNotificationBrief; delete mapped.conversationVersion;
       if (starting) {
@@ -698,6 +781,10 @@ class CodexOfficeStore {
       if (restoreQuestions) mapped.itemsView = "full";
       try {
         if (["turn/start", "turn/steer", "thread/realtime/start"].includes(method)) assertDispatch();
+        if (method === "turn/start" && this.data.codexDefaults) {
+          overrides = this.overrides(row.id);
+          Object.assign(mapped, overrides);
+        }
         runtimeDispatch?.onDispatch?.();
         nativeInvoked = true;
         const result = await this.client.call(method, mapped);
