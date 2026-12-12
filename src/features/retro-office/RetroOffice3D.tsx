@@ -1808,6 +1808,7 @@ export function RetroOffice3D({
   monitorAgentId = null,
   monitorByAgentId = EMPTY_MONITOR_MAP,
 
+  codexSettings,
   voiceSettings,
   notificationSettings,
   runtimeProvider,
@@ -1884,6 +1885,7 @@ export function RetroOffice3D({
   monitorByAgentId?: OfficeDeskMonitorMap;
 
   experience?: ExperienceController;
+  codexSettings?: React.ReactNode;
   voiceSettings?: React.ReactNode;
   notificationSettings?: React.ReactNode;
   runtimeProvider?: OfficeRuntimeProvider;
@@ -6076,6 +6078,7 @@ export function RetroOffice3D({
             </div>
             <div className="min-h-0 flex-1 overflow-y-auto">
               <SettingsPanel
+                codexSettings={codexSettings}
                 voiceSettings={voiceSettings}
                 notificationSettings={notificationSettings}
                 runtimeProvider={runtimeProvider}

@@ -8,7 +8,15 @@ export type QueueMode = "queue" | "steer";
 type ChatSettings = { model: string | null; effort: string | null; accessMode: string | null; queueMode?: QueueMode | null };
 export type SettingsTarget = { provider: string; ready: boolean; revision?: string | number };
 type QueueModeOption = { id: QueueMode; name: string; description?: string | null; allowed: boolean };
-type Choices = SettingsTarget & { models: { id: string; name: string; efforts: string[]; effortNames?: Record<string, string>; defaultEffort: string | null }[];
+export type SettingsModel = {
+  id: string;
+  name: string;
+  efforts: string[];
+  effortNames?: Record<string, string>;
+  defaultEffort: string | null;
+};
+type Choices = SettingsTarget & { models: SettingsModel[];
+  modelOverride?: boolean;
   accessModes: { id: string; name: string; description?: string | null; allowed: boolean }[];
   queueModes?: QueueModeOption[];
   current: ChatSettings; effective: ChatSettings; defaults: Pick<ChatSettings, "model" | "accessMode" | "queueMode"> & { effort?: string | null };
@@ -56,8 +64,9 @@ export function SessionSettings({ client, threadId, target, revision, disabled, 
     });
     return () => { stopped = true; };
   }, [client, threadId, provider, ready, connected, key, targetRevision, revision, attempt]);
-  const update = async (settings: Partial<ChatSettings> & { confirmFullAccess?: boolean }) => {
+  const update = async (settings: Partial<ChatSettings> & { confirmFullAccess?: boolean; resetModelDefaults?: true }) => {
     const unavailable = (settings.model !== undefined || settings.effort !== undefined) && !choices?.modelAvailable
+      || settings.resetModelDefaults && (provider !== "codex" || choices?.modelOverride !== true || !connected)
       || settings.accessMode !== undefined && !choices?.accessAvailable
       || settings.queueMode !== undefined && !choices?.queueModeAvailable;
     if (busy || disabled || !choices || unavailable) return;
@@ -70,9 +79,10 @@ export function SessionSettings({ client, threadId, target, revision, disabled, 
     } finally { setAttempt(n => n + 1); setBusy(false); onBusyChange?.(false); }
   };
   const saved = choices?.current || empty, effective = choices?.effective || empty;
+  const codexInheritance = provider === "codex" && typeof choices?.modelOverride === "boolean";
   const current = {
-    model: saved.model || effective.model || choices?.defaults?.model || "",
-    effort: saved.effort || effective.effort,
+    model: saved.model || (codexInheritance ? choices?.defaults.model : effective.model || choices?.defaults?.model) || "",
+    effort: codexInheritance ? saved.effort : saved.effort || effective.effort,
     accessMode: saved.accessMode || effective.accessMode || choices?.defaults?.accessMode || "",
     queueMode: (saved.queueMode || effective.queueMode || choices?.defaults?.queueMode || null) as QueueMode | null,
   };
@@ -105,7 +115,7 @@ export function SessionSettings({ client, threadId, target, revision, disabled, 
     accessUnavailable ? t("Agent Access unavailable") : t("Select session access mode");
   const accessPending = choices?.accessAvailable && saved.accessMode && saved.accessMode !== effective.accessMode;
   const settingsNotice = notice && notice !== "Settings saved." ? notice :
-    modelPending || accessPending ? "Saved for next turn" : notice;
+    (modelPending && (!codexInheritance || active)) || accessPending ? "Saved for next turn" : notice;
   const modelBlocked = disabled || busy || !choices?.modelAvailable;
   const accessBlocked = disabled || busy || !choices?.accessAvailable;
   const queueModeBlocked = disabled || busy || !choices?.queueModeAvailable;
@@ -152,6 +162,12 @@ export function SessionSettings({ client, threadId, target, revision, disabled, 
         {!effort || !model?.efforts.includes(effort) ? <option value={effort || ""} disabled>{effort ? effortName(effort) : t(agy ? "Backend default" : "Default")}</option> : null}
         {model?.efforts.map(value => <option key={value} value={value}>{effortName(value)}</option>)}
       </select></label> : null}
+      {codexInheritance ? <div className="col-span-full flex flex-wrap items-center justify-between gap-2 text-xs text-white/65">
+        <span>{t(choices?.modelOverride ? "Personal override" : "Using group default")}</span>
+        {choices?.modelOverride ? <button type="button" disabled={disabled || busy || !connected} onClick={() => void update({ resetModelDefaults: true })} className="min-h-10 rounded-lg border border-white/15 px-3 text-white/85 disabled:opacity-45">
+          {t("Reset to default")}
+        </button> : null}
+      </div> : null}
     </div> : null}
     {permissionsOpen ? <div className="mb-2 rounded-xl border border-white/15 bg-[#172330] p-3"><label className="text-xs text-white/60">{t("Permissions")}<select aria-label={t("Select access mode")} value={current.accessMode} disabled={accessBlocked} onChange={event => changeAccess(event.target.value)} className={selectClass}>{!access ? <option value={current.accessMode}>{accessLabel}</option> : null}{choices?.accessModes.map(mode => <option key={mode.id} value={mode.id} disabled={!mode.allowed}>{t(mode.name)}</option>)}</select></label></div> : null}
     {confirmKey === key && choices?.accessAvailable ? <section role="dialog" aria-label={t("Confirm full access")} className="mb-2 rounded-xl border border-amber-300/30 bg-amber-900/15 p-3 text-xs text-amber-100">

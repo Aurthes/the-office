@@ -36,6 +36,7 @@ import type { MessageSearchTarget } from "@/features/office/components/MessageSe
 import { useSessionVoice } from "@/features/office/components/useSessionVoice";
 import { BackendUpdates } from "@/features/office/components/BackendUpdates";
 import { useOfficeRuntimeStatus } from "@/features/office/components/OfficeRuntimeSwitch";
+import { CodexDefaultsSettings } from "@/features/office/components/panels/CodexDefaultsSettings";
 import { ImportantNotificationBrief, NotificationSettings } from "@/features/office/components/ImportantNotifications";
 import { FloatingSessionVoice, SessionVoiceSettings } from "@/features/office/components/SessionVoice";
 import { SessionListDivider } from "@/features/office/components/SessionListDivider";
@@ -3479,6 +3480,7 @@ export function OfficeScreen({
           feedEvents={feedEvents}
           gatewayStatus={status}
           notificationSettings={sessionView ? <NotificationSettings client={client} connected={status === "connected"} /> : undefined}
+          codexSettings={sessionView ? <CodexDefaultsSettings client={client} connected={status === "connected"} /> : undefined}
           voiceSettings={sessionView ? <SessionVoiceSettings client={client} voice={voice} /> : undefined}
           runtimeProvider={sessionView ? activeRuntimeProvider : undefined}
           runCountByAgentId={runCountByAgentId}
