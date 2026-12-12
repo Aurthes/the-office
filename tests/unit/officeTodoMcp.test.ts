@@ -130,19 +130,27 @@ describe("compact model-facing Office information", () => {
     await change("delegate", "alice", { assigneeId: "bob", ...scope });
     expect(result.todo).toMatchObject({ id, phaseId: phaseIds[0], assigneeId: "bob", handoffId: handoffStack[0] });
     expect(result.todo).not.toHaveProperty("phases"); expect(result.todo).not.toHaveProperty("delegations");
+    expect(result.next).toMatch(/report.*End your turn unless you have independent work.*Do not poll, sleep or schedule/i);
+    expect(fullReplies.at(-1)).not.toHaveProperty("next");
     await change("delegate", "bob", { assigneeId: "carol", ...scope });
     expect(result.todo).toMatchObject({ id, phaseId: phaseIds[0], assigneeId: "carol", handoffId: handoffStack[1] });
     await expect(change("complete", "carol", { phaseId: phaseIds[0] })).rejects.toThrow(/acceptance/);
-    await change("submit", "carol", { report: "Behavior verified; artifact: result.json" });
+    await change("start", "carol");
+    expect(result.next).toMatch(/ready.*blocker.*question.*trade-off/i);
+    await change("submit", "carol", { report: "Initial check passed. Retry coverage pending." });
     expect(result.todo).toMatchObject({ id, phaseId: phaseIds[0], phaseStatus: "review", handoffId: handoffStack[1], handoffState: "review" });
     expect(result.todo).not.toHaveProperty("phases"); expect(result.todo).not.toHaveProperty("delegations");
     const details = await call("todo_get", { id });
     expect(details.todo.phases[0]).toMatchObject({ assigneeId: "carol", reviewerId: "bob" });
     expect(details.todo.documentation).toBe(documentation); expect(details.todo).not.toHaveProperty("events");
     expect(details.todo.phases[0].notes).toContain("Plan detail");
-    expect(details.todo.delegations[1]).toMatchObject({ ...scope, report: "Behavior verified; artifact: result.json" });
+    expect(details.todo.delegations[1]).toMatchObject({ ...scope, report: "Initial check passed. Retry coverage pending." });
+    await change("review", "bob", { accept: false, notes: "Tell me when the result covers retries too." });
+    expect(result.next).toContain("End your turn");
+    await change("submit", "carol", { report: "Behavior verified; artifact: result.json" });
     await change("review", "bob", { accept: true, notes: "Independently verified result.json" });
     expect(result.todo).toMatchObject({ phaseId: phaseIds[0], handoffState: "accepted" });
+    expect(result).not.toHaveProperty("next");
     await change("submit", "bob", { report: "Nested result verified" });
     await change("review", "alice", { accept: true, notes: "Final behavior verified" });
     // A later round on the same route must not replay its earlier closed report.
@@ -641,6 +649,21 @@ describe("compact Gemini-compatible MCP schemas and backend filtering", () => {
   });
 });
 
+it.each(["codex", "antigravity"])("gives %s a conversational brief and preserves delivery problems", async backend => {
+  const { handle } = createRequire(import.meta.url)("../../server/office-todo-mcp.js");
+  const catalog = await handle({ method: "tools/list" }, { backend, verify: null });
+  const brief = catalog.tools.find((tool: { name: string }) => tool.name === "todo_delegate").inputSchema.properties;
+  expect(brief.instructions.description).toMatch(/what you need.*why.*context/);
+  expect(brief.acceptanceCriteria.description).toMatch(/Tell me when.*exact result.*verify/);
+  for (const state of ["uncertain", "failed"]) {
+    const call = async () => ({ todo: { id: "task", delegations: [{ id: "h", workerId: "bob", state: "working", delivery: { state } }] } });
+    const reply = await handle({ method: "tools/call", params: { name: "todo_delegate", arguments: { assigneeId: "bob" } } }, { backend, call });
+    const visible = JSON.parse(reply.content[0].text);
+    expect(visible.todo.delivery.state).toBe(state);
+    expect(visible).not.toHaveProperty("next");
+  }
+});
+
 describe("R2-C compact todo_* MCP mutation receipts", () => {
   it("cuts receipt size by >=75% on a 6-phase 5-delegation task across delegate/start/submit/review and covers all mutation shapes", () => {
     const { modelResult } = createRequire(import.meta.url)("../../server/office-todo-mcp.js");
@@ -693,6 +716,7 @@ describe("R2-C compact todo_* MCP mutation receipts", () => {
 
     const delegated = modelResult("todo_delegate", { id: uuid(1), revision: 23, actorId: head, phaseId: phases[4].id, assigneeId: uuid(204), instructions: "Do work", requestId: "r1" }, raw);
     expect(delegated).toEqual({
+      next: expect.stringContaining("End your turn"),
       todo: {
         id: uuid(1), code: "T518", revision: 24, status: "running", progress: 4,
         phaseId: phases[4].id, handoffId: delegations[4].id, assigneeId: uuid(204),
@@ -703,6 +727,7 @@ describe("R2-C compact todo_* MCP mutation receipts", () => {
 
     const started = modelResult("todo_start", { id: uuid(1), revision: 24, actorId: uuid(204), phaseId: phases[4].id }, raw);
     expect(started).toEqual({
+      next: expect.stringContaining("Submit once"),
       todo: {
         id: uuid(1), code: "T518", revision: 24, status: "running", progress: 4,
         phaseId: phases[4].id, phaseStatus: "running", handoffId: delegations[4].id, handoffState: "working",

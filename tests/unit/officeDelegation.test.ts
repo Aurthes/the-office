@@ -72,6 +72,19 @@ describe("real-session Office delegation", () => {
     await f.runtime.submit(f.input(task.id, f.worker, { report: "Fixed" })); await f.settle(); const count = f.send.mock.calls.length;
     await f.runtime.review(f.input(task.id, f.manager, { accept: true, notes: "Verified" })); expect(f.send.mock.calls.length).toBe(count);
   });
+  it("delivers a natural brief and reply without internal turn guidance or duplicated context", async () => {
+    const f = await fixture(), task = f.create();
+    const instructions = "Can you check why the export drops Friday? We need the full week for Monday’s review.";
+    const acceptanceCriteria = "Tell me when you have the corrected file and the row counts for each day.";
+    await f.runtime.delegate(f.input(task.id, f.manager, { assigneeId: f.worker, instructions, acceptanceCriteria }));
+    const body = (index: number) => f.send.mock.calls[index][1].split("\n\n").slice(2).join("\n\n");
+    expect(body(0)).toBe(instructions + "\n\n" + acceptanceCriteria);
+    const report = "The full week is in week.csv. I checked all five daily totals against counts.csv.";
+    await f.runtime.submit(f.input(task.id, f.worker, { report }));
+    await f.settle();
+    expect(f.send).toHaveBeenCalledTimes(2);
+    expect(body(1)).toBe(report);
+  });
   it("delivers only the new handoff input or report with a usable revision", async () => {
     const f = await fixture(), task = f.create();
     f.todos.change(f.input(task.id, f.manager, { documentation: "Current scope; frozen inputs. Artifact: result.json" }), "edit");
