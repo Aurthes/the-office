@@ -63,6 +63,8 @@ it("routes voice-connected idle and busy Agent inputs to native queue while huma
     const initialDefaults = await client.call("office.codexDefaults.get");
     const leadership = { model: "gpt-6.3-astra", effort: "high" };
     const others = { model: "gpt-6.3-astra", effort: "medium" };
+    expect(await client.call("office.modelDefaults.get", { provider: "codex" })).toEqual(initialDefaults);
+    await expect(client.call("office.modelDefaults.get", { provider: "antigravity" })).rejects.toThrow();
     expect(initialDefaults).toMatchObject({ leadership, others });
     expect(initialDefaults.models).toEqual((await client.call("session.settings.choices", { threadId: target })).models);
     expect(await client.call("session.settings.choices", { threadId: ceoId })).toMatchObject({ current: leadership, defaults: leadership, modelOverride: false });

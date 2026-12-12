@@ -28,8 +28,8 @@ const log = entry => fs.appendFileSync(logFile, JSON.stringify(entry) + "\\n");
 let serial = 0;
 const pending = [];
 const configOptions = [
-  { id: "model", type: "select", currentValue: "neon", options: [{ value: "neon", name: "Neon" }] },
-  { id: "thought_level", type: "select", currentValue: "high", options: [{ value: "high", name: "High" }] },
+  { id: "model", type: "select", currentValue: "gemini-4-neon", options: [{ value: "gemini-4-neon", name: "Neon" }] },
+  { id: "thought_level", type: "select", currentValue: "high", options: [{ value: "medium", name: "Medium" }, { value: "high", name: "High" }] },
   { id: "mode", type: "select", currentValue: "default", options: [{ value: "default", name: "Default" }, { value: "auto", name: "Auto" }] },
 ];
 fs.writeFileSync(pidFile, String(process.pid));
@@ -42,7 +42,7 @@ process.on("SIGUSR1", () => {
 });
 rl.on("line", line => {
   const frame = JSON.parse(line);
-  log({ method: frame.method, id: frame.id, params: frame.params });
+  log({ method: frame.method, id: frame.id, params: frame.params, config: Object.fromEntries(configOptions.map(option => [option.id, option.currentValue])) });
   if (frame.method === "session/cancel") {
     while (pending.length) {
       const item = pending.shift();
@@ -125,16 +125,32 @@ it("wires Antigravity queueMode settings and busy Queue vs Steer through codex-o
 
   try {
     await vi.waitFor(async () => expect((await fetch(`http://127.0.0.1:${port}/health`)).ok, stderr).toBe(true), { timeout: 8000 });
+    const head = await client.call("session.create", { name: "AGY Lead", workspace: root, requestId: "create-head" });
     const created = await client.call("session.create", { name: "AGY Worker", workspace: root, requestId: "create-agy" });
     const threadId = created.threadId;
 
+    const provider = "antigravity";
+    const leadership = { model: "gemini-4-neon", effort: "high" };
+    const others = { model: "gemini-4-neon", effort: "medium" };
+    const initial = await client.call("office.modelDefaults.get", { provider });
+    expect(initial).toMatchObject({ leadership, others });
+    await expect(client.call("office.modelDefaults.update", { provider, leadership, others: { ...others, effort: "bad" } })).rejects.toThrow();
+    await expect(client.call("office.modelDefaults.update", { provider: "codex", leadership, others })).rejects.toThrow();
+    expect(await client.call("office.modelDefaults.get", { provider })).toEqual(initial);
+    const { ceo } = require("../../src/lib/office/identities.json");
+    for (const id of [ceo, head.threadId]) {
+      expect(await client.call("session.settings.choices", { threadId: id, provider })).toMatchObject({
+        current: leadership, defaults: leadership, modelOverride: false,
+      });
+    }
     const initialChoices = await client.call("session.settings.choices", { threadId, provider: "antigravity" });
     expect(initialChoices).toMatchObject({
       provider: "antigravity",
       ready: true,
       queueModeAvailable: true,
       queueModes: [{ id: "queue", name: "Queue", allowed: true }, { id: "steer", name: "Steer", allowed: true }],
-      current: { queueMode: "steer" },
+      modelOverride: false,
+      current: { ...others, queueMode: "steer" },
       effective: { queueMode: "steer" },
       defaults: { queueMode: "steer" },
     });
@@ -144,10 +160,17 @@ it("wires Antigravity queueMode settings and busy Queue vs Steer through codex-o
     expect(t1).toMatchObject({ status: "submitted" });
     await vi.waitFor(() => expect(readPrompts()).toHaveLength(1));
 
+    expect(readPrompts()[0].config).toMatchObject({ model: others.model, thought_level: "medium" });
+    await client.call("session.settings.update", { threadId, provider, settings: leadership });
     const steered = await client.call("session.send", { threadId, message: "Gateway steer 2", requestId: "gw-2" });
     expect(steered).toEqual({ status: "submitted", turnId: t1.turnId });
     await vi.waitFor(() => expect(readPrompts()).toHaveLength(2));
 
+    expect(readPrompts()[1].config.thought_level).toBe("medium");
+    expect(await client.call("session.settings.choices", { threadId, provider })).toMatchObject({
+      modelOverride: true, current: leadership, effective: others,
+    });
+    await client.call("session.settings.update", { threadId, provider, settings: { resetModelDefaults: true } });
     const runningList = await client.call("agents.list", {});
     expect(runningList.agents.find((a: { id: string }) => a.id === threadId)).toMatchObject({
       status: "running",
@@ -189,9 +212,14 @@ it("wires Antigravity queueMode settings and busy Queue vs Steer through codex-o
     const queued = await client.call("session.send", { threadId, message: "Gateway queued 4", requestId: "gw-4" });
     expect(queued).toEqual({ status: "queued", journalId: "gw-4" });
     expect(readPrompts()).toHaveLength(3);
+    await client.call("office.modelDefaults.update", { provider, leadership, others: leadership });
+    expect(await client.call("session.settings.choices", { threadId, provider })).toMatchObject({
+      modelOverride: false, current: leadership, effective: others,
+    });
 
     process.kill(Number(fs.readFileSync(pidFile, "utf8")), "SIGUSR1");
     await vi.waitFor(() => expect(readPrompts()).toHaveLength(4));
+    expect(readPrompts()[3].config.thought_level).toBe("high");
     expect(readPrompts()[3].params.prompt[0].text).toContain("Gateway queued 4");
 
     // While active in Queue mode, enqueue another message then Stop -> queued message stays held.

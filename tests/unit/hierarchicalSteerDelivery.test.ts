@@ -361,8 +361,8 @@ const pidFile=path.join(process.env.HOME,'acp.pid');
 const log=entry=>fs.appendFileSync(logFile,JSON.stringify(entry)+'\\n');
 let serial=0;const pending=[];
 const configOptions=[
-  {id:'model',type:'select',currentValue:'neon',options:[{value:'neon',name:'Neon'}]},
-  {id:'thought_level',type:'select',currentValue:'high',options:[{value:'high',name:'High'}]},
+  {id:'model',type:'select',currentValue:'gemini-4-neon',options:[{value:'gemini-4-neon',name:'Neon'}]},
+  {id:'thought_level',type:'select',currentValue:'medium',options:[{value:'medium',name:'Medium'},{value:'high',name:'High'}]},
   {id:'mode',type:'select',currentValue:'default',options:[{value:'default',name:'Default'}]},
 ];
 fs.writeFileSync(pidFile,String(process.pid));

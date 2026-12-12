@@ -14,8 +14,6 @@ const { autoOfficePermission } = require("./office-tool-permissions");
 const { workAction, currentWorkActivity } = require("./codex-work-activity");
 const { conversation } = require("./codex-conversations");
 const { diffContextSlices } = require("./codex-office-store");
-const { isDepartmentManager } = require("../src/lib/office/organization-structure");
-const { ceo: CEO_ID } = require("../src/lib/office/identities.json");
 const {
   DEFAULT_CONVERSATIONS_DIR,
   extractCanonicalFromText,
@@ -112,44 +110,14 @@ function promptSectionHash(text) {
   return typeof text === "string" && text ? crypto.createHash("sha256").update(text).digest("hex") : null;
 }
 
+function supportedDefaultEffort(option) {
+  return option?.efforts.includes(option.defaultEffort) ? option.defaultEffort : null;
+}
+
 function defaultAccessMode(row, choices = []) {
   if (row.antigravityAccessMode) return row.antigravityAccessMode;
   if (row.settings?.accessMode !== ":read-only" && choices.some(choice => choice.id === "auto")) return "auto";
   return null;
-}
-
-const DISABLED_EFFORT_DEFAULTS = new Set(["none", "off", "default", "false", "0"]);
-
-function configuredWorkerDefaultEffort() {
-  const raw = process.env.OFFICE_AGY_WORKER_DEFAULT_EFFORT;
-  if (raw === undefined || raw === null) return "medium";
-  const trimmed = String(raw).trim();
-  if (!trimmed) return "medium";
-  if (DISABLED_EFFORT_DEFAULTS.has(trimmed.toLowerCase())) return null;
-  return trimmed;
-}
-
-function isLeadershipCompanyContext(company, rowId) {
-  if (rowId === CEO_ID) return true;
-  if (!company || typeof company !== "object" || company.unavailable) return true;
-  const title = typeof company.title === "string" ? company.title.trim() : "";
-  if (!title) return true;
-  if (/^ceo$/i.test(title) || isDepartmentManager({ title })) return true;
-  if (company.canRecruit || company.hasDirectReports) return true;
-  if (Array.isArray(company.directReports) && company.directReports.length > 0) return true;
-  return false;
-}
-
-function matchThoughtChoice(choices, target) {
-  if (!Array.isArray(choices) || !choices.length || typeof target !== "string" || !target.trim()) return null;
-  const trimmed = target.trim();
-  const lower = trimmed.toLowerCase();
-  const exact = choices.find(choice => choice?.id === trimmed);
-  if (exact) return exact.id;
-  const byId = choices.find(choice => typeof choice?.id === "string" && choice.id.trim().toLowerCase() === lower);
-  if (byId) return byId.id;
-  const byName = choices.find(choice => typeof choice?.name === "string" && choice.name.trim().toLowerCase() === lower);
-  return byName ? byName.id : null;
 }
 
 const normalizeTokenUsage = raw => {
@@ -662,36 +630,27 @@ class AntigravitySessionRuntime {
   queueModeOf(row) {
     return isQueueMode(row?.antigravityQueueMode) ? row.antigravityQueueMode : DEFAULT_QUEUE_MODE;
   }
-  defaultEffortForSession(row, nativeSettings) {
-    if (!row) return null;
-    if (row.antigravityEffort) return row.antigravityEffort;
-    const target = configuredWorkerDefaultEffort();
-    if (!target) return null;
-    let company = null;
-    try { company = this.store.companyContext?.(row.id) ?? null; }
-    catch { return null; }
-    if (isLeadershipCompanyContext(company, row.id)) return null;
-    const choices = Array.isArray(nativeSettings?.thought?.choices) ? nativeSettings.thought.choices : [];
-    return matchThoughtChoice(choices, target);
+  modelSettings(row) {
+    return this.store.providerModelSettings?.("antigravity", row) ?? {
+      current: { model: row.antigravityModel ?? null, effort: row.antigravityEffort ?? null },
+      modelOverride: Boolean(row.antigravityModel || row.antigravityEffort),
+    };
   }
   async settingsChoices(id, isBound) {
     const row = this.store.get(id), catalog = await this.modelCatalog();
     const native = isBound ? this.joinedSettings(id) : null;
     const queueMode = this.queueModeOf(row);
-    const activeModelId = row.antigravityModel ?? native?.model ?? catalog.current;
-    const activeModel = catalog.models.find(choice => choice.id === activeModelId) ?? null;
-    const defaultThoughtChoices = activeModel
-      ? activeModel.efforts.map(effortId => ({ id: effortId, name: activeModel.effortNames?.[effortId] ?? effortId }))
-      : (native?.thought?.choices || []);
-    const defaultEffort = this.defaultEffortForSession({ ...row, antigravityEffort: null }, { thought: { choices: defaultThoughtChoices } });
+    const { current, defaults, modelOverride } = this.modelSettings(row);
+    const selected = catalog.models.find(choice => choice.id === current.model);
     return {
       models: catalog.models, accessModes: catalog.access.choices.map(choice => ({ ...choice, allowed: true })),
       queueModes: QUEUE_MODES.map(mode => ({ ...mode })),
       modelAvailable: catalog.models.length > 0, accessAvailable: catalog.access.choices.length > 0,
       queueModeAvailable: true,
-      current: { model: row.antigravityModel ?? null, effort: row.antigravityEffort ?? null, accessMode: row.antigravityAccessMode ?? null, queueMode },
+      modelOverride,
+      current: { ...current, effort: current.effort ?? supportedDefaultEffort(selected), accessMode: row.antigravityAccessMode ?? null, queueMode },
       effective: { model: native?.model ?? null, effort: native?.thought.selected?.id ?? null, accessMode: native?.access.selected?.id ?? null, queueMode },
-      defaults: { model: catalog.current, effort: defaultEffort, accessMode: defaultAccessMode(row, catalog.access.choices) ?? catalog.access.selected?.id ?? null, queueMode: DEFAULT_QUEUE_MODE }, nativeMode: native?.mode ?? null,
+      defaults: { ...defaults, accessMode: defaultAccessMode(row, catalog.access.choices) ?? catalog.access.selected?.id ?? null, queueMode: DEFAULT_QUEUE_MODE }, nativeMode: native?.mode ?? null,
     };
   }
   joinedSettings(id) {
@@ -700,28 +659,27 @@ class AntigravitySessionRuntime {
     const joined = this.joined.get(state.key);
     return this.isActiveWire(joined) ? state.nativeSettings : null;
   }
-  async settingsUpdate(id, input, guard, isBound) {
+  async settingsUpdate(id, input, guard) {
+    const reset = input?.resetModelDefaults === true;
+    if (reset && (input.model !== undefined || input.effort !== undefined)) throw new Error("Reset or select a model and effort");
     if (!input || !Object.keys(input).length || !Object.entries(input).every(([key, val]) =>
-      ["model", "effort", "accessMode", "queueMode"].includes(key) && typeof val === "string" && val)) throw unavailable("These Antigravity settings");
+      (key === "resetModelDefaults" && reset) || ["model", "effort", "accessMode", "queueMode"].includes(key) && typeof val === "string" && val)) throw unavailable("These Antigravity settings");
     if (input.queueMode !== undefined && !isQueueMode(input.queueMode)) throw new Error("This queue mode is not available on Antigravity");
     const row = this.store.get(id);
+    const editingPair = input.model !== undefined || input.effort !== undefined;
+    const catalog = editingPair || input.accessMode !== undefined ? await this.modelCatalog() : null;
+    guard();
+    if (input.accessMode && !catalog.access.choices.some(choice => choice.id === input.accessMode)) throw new Error("This permission mode is not available on Antigravity");
     const oldModel = row.antigravityModel, oldEffort = row.antigravityEffort, oldAccess = row.antigravityAccessMode, oldQueueMode = row.antigravityQueueMode;
-    const updatingNative = input.model !== undefined || input.effort !== undefined || input.accessMode !== undefined;
-    let nextModel = oldModel, nextEffort = oldEffort, nextAccess = oldAccess;
-    if (updatingNative) {
-      const catalog = await this.modelCatalog();
-      guard();
-      const model = input.model ?? row.antigravityModel ?? (isBound ? this.joinedSettings(id)?.model : null) ?? catalog.current;
-      const option = catalog.models.find(choice => choice.id === model);
+    let nextModel = reset ? undefined : oldModel, nextEffort = reset ? undefined : oldEffort;
+    if (editingPair) {
+      nextModel = input.model ?? this.modelSettings(row).current.model ?? catalog.current;
+      const option = catalog.models.find(choice => choice.id === nextModel);
       if (!option) throw new Error("This model is not available on Antigravity");
       if (input.effort && !option.efforts.includes(input.effort)) throw new Error("This Thinking Level is not available for the selected Antigravity model");
-      if (input.accessMode && !catalog.access.choices.some(choice => choice.id === input.accessMode)) throw new Error("This permission mode is not available on Antigravity");
-      nextModel = model;
-      nextEffort = input.effort ?? (model === oldModel ? oldEffort : undefined);
-      nextAccess = input.accessMode ?? oldAccess;
-    } else {
-      guard();
+      nextEffort = input.effort ?? (nextModel === oldModel ? oldEffort : undefined);
     }
+    const nextAccess = input.accessMode ?? oldAccess;
     const nextQueueMode = input.queueMode ?? oldQueueMode;
     row.antigravityModel = nextModel;
     row.antigravityEffort = nextEffort;
@@ -733,7 +691,7 @@ class AntigravitySessionRuntime {
       row.antigravityAccessMode = oldAccess; row.antigravityQueueMode = oldQueueMode;
       throw error;
     }
-    if (oldQueueMode !== nextQueueMode) {
+    if (reset || editingPair || oldQueueMode !== nextQueueMode) {
       const state = this.sessions.get(row.id);
       if (state) this.update(row, state);
       else this.publish({ type: "sessionChanged", threadId: row.id });
@@ -747,8 +705,15 @@ class AntigravitySessionRuntime {
       previous?.mode !== settings.mode) this.update(row, state);
     return settings;
   }
-  async prepareTurn(row, state, model, effort, guard = () => {}, accessMode) {
+  async prepareTurn(row, state, guard, accessMode) {
     guard();
+    let { model, effort } = this.modelSettings(row).current;
+    if (model && !effort) {
+      const option = (await this.modelCatalog()).models.find(choice => choice.id === model);
+      if (!option) throw new Error("This model is not available on Antigravity");
+      effort = supportedDefaultEffort(option);
+      guard();
+    }
     const client = await this.open(row, state);
     const assertCurrent = () => {
       guard();
@@ -757,35 +722,23 @@ class AntigravitySessionRuntime {
       }
     };
     assertCurrent();
-    const explicitEffort = Boolean(effort);
-    // Reconfirm an explicitly selected model before changing an explicitly selected Thinking Level.
-    const changingExplicitEffort = explicitEffort && state.nativeSettings?.thought.selected?.id !== effort;
-    if (model && (state.nativeSettings?.model !== model || changingExplicitEffort)) {
+    // Reconfirm the model before changing the Thinking Level.
+    const changingEffort = effort && state.nativeSettings?.thought.selected?.id !== effort;
+    if (model && (state.nativeSettings?.model !== model || changingEffort)) {
       const result = await client.call("session/set_config_option", { sessionId: state.nativeId, configId: "model", value: model });
       assertCurrent();
       if (this.applyReadback(row, state, result).model !== model) throw new Error("Antigravity did not confirm the selected model. No prompt was sent.");
     }
-    const targetEffort = explicitEffort ? effort : this.defaultEffortForSession(row, state.nativeSettings);
-    if (targetEffort) {
+    if (effort) {
       const native = state.nativeSettings;
-      const effectiveModel = model || native?.model || null;
-      const supported = Boolean(effectiveModel && native?.model === effectiveModel && native.thought.choices.some(choice => choice.id === targetEffort));
-      if (!supported) {
-        if (explicitEffort) {
-          throw new Error("This Thinking Level is no longer available for the selected Antigravity model. No prompt was sent.");
-        }
-      } else if (native.thought.selected?.id !== targetEffort) {
-        try {
-          const result = await client.call("session/set_config_option", { sessionId: state.nativeId, configId: "thought_level", value: targetEffort });
-          assertCurrent();
-          const confirmed = this.applyReadback(row, state, result);
-          if (explicitEffort && (confirmed.model !== effectiveModel || confirmed.thought.selected?.id !== targetEffort)) {
-            throw new Error("Antigravity did not confirm the selected Thinking Level. No prompt was sent.");
-          }
-        } catch (error) {
-          if (explicitEffort || error?.wireDisconnected) throw error;
-          assertCurrent();
-        }
+      if (!native?.model || !native.thought.choices.some(choice => choice.id === effort))
+        throw new Error("This Thinking Level is no longer available for the selected Antigravity model. No prompt was sent.");
+      if (native.thought.selected?.id !== effort) {
+        const result = await client.call("session/set_config_option", { sessionId: state.nativeId, configId: "thought_level", value: effort });
+        assertCurrent();
+        const confirmed = this.applyReadback(row, state, result);
+        if (confirmed.model !== native.model || confirmed.thought.selected?.id !== effort)
+          throw new Error("Antigravity did not confirm the selected Thinking Level. No prompt was sent.");
       }
     }
     if (accessMode === undefined) accessMode = defaultAccessMode(row, state.nativeSettings?.access.choices || []);
@@ -797,6 +750,8 @@ class AntigravitySessionRuntime {
         if (this.applyReadback(row, state, result).access.selected?.id !== accessMode) throw new Error("Antigravity did not confirm the selected permission mode. No prompt was sent.");
       }
     }
+    if ((model && state.nativeSettings?.model !== model) || (effort && state.nativeSettings?.thought.selected?.id !== effort))
+      throw new Error("Antigravity did not confirm the selected model and Thinking Level. No prompt was sent.");
     return client;
   }
   admissionState(id) {
@@ -1058,7 +1013,7 @@ class AntigravitySessionRuntime {
     const hasMore = changes.length > items.length;
     const native = this.joinedSettings(id);
     return { connected: this.ready(), version: hasMore ? items.at(-1).version : state.version, hasMore, historyEpoch: state.epoch,
-      settingsRevision: JSON.stringify([native?.model ?? null, native?.thought.selected?.id ?? null, native?.mode ?? null, this.queueModeOf(row)]),
+      settingsRevision: JSON.stringify([this.modelSettings(row), native?.model ?? null, native?.thought.selected?.id ?? null, native?.mode ?? null, this.queueModeOf(row)]),
       activeTurnId: state.turn?.id ?? null, activeTurnStartedAt: state.turn?.startedAt ?? null,
       workActivity: this.workActivity(state),
       turnStatus: state.turnStatus, error: state.error, stopped: Boolean(state.recovery.stopped),
@@ -1225,7 +1180,7 @@ class AntigravitySessionRuntime {
     this.update(row, state, true);
     // Register the opening promise and each prompt before yielding to the wire.
     // A busy human input uses the same ACP session and the same Office turn.
-    turn.opening ||= this.prepareTurn(row, state, row.antigravityModel, row.antigravityEffort, () => {
+    turn.opening ||= this.prepareTurn(row, state, () => {
       if (turn.stopped) throw prevented("Stopped before submission");
       guard?.();
     }, row.antigravityAccessMode);

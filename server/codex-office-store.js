@@ -2,7 +2,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
-const { QUEUE_MODES, normalizeQueueMode, modelChoices, sessionChoices, settingsPatch } = require("./codex-session-settings");
+const { QUEUE_MODES, normalizeQueueMode, sessionChoices, settingsPatch } = require("./codex-session-settings");
 const { sessionStatus } = require("./office-session-recovery");
 const { loadSessionHistoryPage } = require("./codex-session-history");
 const { clipText } = require("./codex-session-items");
@@ -12,10 +12,10 @@ const { ceo: CEO_ID } = require("../src/lib/office/identities.json");
 const { version: conversationVersion, conversation, forTurn, versionChanged } = require("./codex-conversations");
 const { createDuckAppearanceFromSeed } = require("../src/lib/avatars/duck-appearance");
 
-const INITIAL_CODEX_DEFAULTS = {
-  leadership: { model: "gpt-6.3-astra", effort: "high" },
-  others: { model: "gpt-6.3-astra", effort: "medium" },
-};
+const initialDefaults = model => ({
+  leadership: { model, effort: "high" },
+  others: { model, effort: "medium" },
+});
 const inheritModel = settings => ({ ...settings, model: null, effort: null });
 
 const sha256 = text => crypto.createHash("sha256").update(text).digest("hex");
@@ -357,39 +357,51 @@ class CodexOfficeStore {
     const row = this.get(id);
     return normalizeQueueMode(row.settings?.queueMode) || normalizeQueueMode(this.defaultQueueMode) || "steer";
   }
-  configureCodexDefaults(isLeadership) {
-    this.isCodexLeadership = isLeadership;
-    if (this.data.codexDefaults) return;
-    // Write the migration marker and cleared legacy pairs in the same commit.
-    for (const row of this.data.sessions) row.settings = inheritModel(row.settings);
-    this.data.codexDefaults = structuredClone(INITIAL_CODEX_DEFAULTS);
+  configureModelDefaults(isLeadership) {
+    this.isModelLeadership = isLeadership;
+    if (this.data.codexDefaults && this.data.antigravityDefaults) return;
+    this.data.antigravityDefaults ??= initialDefaults("gemini-4-neon");
+    // Only run the original Codex migration on stores that have never done it.
+    if (!this.data.codexDefaults) {
+      for (const row of this.data.sessions) row.settings = inheritModel(row.settings);
+      this.data.codexDefaults = initialDefaults("gpt-6.3-astra");
+    }
     this.save({ durable: true });
   }
-  modelSettings(row, result = {}, leadership) {
+  modelSettings(row, result = {}) {
     const groups = this.data.codexDefaults;
     if (!groups) return { current: { model: row.settings.model || result.model || this.defaultModel || "",
       effort: row.settings.effort ?? result.reasoningEffort ?? null }, modelOverride: false };
-    const defaults = groups[(leadership ?? this.isCodexLeadership(row.id)) ? "leadership" : "others"];
-    const modelOverride = typeof row.settings.model === "string";
-    const current = modelOverride ? { model: row.settings.model, effort: row.settings.effort } : defaults;
-    return { current, defaults, modelOverride };
+    return this.providerModelSettings("codex", row);
   }
-  async codexDefaults(client, input, guard) {
-    const models = await modelChoices(client);
-    guard();
+  providerModelSettings(provider, row, leadership) {
+    const groups = this.data[provider + "Defaults"];
+    if (!groups) return null;
+    const defaults = groups[(leadership ?? this.isModelLeadership(row.id)) ? "leadership" : "others"];
+    const { model, effort } = provider === "codex" ? row.settings :
+      { model: row.antigravityModel, effort: row.antigravityEffort };
+    if (!model && !effort) return { current: defaults, defaults, modelOverride: false };
+    return { current: { model: model ?? defaults.model, effort: effort ?? null }, defaults, modelOverride: true };
+  }
+  async modelDefaults(provider, catalog, input) {
+    const models = catalog.filter(model => model.id && model.efforts.length);
+    const field = provider + "Defaults";
     if (input !== undefined) {
       const groups = {};
       for (const key of ["leadership", "others"]) {
         const pair = input?.[key];
-        if (typeof pair?.model !== "string" || typeof pair?.effort !== "string") throw new Error("Choose a model and effort for both Codex defaults");
-        settingsPatch(pair, pair, { models });
+        if (typeof pair?.effort !== "string" || !pair.effort ||
+            !models.some(option => option.id === pair.model && option.efforts.includes(pair.effort)))
+          throw new Error("Choose a supported model and effort for both groups");
         groups[key] = { model: pair.model, effort: pair.effort };
       }
-      this.data.codexDefaults = groups;
-      this.save({ durable: true });
-      await this.refreshQueuedModelSettings();
+      const previous = this.data[field];
+      this.data[field] = groups;
+      try { this.save({ durable: true }); }
+      catch (error) { this.data[field] = previous; throw error; }
+      if (provider === "codex") await this.refreshQueuedModelSettings();
     }
-    return { ...this.data.codexDefaults, models };
+    return { ...this.data[field], models };
   }
   async refreshQueuedModelSettings() {
     if (!this.ready) return;

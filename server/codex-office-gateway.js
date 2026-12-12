@@ -11,6 +11,7 @@ const { OfficeNotifications } = require("./office-notifications");
 const { HEADER: PUSH_IDENTITY_HEADER } = require("./office-push-identity");
 const { isDepartmentManager } = require("../src/lib/office/organization-structure");
 const { CodexOfficeAccount } = require("./codex-office-account");
+const { modelChoices } = require("./codex-session-settings");
 const { CodexOfficeStore } = require("./codex-office-store");
 const { CodexBufferRefresh } = require("./codex-buffer-refresh");
 const { validateBufferInputs, bufferHistoryItems } = require("./codex-buffer-inputs");
@@ -353,11 +354,18 @@ function settingsRoute(p, write = false) {
   };
   return { target, guard };
 }
-async function codexDefaults(input) {
-  const client = requireCodex();
-  const result = await store.codexDefaults(client, input, () => {
-    if (requireCodex() !== client) throw unavailable("Settings for the selected backend");
-  });
+async function modelDefaults(provider, input) {
+  const target = runtime.settingsTarget();
+  const guard = () => {
+    const current = runtime.settingsTarget();
+    if (!current.ready || current.provider !== provider || current.adapter !== target.adapter)
+      throw unavailable("Settings for the selected backend");
+  };
+  guard();
+  const models = provider === "codex" ? await modelChoices(requireCodex())
+    : (await target.adapter.modelCatalog()).models;
+  guard();
+  const result = await store.modelDefaults(provider, models, input);
   if (input !== undefined) stream.refresh();
   return result;
 }
@@ -418,10 +426,9 @@ const readMessageContext = p => runtime.selected(p.threadId).messageContext?.(p)
 voice = new CodexOfficeVoice(store, controls, (ws, payload) => {
   if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "event", event: "session.voice", payload }));
 });
-const rosterModel = (row, leadership) => runtime.providerOf(row.id) === "codex"
-  ? store.modelSettings(row, {}, leadership.has(row.id)).current : {};
+const rosterModel = (row, leadership) => store.providerModelSettings(runtime.providerOf(row.id), row, leadership.has(row.id)).current;
 const agents = () => {
-  const pending = schedules.pendingThreadIds(), leadership = company.codexLeadershipIds();
+  const pending = schedules.pendingThreadIds(), leadership = company.modelLeadershipIds();
   return store.list().map(row => {
     const state = runtime.state(row.id);
     return {
@@ -495,7 +502,7 @@ store.questionContext = (id, requestId) => {
   return result;
 };
 const company = new OfficeCompany(store);
-store.configureCodexDefaults(id => company.codexLeadershipIds().has(id));
+store.configureModelDefaults(id => company.modelLeadershipIds().has(id));
 const organizationChanged = () => {
   void store.refreshQueuedModelSettings();
   stream.refresh(); changed();
@@ -797,7 +804,7 @@ const methods = {
   },
   "config.get": async () => ({ exists: true, hash: "office-codex-1", config: { gateway: { reload: { mode: "hot" } }, agents: { list: agents() } } }),
   "sessions.list": async p => {
-    const leadership = company.codexLeadershipIds();
+    const leadership = company.modelLeadershipIds();
     return { sessions: store.list().filter(row => !p.agentId || p.agentId === row.id).map(row => {
       const { model, effort } = { ...row, ...rosterModel(row, leadership) };
       return { key: key(row.id), displayName: row.name, updatedAt: row.updatedAt, model, thinkingLevel: effort };
@@ -810,7 +817,7 @@ const methods = {
   "session.history": p => { store.get(p.threadId); return runtime.history(p.threadId, p); },
   "session.search": p => { requireCodex(); return messageSearch.search(p); },
   "session.messageContext": readMessageContext,
-  "session.inspect": async (p, ws) => { const row = store.get(p.threadId); const state = runtime.state(p.threadId); return { ...store.list().find(row => row.id === p.threadId), ...rosterModel(row, company.codexLeadershipIds()), retrying: Boolean(state.retrying), historyEpoch: state.historyEpoch, ...(Object.hasOwn(state, "turnStatus") ? { turnStatus: state.turnStatus } : {}), ...(Object.hasOwn(state, "completedResult") ? { completedResult: state.completedResult } : {}), ...runtime.sessionInfo(p.threadId), settingsTarget: settingsTarget(), terminalAvailable: Boolean(ws?.officeTerminalBrowser && terminal.available(row)), runtime: "office", readOnly: false, controlsAvailable: runtime.forId(p.threadId).ready() || runtime.capabilities(p.threadId).send, capabilities: runtime.capabilities(p.threadId), ...(p.includeHistory === false ? {} : await history(p.threadId)) }; },
+  "session.inspect": async (p, ws) => { const row = store.get(p.threadId); const state = runtime.state(p.threadId); return { ...store.list().find(row => row.id === p.threadId), ...rosterModel(row, company.modelLeadershipIds()), retrying: Boolean(state.retrying), historyEpoch: state.historyEpoch, ...(Object.hasOwn(state, "turnStatus") ? { turnStatus: state.turnStatus } : {}), ...(Object.hasOwn(state, "completedResult") ? { completedResult: state.completedResult } : {}), ...runtime.sessionInfo(p.threadId), settingsTarget: settingsTarget(), terminalAvailable: Boolean(ws?.officeTerminalBrowser && terminal.available(row)), runtime: "office", readOnly: false, controlsAvailable: runtime.forId(p.threadId).ready() || runtime.capabilities(p.threadId).send, capabilities: runtime.capabilities(p.threadId), ...(p.includeHistory === false ? {} : await history(p.threadId)) }; },
   "session.attach": async p => { store.get(p.threadId); await runtime.attach(p.threadId); return runtimeSnapshot(p.threadId); },
   "session.subscribe": (p, ws) => { store.get(p.threadId); return stream.subscribe(ws, p.threadId, p.subscriptionId); },
   "session.unsubscribe": (p, ws) => stream.unsubscribe(ws, p.subscriptionId),
@@ -872,8 +879,10 @@ const methods = {
   "session.mcp": async p => { store.get(p.threadId); const result = await native.call("mcpServerStatus/list", { limit: 50 }); return { servers: result.data.map(server => ({ name: server.name, status: server.runtimeStatus || server.authStatus, tools: Object.keys(server.tools || {}).length })) }; },
   "session.continue": async p => { store.get(p.threadId); requireCapability(p.threadId, "send"); await runtime.requireInputAccount(p.threadId); const pending = store.pendingQuestions(p.threadId).map(q => q.requestId); const result = await runtime.send(p.threadId, "Continue where you left off.", p.requestId, [], { resumeInterrupted: true }); store.clearQuestions(p.threadId, pending); return result; },
   "session.stop": async p => { store.get(p.threadId); requireCapability(p.threadId, "stop"); refresh.cancel(p.threadId); try { return await runtime.stop(p.threadId, p.turnId); } finally { const row = todos.bound(p.threadId); if (row) broadcast("todos.updated", { id: row.id }); } },
-  "office.codexDefaults.get": () => codexDefaults(),
-  "office.codexDefaults.update": p => codexDefaults(p),
+  "office.modelDefaults.get": p => modelDefaults(p.provider),
+  "office.modelDefaults.update": p => modelDefaults(p.provider, p),
+  "office.codexDefaults.get": () => modelDefaults("codex"),
+  "office.codexDefaults.update": p => modelDefaults("codex", p),
   "session.settings.choices": async p => {
     const { target, guard } = settingsRoute(p);
     if (!target.ready || !target.adapter.settingsChoices) return { provider: target.provider, ready: false };
