@@ -24,6 +24,7 @@ type SettingsPanelProps = {
   onGatewayTokenChange?: (value: string) => void;
   onGatewayAdapterTypeChange?: (value: StudioGatewayAdapterType) => void;
   onOpenOnboarding?: () => void;
+  codexSettings?: ReactNode;
   voiceSettings?: ReactNode;
   notificationSettings?: ReactNode;
   runtimeProvider?: OfficeRuntimeProvider;
@@ -46,6 +47,7 @@ export function SettingsPanel({
   onGatewayTokenChange,
   onGatewayAdapterTypeChange,
   onOpenOnboarding,
+  codexSettings,
   voiceSettings,
   notificationSettings,
   runtimeProvider = "codex",
@@ -55,18 +57,21 @@ export function SettingsPanel({
 
 }: SettingsPanelProps) {
   const t = useUiText();
-  const [tab, setTab] = useState<"general" | "voice" | "notifications">("general");
+  type SettingsTab = "general" | "codex" | "voice" | "notifications";
+  const [tab, setTab] = useState<SettingsTab>("general");
   const tabId = useId();
   const isAntigravity = runtimeProvider === "antigravity";
   const showVoice = Boolean(voiceSettings) && !isAntigravity;
   const showNotifications = Boolean(notificationSettings);
-  const visibleTabs: readonly ("general" | "voice" | "notifications")[] = [
+  const visibleTabs: SettingsTab[] = [
     "general",
+    ...(codexSettings && !isAntigravity ? ["codex" as const] : []),
     ...(showVoice ? ["voice" as const] : []),
     ...(showNotifications ? ["notifications" as const] : []),
   ];
   const showTabs = visibleTabs.length > 1;
-  const activeTab = showNotifications && tab === "notifications" ? "notifications" : showVoice && tab === "voice" ? "voice" : "general";
+  const activeTab = visibleTabs.includes(tab) ? tab : "general";
+  const tabLabels = { general: "General", codex: "Codex", voice: "Voice", notifications: "Notifications" };
   const { language, setLanguage } = useUiLanguage();
   const dictationShortcut = useDictationShortcutSetting();
   const normalizedGatewayUrl = gatewayUrl?.trim() ?? "";
@@ -89,9 +94,9 @@ export function SettingsPanel({
         const current = focused >= 0 ? focused : visibleTabs.indexOf(activeTab);
         const next = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : event.key === "ArrowRight" ? (current + 1) % tabs.length : event.key === "ArrowLeft" ? (current + tabs.length - 1) % tabs.length : -1;
         if (next < 0) return; event.preventDefault(); tabs[next].focus(); tabs[next].click();
-      }}>{visibleTabs.map(value => <button key={value} type="button" role="tab" id={`${tabId}-${value}`} aria-controls={`${tabId}-panel`} aria-selected={activeTab === value} tabIndex={activeTab === value ? 0 : -1} onClick={() => setTab(value)} className={`min-h-10 rounded-lg border px-4 text-sm ${activeTab === value ? "border-cyan-300/40 bg-cyan-400/10 text-cyan-100" : "border-white/10 text-white/65"}`}>{t(value === "general" ? "General" : value === "voice" ? "Voice" : "Notifications")}</button>)}</div> : null}
+      }}>{visibleTabs.map(value => <button key={value} type="button" role="tab" id={`${tabId}-${value}`} aria-controls={`${tabId}-panel`} aria-selected={activeTab === value} tabIndex={activeTab === value ? 0 : -1} onClick={() => setTab(value)} className={`min-h-10 rounded-lg border px-4 text-sm ${activeTab === value ? "border-cyan-300/40 bg-cyan-400/10 text-cyan-100" : "border-white/10 text-white/65"}`}>{t(tabLabels[value])}</button>)}</div> : null}
       <div role={showTabs ? "tabpanel" : undefined} id={`${tabId}-panel`} aria-labelledby={showTabs ? `${tabId}-${activeTab}` : undefined}>
-      {activeTab === "notifications" ? notificationSettings : activeTab === "voice" ? voiceSettings : <>
+      {activeTab === "codex" ? codexSettings : activeTab === "notifications" ? notificationSettings : activeTab === "voice" ? voiceSettings : <>
       {!isAntigravity && voiceSettings ? <BackendUpdatesEntry /> : null}
 
       <div className="mb-3 rounded-lg border border-cyan-500/10 bg-black/20 px-4 py-3">
