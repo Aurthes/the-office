@@ -36,11 +36,11 @@ export async function checkNativeDrain({ client, gateway, workspace, check, setM
   });
 
   const create = async name => (await client.call("session.create", { name, workspace, requestId: name })).threadId;
-  const old = await create("R08 Old native queue"), sender = await create("R08 Sender"), independent = await create("R08 Independent");
+  const old = await create("R08 Old native queue"), independent = await create("R08 Independent");
   const send = (threadId, requestId, message) => client.call("session.send", { threadId, requestId, message });
   const snapshot = threadId => client.call("session.attach", { threadId });
   const runtime = () => client.call("office.runtime.status");
-  const delivered = async uid => (await client.call("session.delivery", { actorId: sender, threadId: old })).deliveries.find(row => row.deliveryId === uid);
+  const delivered = async uid => (await snapshot(old)).items.find(item => item.role === "user" && item.clientId === uid && item.turnId);
   const nativeId = () => client.call("session.inspect", { threadId: old, includeHistory: false }).then(row => row.codexThreadId);
   const pendingClose = async () => {
     assert(alive(codexPid));
@@ -49,18 +49,18 @@ export async function checkNativeDrain({ client, gateway, workspace, check, setM
     assert(status.draining.some(row => row.id === "codex"), "Codex must remain Pending Close");
   };
   const waitEntry = marker => until(() => gates.has(marker), marker + " did not reach the old native model");
+  await client.call("session.settings.update", { threadId: old, settings: { queueMode: "queue" } });
   const first = await send(old, "r08-active", markers[0]);
   await waitEntry(markers[0]);
   const oldNativeId = await nativeId();
   const queued = [];
   try {
     for (const marker of markers.slice(1)) {
-      await client.call("session.send", { actorId: sender, threadId: old, message: marker, requestId: marker });
-      await until(async () => (await delivered(marker))?.status === "queued", marker + " missing native ACK");
-      const ack = await delivered(marker);
-      assert(ack.result.queueId && !ack.result.turnId);
-      queued.push(ack.result.queueId);
-      trace("old-native-queue-ack", { marker, queueId: ack.result.queueId, activeTurnId: first.turnId });
+      const ack = await send(old, marker, marker);
+      assert.equal(ack.status, "queued");
+      assert(ack.queueId && !ack.turnId);
+      queued.push(ack.queueId);
+      trace("old-native-queue-ack", { marker, queueId: ack.queueId, activeTurnId: first.turnId });
     }
     assert.notEqual(queued[0], queued[1]);
     await client.call("office.runtime.select", { provider: "antigravity" });
@@ -82,15 +82,14 @@ export async function checkNativeDrain({ client, gateway, workspace, check, setM
     for (let index = 1; index < markers.length; index++) {
       const marker = markers[index];
       await waitEntry(marker);
-      await until(async () => (await delivered(marker))?.status === "sent", marker + " missing original turn receipt");
+      await until(async () => (await delivered(marker))?.turnId, marker + " missing original turn receipt");
       const started = await delivered(marker);
-      assert(started.result.turnId && started.result.turnId !== first.turnId);
-      assert.equal(started.result.queueId, queued[index - 1]);
-      assert.equal((await snapshot(old)).activeTurnId, started.result.turnId);
+      assert(started.turnId && started.turnId !== first.turnId);
+      assert.equal((await snapshot(old)).activeTurnId, started.turnId);
       assert.equal(await nativeId(), oldNativeId);
       await pendingClose();
       await assert.rejects(send(old, "r08-still-blocked-" + index, "DO NOT SEND THIS TO OLD CODEX"), /finishing.*Nothing was sent/);
-      trace("old-queue-entry-running-pending-close", { marker, queueId: started.result.queueId, turnId: started.result.turnId });
+      trace("old-queue-entry-running-pending-close", { marker, queueId: queued[index - 1], turnId: started.turnId });
       gates.get(marker)();
     }
     await until(async () => !alive(codexPid) && !(await runtime()).draining.length, "Codex did not retire after its exact final turn");

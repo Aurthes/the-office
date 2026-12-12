@@ -631,7 +631,9 @@ delivery.dispatchReady = (id, source) => {
   if (!runtime.capabilities(id).queueWhenIdle) return true;
   const state = runtime.state(id);
   const steer = company.shouldSteerDelivery(source?.sender, id);
-  return (steer || !state.busy) && !state.retrying && !state.waitingForInput && !delivery.isSending(id);
+  // ACP can hold prior prompt receipts until the turn ends. Only queued input
+  // needs an idle session with no other delivery in flight.
+  return !state.retrying && !state.waitingForInput && (steer || (!state.busy && !delivery.isSending(id)));
 };
 delivery.dispatchAllowed = (id, originalId) => runtime.capabilities(id).queue && !runtime.state(id).stopped &&
   (bufferRefresh.active.get(id)?.deliveryUID ? originalId === bufferRefresh.active.get(id).deliveryUID : !refresh.held(id)) &&

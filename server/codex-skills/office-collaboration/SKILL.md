@@ -22,7 +22,7 @@ Use current role/task facts. Heads/Managers: read [department Head guidance](ref
 - Contact via `office_tasks.session_send` + own actorId (no raw `session.send`); ordinary contact!=delegation. Give goal/criteria/constraints (no step-by-step, preferences-as-restrictions, imagined-risk gates); involve colleagues only as needed.
 - Flag scope mismatches (Heads fix task/grouping; workers tell Head). Escalate disagreements/blockers directly; answer update asks.
 - Managers/CEO distill asks & synthesize reports into judgment/facts/risks/decisions (no relay); 1 synthesis owner/block.
-- Same-team superior→direct-report messages steer (never clearing explicit Stop); peer/upward/cross-team/skip-level messages queue (human keeps start/steer). End turn after submit/queue. No execution-log messages (send results/decisions/actions); no pure acks (sent!=read/started/done).
+- All agent-to-agent messages steer active turns regardless of reporting lines. Explicit Stop holds delivery. Human input follows the selected mode. End the turn after submission. No execution-log messages (send results/decisions/actions); no pure acks (sent!=read/started/done).
 - State what evidence proves; if unknown, give next check & what it resolves; ask only missing facts.
 - End of iteration: report wall time + blocks (coding/reasoning/builds/tests/stalls/waits/other); reuse timestamps, label estimates/unknowns, note overlap once, exclude unclassified/teammate time.
 

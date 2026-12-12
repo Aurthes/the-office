@@ -13,7 +13,10 @@ export async function checkNativeRouting({client, workspace, restart, setModelFi
     const id='resp_routing_'+(++requests), last=[...(payload.input||[])].reverse().find(i=>i.role==='user');
     response.writeHead(200,{'content-type':'text/event-stream'});
     response.write(`data: ${JSON.stringify({type:'response.created',response:{id}})}\n\n`);
-    if (JSON.stringify(last).includes('ROUTING_HOLD') && !held) { held=true; release=()=>finish(response,id); return; }
+    // Steer can replace an in-flight model request within the same turn.
+    if (/ROUTING_HOLD|ROUTING_BUSY|ROUTING_HUMAN_CORRECTION/.test(JSON.stringify(last))) {
+      held=true; release=()=>finish(response,id); return;
+    }
     finish(response,id);
   });
   const {project}=await client.call('project.create',{name:'Native routing fixture',rootPaths:[workspace],requestId:'routing-project'});
@@ -22,16 +25,21 @@ export async function checkNativeRouting({client, workspace, restart, setModelFi
   const inbox=()=>client.call('session.delivery',{actorId:sender,threadId:target});
   const status=async uid=>(await inbox()).deliveries.find(row=>row.deliveryId===uid);
   await client.call('session.send',{actorId:sender,threadId:target,message:'ROUTING_IDLE',requestId:'routing-idle'});
-  await until(async()=> (await status('routing-idle'))?.status==='sent','Idle queued Agent input did not start');
-  check('actual native queue/add automatically starts an idle Agent original',true);
+  await until(async()=> (await status('routing-idle'))?.status==='sent','Idle Agent input did not start');
+  check('native turn/start accepts an idle Agent original',true);
   await until(async()=> (await client.call('session.attach',{threadId:target})).activeTurnId===null,'idle turn did not complete');
   const active=await client.call('session.send',{threadId:target,message:'ROUTING_HOLD',requestId:'routing-hold'});
   await until(()=>held,'local model hold was not reached');
-  await client.call('session.send',{actorId:sender,threadId:target,message:'ROUTING_BUSY',requestId:'routing-busy',urgency:'urgent',urgentReason:'legacy metadata must not interrupt'});
-  await until(async()=> (await status('routing-busy'))?.status==='queued','Busy Agent input did not reach native queue');
-  const queued=await status('routing-busy'); assert(queued.result.queueId); assert(!queued.result.turnId);
+  await client.call('session.settings.update',{threadId:target,settings:{queueMode:'queue'}});
+  const queued=await client.call('session.send',{threadId:target,message:'ROUTING_QUEUED',requestId:'routing-queued'});
+  assert.equal(queued.status,'queued'); assert(queued.queueId);
+  await client.call('session.send',{actorId:sender,threadId:target,message:'ROUTING_BUSY',requestId:'routing-busy'});
+  await until(async()=> (await status('routing-busy'))?.status==='sent','Busy Agent input did not steer');
+  const steered=await status('routing-busy');
+  assert.equal(steered.result.turnId,active.turnId); assert(!steered.result.queueId);
   assert.equal((await client.call('session.attach',{threadId:target})).activeTurnId,active.turnId);
-  check('busy Agent input has native queue ID, preserves the active turn and never urgent-steers',true);
+  check('Agent input steers the active turn even with queued human input',true);
+  await client.call('session.settings.update',{threadId:target,settings:{queueMode:'steer'}});
   const choices=await client.call('session.settings.choices',{threadId:target});
   const nextModel=choices.models.find(model=>model.id!=='gpt-6.1-sol'&&model.efforts.includes('high'));
   assert(nextModel,'local fixture requires an alternate model supporting high effort');
@@ -42,12 +50,17 @@ export async function checkNativeRouting({client, workspace, restart, setModelFi
   check('human busy input retains native steer',true);
   const refresh=await client.call('session.refresh',{actorId:sender,threadId:target,requestId:'routing-refresh-held',expectedVersion:1,stateRevision:0});
   assert.notEqual(refresh.status,'completed');
-  assert.match(JSON.stringify(refresh),/Native queued or unconfirmed input/);
+  assert.match(JSON.stringify(refresh),/Earlier user input is pending or unconfirmed|Native queued or unconfirmed input/);
   check('explicit refresh cannot strand a native accepted queued original',true);
   release();
-  await until(async()=> (await status('routing-busy'))?.status==='sent','Native queue did not drain automatically after completion');
-  assert.notEqual((await status('routing-busy')).result.turnId,active.turnId);
-  check('actual native completion automatically drains queued Agent input into its own turn',true);
+  let drained;
+  await until(async()=> {
+    const history=await client.call('session.history',{threadId:target,continuous:true});
+    drained=history.messages.find(item=>item.role==='user' && item.clientId==='routing-queued');
+    return drained?.turnId;
+  },'Queued human input did not drain automatically');
+  assert.notEqual(drained.turnId,active.turnId);
+  check('actual native completion automatically drains queued human input into its own turn',true);
   await until(async()=> (await client.call('session.attach',{threadId:target})).activeTurnId===null,'queued turn did not finish');
   assert.equal(lastPayload.reasoning?.effort,'high'); assert.equal(lastPayload.model,nextModel.id);
   const permission=lastPayload.input.filter(item=>item.role==='developer'&&JSON.stringify(item).includes('permissions instructions')).map(item=>JSON.stringify(item)).join('\n');

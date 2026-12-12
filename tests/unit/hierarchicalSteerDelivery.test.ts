@@ -40,7 +40,7 @@ const writeOrgSettings = (root: string, port: number, organization: Record<strin
 };
 
 describe("OfficeCompany.shouldSteerDelivery", () => {
-  it("distinguishes CEO->direct, same-team superior->direct, external Head->direct from peer/upward/skip-level/cross-team/non-agent/error", () => {
+  it("steers between distinct active agents regardless of reporting lines or unavailable org settings", () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "t623-company-"));
     dirs.push(root);
     const headA = "10000000-0000-4000-8000-000000000001";
@@ -84,6 +84,11 @@ describe("OfficeCompany.shouldSteerDelivery", () => {
       { id: crossEdgeWorker, name: "Cross Edge Worker", projectId: "dept-b", project: "Dept B" },
     ];
     const store = {
+      get(id: string) {
+        const session = sessions.find(row => row.id === id);
+        if (!session) throw new Error("Office session is missing or archived");
+        return session;
+      },
       list: () => sessions,
       projects: () => [
         { id: "dept-a", name: "Dept A" },
@@ -101,13 +106,12 @@ describe("OfficeCompany.shouldSteerDelivery", () => {
     expect(company.shouldSteerDelivery(agent(openHead), openWorker)).toBe(true);
     expect(company.shouldSteerDelivery(agent(headA), workerC)).toBe(true); // external dept Head
 
-    // False cases:
-    expect(company.shouldSteerDelivery(agent(CEO_ID), workerA1)).toBe(false); // skip-level
-    expect(company.shouldSteerDelivery(agent(workerA1), headA)).toBe(false); // upward
-    expect(company.shouldSteerDelivery(agent(headA), CEO_ID)).toBe(false); // upward to CEO
-    expect(company.shouldSteerDelivery(agent(workerA1), workerA2)).toBe(false); // peer
-    expect(company.shouldSteerDelivery(agent(headB), workerA1)).toBe(false); // cross-team
-    expect(company.shouldSteerDelivery(agent(workerA1), crossEdgeWorker)).toBe(false); // cross-team non-head edge
+    expect(company.shouldSteerDelivery(agent(CEO_ID), workerA1)).toBe(true); // skip-level
+    expect(company.shouldSteerDelivery(agent(workerA1), headA)).toBe(true); // upward
+    expect(company.shouldSteerDelivery(agent(headA), CEO_ID)).toBe(true); // upward to CEO
+    expect(company.shouldSteerDelivery(agent(workerA1), workerA2)).toBe(true); // peer
+    expect(company.shouldSteerDelivery(agent(headB), workerA1)).toBe(true); // cross-team
+    expect(company.shouldSteerDelivery(agent(workerA1), crossEdgeWorker)).toBe(true); // cross-team non-head edge
     expect(company.shouldSteerDelivery(agent(headA), headA)).toBe(false); // self
     expect(company.shouldSteerDelivery({ source: "user", id: CEO_ID }, headA)).toBe(false); // human
     expect(company.shouldSteerDelivery({ source: "office", id: headA }, workerA1)).toBe(false); // non-agent
@@ -115,14 +119,14 @@ describe("OfficeCompany.shouldSteerDelivery", () => {
     expect(company.shouldSteerDelivery(agent(headA), "missing-id")).toBe(false);
     expect(company.shouldSteerDelivery(agent("missing-id"), workerA1)).toBe(false);
 
-    // Org error/unavailable falls back safely to false without throwing:
+    // Org settings are not needed to steer between live agents.
     fs.writeFileSync(settingsFile, "{ invalid json");
     company.fingerprint = null;
-    expect(company.shouldSteerDelivery(agent(headA), workerA1)).toBe(false);
+    expect(company.shouldSteerDelivery(agent(headA), workerA1)).toBe(true);
   });
 });
 
-describe("CodexSessionControls hierarchical steer", () => {
+describe("CodexSessionControls agent steer", () => {
   const createControls = ({ queueMode = "queue", activeTurnId = "turn-active" as string | null, stopped = false, refreshBlocked = false, editCommit = null as string | null } = {}) => {
     const calls: Array<{ method: string; params: Record<string, unknown>; usage: unknown; dispatchGuard: unknown; runtimeDispatch: unknown }> = [];
     const enqueueCalls: unknown[][] = [];
@@ -230,7 +234,7 @@ describe("CodexSessionControls hierarchical steer", () => {
   });
 });
 
-describe("AntigravitySessionRuntime hierarchical steer", () => {
+describe("AntigravitySessionRuntime agent steer", () => {
   function createAgyRuntime() {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "t623-agy-unit-"));
     dirs.push(root);
@@ -280,14 +284,14 @@ describe("AntigravitySessionRuntime hierarchical steer", () => {
     return { runtime, row, prompts, events };
   }
 
-  it("steers an active ACP turn with inbox confirmation when steer=true, and blocks on peer queue, approval, or explicit Stop", async () => {
+  it("steers an active ACP turn with inbox confirmation when steer=true, and blocks on explicit queue, approval, or explicit Stop", async () => {
     const { runtime, row, prompts, events } = createAgyRuntime();
 
     // Start an initial turn so the session is busy.
     await runtime.send(row.id, "Initial work", "human-1", [], {});
     await vi.waitFor(() => expect(prompts).toHaveLength(1));
 
-    // Peer (steer=false) stays blocked with nativeDispatchPrevented.
+    // Explicit queue (steer=false) stays blocked with nativeDispatchPrevented.
     const peerOrig = [{ uid: "peer-1", sourceKind: "agent", senderId: "peer-id", origin: "inbox", payload: { message: "Peer ping", attachments: [], references: [] } }];
     expect(() => runtime.enqueue(row.id, "Peer ping", "del-peer", { questions: [], deliveries: [] }, peerOrig, () => {}, {})).toThrow(/eligible/);
     try {
@@ -377,8 +381,8 @@ rl.on('line',line=>{
  console.log(JSON.stringify({jsonrpc:'2.0',id:f.id,result:{}}));
 });`;
 
-describe("Gateway hierarchical steer vs queue integration", () => {
-  it("routes Codex same-team Head->worker and CEO->Head to turn/steer (or turn/start when idle), overriding queueMode=queue, while queueing peer/upward/skip-level/cross-team and honoring Stop", async () => {
+describe("Gateway agent steer vs queue integration", () => {
+  it("steers all Codex agent senders during a busy turn even in Queue mode, starts idle sessions and honors Stop", async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "t623-codex-gw-"));
     dirs.push(root);
     const native = path.join(root, "fake-codex"), calls = path.join(root, "calls.jsonl");
@@ -432,23 +436,25 @@ describe("Gateway hierarchical steer vs queue integration", () => {
         expect(status.deliveries.find((item: { deliveryId: string }) => item.deliveryId === "steer-w1")?.status).toBe("sent");
       });
 
-      // 2. Peer, skip-level CEO, and cross-team Head B -> busy Worker A1 all queue via thread/queue/add.
+      // 2. Peer, skip-level CEO, and cross-team Head B -> busy Worker A1 all steer the same live turn.
       await client.call("session.send", { actorId: workerA2, threadId: workerA1, message: "Peer message", requestId: "peer-w1" });
       await client.call("session.send", { actorId: CEO_ID, threadId: workerA1, message: "CEO skip-level", requestId: "skip-w1" });
       await client.call("session.send", { actorId: headB, threadId: workerA1, message: "Cross-team head", requestId: "cross-w1" });
-      await vi.waitFor(() => expect(rows().filter(r => r.method === "thread/queue/add")).toHaveLength(3));
-      expect(rows().filter(r => r.method === "turn/steer")).toHaveLength(1);
+      await vi.waitFor(() => expect(rows().filter(r => r.method === "turn/steer")).toHaveLength(4));
+      for (const message of ["Peer message", "CEO skip-level", "Cross-team head"]) {
+        expect(rows().filter(r => r.method === "turn/steer" && textOf(r).includes(message))).toHaveLength(1);
+      }
 
       // 3. Head A -> idle Worker A2 starts via turn/start (not thread/queue/add).
       await client.call("session.send", { actorId: headA, threadId: workerA2, message: "Head starts idle worker", requestId: "start-w2" });
       await vi.waitFor(() => expect(rows().filter(r => r.method === "turn/start" && textOf(r).includes("Head starts idle worker"))).toHaveLength(1));
-      expect(rows().filter(r => r.method === "thread/queue/add")).toHaveLength(3);
+      expect(rows().filter(r => r.method === "thread/queue/add")).toHaveLength(0);
 
-      // 4. Busy Head A: Worker A1 -> Head A (upward) queues; CEO -> Head A (direct report) steers.
+      // 4. Busy Head A: Worker A1 -> Head A (upward) steers; CEO -> Head A (direct report) steers.
       await client.call("session.send", { threadId: headA, message: "Human starts Head A", requestId: "human-hA" });
       await vi.waitFor(() => expect(rows().filter(r => r.method === "turn/start")).toHaveLength(3));
       await client.call("session.send", { actorId: workerA1, threadId: headA, message: "Upward worker report", requestId: "upward-hA" });
-      await vi.waitFor(() => expect(rows().filter(r => r.method === "thread/queue/add")).toHaveLength(4));
+      await vi.waitFor(() => expect(rows().filter(r => r.method === "turn/steer" && textOf(r).includes("Upward worker report"))).toHaveLength(1));
       await client.call("session.send", { actorId: CEO_ID, threadId: headA, message: "CEO steers Head A", requestId: "ceo-hA" });
       await vi.waitFor(() => expect(rows().filter(r => r.method === "turn/steer" && textOf(r).includes("CEO steers Head A"))).toHaveLength(1));
 
@@ -456,14 +462,35 @@ describe("Gateway hierarchical steer vs queue integration", () => {
       await client.call("session.stop", { threadId: workerA1 });
       await client.call("session.send", { actorId: headA, threadId: workerA1, message: "Head after stop", requestId: "stopped-w1" });
       await vi.waitFor(async () => expect((await client.call("session.delivery", { actorId: workerA1 })).inbox.pending).toBe(1));
-      expect(rows().filter(r => r.method === "turn/steer")).toHaveLength(2);
+      expect(rows().filter(r => r.method === "turn/steer")).toHaveLength(6);
+      expect(rows().filter(r => r.method === "thread/queue/add")).toHaveLength(0);
       expect(rows().filter(r => r.method === "turn/start")).toHaveLength(3);
+
+      // A real phase submission must reach the busy manager, not just plain chat.
+      const { todo } = await client.call("todo.create", {
+        actorId: headA, assigneeId: headA, title: "Check delivery", executionMode: "phases",
+        phases: [{ title: "Review progress", assigneeId: headA }], requestId: "create-report",
+      });
+      const phase = { id: todo.id, phaseId: todo.phases[0].id };
+      await client.call("todo.delegate", {
+        ...phase, revision: todo.revision, actorId: headA, assigneeId: headB,
+        instructions: "Send progress", requestId: "delegate-report",
+      });
+      const task = async () => (await client.call("todo.get", { id: todo.id })).todo;
+      await vi.waitFor(async () => expect((await task()).delegations.at(-1).delivery.state).toBe("sent"));
+      const current = await task();
+      await client.call("todo.submit", {
+        ...phase, revision: current.revision, actorId: headB, handoffId: current.delegations.at(-1).id,
+        report: "Progress for busy manager", requestId: "submit-report",
+      });
+      await vi.waitFor(() => expect(rows().filter(r => r.method === "turn/steer" && textOf(r).includes("Progress for busy manager"))).toHaveLength(1));
+      expect(rows().filter(r => r.method === "thread/queue/add")).toHaveLength(0);
     } finally {
       client.close(); gateway.kill("SIGTERM"); await exited;
     }
   }, 20000);
 
-  it("routes Antigravity same-team Head->busy worker to live ACP steer while holding peer/upward/stopped messages pending", async () => {
+  it("steers consecutive peer and Head messages into the same busy ACP turn before either receipt and honors Stop", async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "t623-agy-gw-"));
     dirs.push(root);
     const agyBin = path.join(root, "fake-agy"), logFile = path.join(root, "acp.jsonl"), pidFile = path.join(root, "acp.pid");
@@ -506,25 +533,26 @@ describe("Gateway hierarchical steer vs queue integration", () => {
       await client.call("session.send", { threadId: workerA1, message: "Human starts AGY turn", requestId: "agy-h1" });
       await vi.waitFor(() => expect(acpPrompts()).toHaveLength(1));
 
-      // Peer Worker A2 -> busy Worker A1 stays pending (does not dispatch while busy).
-      await client.call("session.send", { actorId: workerA2, threadId: workerA1, message: "Peer AGY mail", requestId: "agy-peer" });
-      await vi.waitFor(async () => expect((await client.call("session.delivery", { actorId: workerA1 })).inbox.pending).toBe(1));
-      expect(acpPrompts()).toHaveLength(1);
-
-      // Same-team Head A -> busy Worker A1 steers immediately over ACP!
-      await client.call("session.send", { actorId: headA, threadId: workerA1, message: "Head AGY steer", requestId: "agy-steer" });
-      await vi.waitFor(() => expect(acpPrompts()).toHaveLength(2));
-      expect(JSON.stringify(acpPrompts()[1].params)).toContain("Head AGY steer");
-
-      // Release active prompts -> steer settles sent, then peer drains on idle.
+      // Neither the initial prompt nor any steer has returned yet.
+      const sessionId = acpPrompts()[0].params.sessionId;
+      const messages = [
+        { actorId: workerA2, message: "Peer AGY mail", requestId: "agy-peer" },
+        { actorId: headA, message: "Head AGY steer", requestId: "agy-steer" },
+      ];
+      for (const [index, input] of messages.entries()) {
+        await client.call("session.send", { ...input, threadId: workerA1 });
+        await vi.waitFor(() => expect(acpPrompts()).toHaveLength(index + 2));
+        const prompt = acpPrompts()[index + 1];
+        expect(prompt.params.sessionId).toBe(sessionId);
+        expect(JSON.stringify(prompt.params)).toContain(input.message);
+      }
       process.kill(Number(fs.readFileSync(pidFile, "utf8")), "SIGUSR1");
-      await vi.waitFor(async () => {
-        const status = await client.call("session.delivery", { actorId: headA, threadId: workerA1 });
-        expect(status.deliveries.find((item: { deliveryId: string }) => item.deliveryId === "agy-steer")?.status).toBe("sent");
-      });
-      // Release drained peer prompt as well.
-      await vi.waitFor(() => expect(acpPrompts()).toHaveLength(3));
-      process.kill(Number(fs.readFileSync(pidFile, "utf8")), "SIGUSR1");
+      for (const {actorId, requestId} of messages) {
+        await vi.waitFor(async () => {
+          const status = await client.call("session.delivery", { actorId, threadId: workerA1 });
+          expect(status.deliveries.find((item: { deliveryId: string }) => item.deliveryId === requestId)?.status).toBe("sent");
+        });
+      }
       await vi.waitFor(async () => expect((await client.call("session.attach", { threadId: workerA1 })).activeTurnId).toBeNull());
 
       // Explicit Stop on Worker A1 holds Head A's steer as pending.

@@ -34,7 +34,7 @@ export async function checkOfficeDelegation({ client, restart, workspace, stateD
   check("existing resumed conversations discover delegation MCP tools", tools.servers.some(server => server.name === "office_tasks" && server.tools === 17));
   const task = (await client.call("todo.create", { actorId: ceo, assigneeId: ceo, title: "One delegated user goal", documentation: "STORED_TASK_SCOPE " + "Previous verified work. ".repeat(250), phases: [{ title: "Execute", notes: "STORED_PHASE_NOTES" }, { title: "Manager acceptance" }], requestId: "delegation-task" })).todo;
   const operations = [], observations = [], stages = new Map([[ceo, 0], [manager, 0], [worker, 0]]);
-  let sawBusyInbox = false, occupied = false, recruitedWhileBusy = false, recruitRequest, number = 0;
+  let busyManagerTurn, sawBusySteer = false, occupied = false, recruitedWhileBusy = false, recruitRequest, number = 0;
   const notifications = new Set();
   let workerHasPlan = false;
   setModelFixture(async (payload, res) => {
@@ -87,11 +87,14 @@ export async function checkOfficeDelegation({ client, restart, workspace, stateD
           operation = ["todo_recruit", recruitRequest];
         } else if (stage === 2) operation = ["todo_delegate", { ...args, assigneeId: worker, instructions: "Implement one bounded fixture result. Do not deploy.", acceptanceCriteria: "Verified result and explicit no-deployment confirmation" }];
         else if (stage === 3) {
-          // Keep the manager genuinely busy until the worker has submitted.
-          await until(async () => (await client.call("todo.get", { id: task.id })).todo.delegations?.at(-1)?.state === "review", "Worker did not submit while manager was busy");
-          const submitted = (await client.call("todo.get", { id: task.id })).todo;
-          sawBusyInbox = submitted.delegations.at(-1).delivery.state === "pending" && !submitted.archived;
-        } else if (stage === 4) operation = ["todo_review", { ...args, accept: false, notes: "Return once: include the missing no-deployment confirmation." }];
+          // Keep the request open until the worker report steers this same turn.
+          busyManagerTurn = (await client.call("session.attach", { threadId: manager })).activeTurnId;
+          await until(() => sawBusySteer, "Worker report did not steer the busy manager");
+        } else if (stage === 4) {
+          sawBusySteer = Boolean(busyManagerTurn && !current.archived && current.delegations.at(-1).state === "review" &&
+            (await client.call("session.attach", { threadId: manager })).activeTurnId === busyManagerTurn);
+          operation = ["todo_review", { ...args, accept: false, notes: "Return once: include the missing no-deployment confirmation." }];
+        }
         else if (stage === 6) operation = ["todo_review", { ...args, accept: true, notes: "Read the corrected report and verified the expected result and no deployment." }];
         else if (stage === 7) operation = ["todo_submit", { ...args, report: "Inspected corrected worker artifact and verification; no deployment. Forwarding to actual delegating CEO." }];
       } else {
@@ -127,7 +130,7 @@ export async function checkOfficeDelegation({ client, restart, workspace, stateD
   check("agent explicitly registers semantic Q through real native MCP", operations.some(([, name]) => name === "question_context") && finished.replyContext?.questions[0]?.summary === "Implement and verify the bounded fixture through the reporting line");
   check("task origin comes from the actual request, not the earlier idle seed chat", Boolean(original) && finished.replyContext?.questions.flatMap(q => q.sources).some(source => source.itemId === original.itemId));
   check("handoff keeps the pre-existing CEO, Head and busy employee native identities", JSON.stringify(nativeIds()) === before);
-  check("busy manager keeps a persistent pending review instead of being steered", sawBusyInbox);
+  check("worker report steers the busy manager in the original turn", sawBusySteer);
   check("worker cannot close the final phase without manager acceptance", payloads.some(payload => JSON.stringify(payload).includes("obtain manager acceptance")));
   check("manager can return and accept the corrected report through real MCP", finished.delegations.length === 2 && finished.delegations.every(entry => entry.state === "accepted" && entry.report.includes("no deployment")) && finished.events.some(event => event.message.includes("Manager returned for changes")));
   check("one user goal stays one task until manager closes it", (await client.call("todo.list", { status: "done" })).total === 1 && (await client.call("todo.list")).total === 0 && finished.archived);

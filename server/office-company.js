@@ -177,20 +177,10 @@ class OfficeCompany {
     if (!sender || sender.source !== "agent" || typeof sender.id !== "string" || !sender.id) return false;
     if (typeof recipientId !== "string" || !recipientId || sender.id === recipientId) return false;
     try {
-      const people = this.organization();
-      const recipient = people.find(row => row.id === recipientId);
-      if (!recipient || !Array.isArray(recipient.reportsTo)) return false;
-      if (sender.id === CEO_ID) return recipient.reportsTo.includes(CEO_ID);
-      if (!recipient.reportsTo.includes(sender.id)) return false;
-      const senderPerson = people.find(row => row.id === sender.id);
-      if (!senderPerson) return false;
-      const senderDept = senderPerson.departmentId || OPEN_DEPARTMENT_ID;
-      const recipientDept = recipient.departmentId || OPEN_DEPARTMENT_ID;
-      if (senderDept === recipientDept) return true;
-      const directory = organizationDepartments(this.store.projects(), people, this.descriptions);
-      const department = directory.find(dept => dept.members.some(member => member.id === recipientId))
-        || directory.find(dept => dept.id === recipientDept);
-      return Boolean(department?.heads?.some(head => head.id === sender.id));
+      // Steer between live sessions regardless of the reporting graph.
+      this.store.get(sender.id);
+      this.store.get(recipientId);
+      return true;
     } catch {
       return false;
     }

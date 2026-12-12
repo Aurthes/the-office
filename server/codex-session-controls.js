@@ -504,9 +504,11 @@ class CodexSessionControls {
     const journal = this.options.userJournal;
     if (!options.userSend || !journal) {
       if (refreshBlock && options.userSend) throw Object.assign(new Error(typeof refreshBlock === "string" ? refreshBlock : "Session refresh is preparing. Nothing was sent; keep your draft."), { code: "SESSION_REFRESHING" });
-      if (journal?.blocked(id) && !this.options.heldInputAllowed?.(id, requestId)) {
+      // Agent originals have their own durable inbox. Pending human messages
+      // (including Queue) must not delay them or be acknowledged by them.
+      if (options.agentSteer && journal?.unavailable) throw Object.assign(new Error("Input journal unavailable; holding agent steer"), { nativeDispatchPrevented: true });
+      if (!options.agentSteer && journal?.blocked(id) && !this.options.heldInputAllowed?.(id, requestId)) {
         if (options.resumeInterrupted) throw Object.assign(new Error('Earlier user input is not confirmed. Review saved messages before continuing.'), { code: 'USER_INPUT_UNCONFIRMED' });
-        if (options.agentSteer) throw Object.assign(new Error("Earlier user input is not confirmed; holding agent steer"), { nativeDispatchPrevented: true });
         return { status: options.automaticRetry ? 'cancelled' : 'busy' };
       }
       return this.sendCore(id, text, requestId, attachments, options).then(result => { if (result?.turnId) this.options.refreshSettled?.(id, requestId); return result; });
