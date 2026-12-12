@@ -13,6 +13,23 @@ function response(value:unknown,status=200,headers:Record<string,string>={}){ret
 function fixture(){let now=1000;const fetcher=vi.fn(async(url:string)=>response(url.includes('registry.npmjs')?{name:'@openai/codex',version:'0.172.0'}:url.includes('/latest')?release('0.172.0'):url.includes('/tags?')?['0.172.0','0.171.1','0.171.0','0.170.0','0.166.0','0.173.0-alpha.1'].map(v=>({name:'rust-v'+v})):release(url.split('rust-v').at(-1)!)));
  const rpc=vi.fn(async()=>({version:'0.166.0',ready:true}));const upgrade=vi.fn(async()=>{});const updates=new BackendUpdates({directory:directory(),fetcher,rpc,upgrade,now:()=>now});services.push(updates);return {updates,fetcher,rpc,upgrade,advance:(n:number)=>now+=n};}
 it('deterministically caches six hours, orders all stable versions/patches and never starts an upgrade while scanning',async()=>{const f=fixture();await Promise.all([f.updates.scan(),f.updates.scan()]);const status=await f.updates.status();expect(status).toMatchObject({available:true,latest:'0.172.0',detailsComplete:true,nextCheckAt:1000+SIX_HOURS});expect(status.releases.map((x:{version:string})=>x.version)).toEqual(['0.170.0','0.171.0','0.171.1','0.172.0']);expect(f.fetcher).toHaveBeenCalledTimes(6);expect(f.upgrade).not.toHaveBeenCalled();await f.updates.scan();expect(f.fetcher).toHaveBeenCalledTimes(6);f.advance(SIX_HOURS);await f.updates.scan();expect(f.fetcher).toHaveBeenCalledTimes(12);expect(f.fetcher.mock.calls.every(([url])=>!url.includes("/releases?"))).toBe(true);});
+it.each([
+ { path:'/releases/tags/rust-v0.171.1', available:true },
+ { path:'/releases/latest', available:false },
+])('handles a missing release at $path without confusing historical notes with the upgrade target', async entry=>{
+ const f=fixture();
+ const upstream=f.fetcher.getMockImplementation()!;
+ f.fetcher.mockImplementation(url=>url.endsWith(entry.path)?Promise.resolve(response({},404)):upstream(url));
+ await f.updates.scan();
+ const status=await f.updates.status();
+ expect(status.available).toBe(entry.available);
+ if(entry.available){
+  expect(status).toMatchObject({latest:'0.172.0',detailsComplete:false,error:null});
+  expect(status.releases.map((row:{version:string})=>row.version)).toEqual(['0.170.0','0.171.0','0.172.0']);
+ }else{
+  expect(status.error).toMatch(/404/);
+ }
+});
 it('rejects conflicting channels and keeps last successful release notes on transient failures',async()=>{const f=fixture();await f.updates.scan();f.advance(SIX_HOURS);f.fetcher.mockImplementation(async()=>response({},429,{'retry-after':'99999'}));await f.updates.scan();const status=await f.updates.status();expect(status.available).toBe(false);expect(status.error).toMatch(/429/);expect(status.releases).toHaveLength(4);expect(status.nextCheckAt).toBe(1000+SIX_HOURS+99999000);});
 it('rejects alpha/draft and mismatched stable metadata without choosing a preview',async()=>{expect(releaseRow(release('0.173.0-alpha.1'))).toBeNull();expect(releaseRow(release('0.173.0',{draft:true}))).toBeNull();const f=fixture();f.fetcher.mockImplementation(async(url:string)=>response(url.includes('registry')?{name:'@openai/codex',version:'0.172.0'}:release('0.173.0')));await f.updates.scan();expect((await f.updates.status()).available).toBe(false);expect(f.upgrade).not.toHaveBeenCalled();});
 it('makes one durable click job, rejects stale targets and reuses the same request across tabs',async()=>{const f=fixture();await f.updates.scan();const status=await f.updates.status();const requestId='00000000-0000-4000-8000-000000000001';await expect(f.updates.request({requestId,releaseId:'stale',expectedVersion:'0.166.0'})).rejects.toThrow(/changed/);const input={requestId,releaseId:status.releaseId,expectedVersion:'0.166.0'};await Promise.all([f.updates.request(input),f.updates.request(input)]);expect(f.upgrade).toHaveBeenCalledTimes(1);await expect(f.updates.request({...input,requestId:'00000000-0000-4000-8000-000000000002'})).rejects.toThrow(/pending/);expect(JSON.parse(fs.readFileSync(f.updates.file,'utf8')).job.requestId).toBe(requestId);});

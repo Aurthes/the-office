@@ -6,7 +6,7 @@ const {publicInstallFailure}=require("./codex-backend-install");
 const SIX_HOURS=6*60*60*1000;
 async function officialJson(url,fetcher=fetch){
  const res=await fetcher(url,{headers:{Accept:"application/json","User-Agent":"Office-backend-updates"},redirect:"error",signal:AbortSignal.timeout(8000)});
- if(!res.ok){const e=new Error(`Official release lookup returned HTTP ${res.status}`);if(res.status===429){const value=res.headers.get("retry-after");const seconds=/^\d+$/.test(value||"")?Number(value)*1000:Date.parse(value)-Date.now();e.retryAfter=Number.isFinite(seconds)?Math.max(0,seconds):SIX_HOURS;}throw e;}
+ if(!res.ok){const e=new Error(`Official release lookup returned HTTP ${res.status}`);e.status=res.status;if(res.status===429){const value=res.headers.get("retry-after");const seconds=/^\d+$/.test(value||"")?Number(value)*1000:Date.parse(value)-Date.now();e.retryAfter=Number.isFinite(seconds)?Math.max(0,seconds):SIX_HOURS;}throw e;}
  if(Number(res.headers.get("content-length"))>2*1024*1024)throw new Error("Official release response too large");
  let size=0;const chunks=[];for await(const chunk of res.body){size+=chunk.length;if(size>2*1024*1024)throw new Error("Official release response too large");chunks.push(chunk);}return JSON.parse(Buffer.concat(chunks).toString());
 }
@@ -43,7 +43,23 @@ class BackendUpdates {
    if(!complete){for(let page=1;page<=4;page++){const tags=await officialJson(`https://api.github.com/repos/openai/codex/tags?per_page=100&page=${page}`,this.fetcher);if(!Array.isArray(tags))throw new Error("Invalid official tag list");for(const tag of tags){const version=tag.name?.replace(/^rust-v/,"");if(STABLE.test(version||"")&&compare(version,runtime.version)>0&&compare(version,newest.version)<=0)versions.add(version);}if(tags.length<100||tags.some(tag=>tag.name===`rust-v${runtime.version}`)){complete=true;break;}}}
    const ordered=[...versions].filter(v=>compare(v,runtime.version)>0).sort(compare);if(ordered.length>64)complete=false;
    const wanted=ordered.slice(-64),rows=[];let next=0;
-   await Promise.all(Array.from({length:Math.min(2,wanted.length)},async()=>{while(next<wanted.length){const version=wanted[next++];const r=version===newest.version?newest:releaseRow(await officialJson(`https://api.github.com/repos/openai/codex/releases/tags/rust-v${version}`,this.fetcher));if(!r||r.version!==version)throw new Error("Official stable release details did not match the tag");rows.push(r);}}));
+   await Promise.all(Array.from({length:Math.min(2,wanted.length)},async()=>{
+    while(next<wanted.length){
+     const version=wanted[next++];
+     let row=newest;
+     if(version!==newest.version){
+      try{row=releaseRow(await officialJson(`https://api.github.com/repos/openai/codex/releases/tags/rust-v${version}`,this.fetcher));}
+      catch(error){
+       // A published Git tag can have no corresponding GitHub Release.
+       if(error.status!==404)throw error;
+       complete=false;
+       continue;
+      }
+     }
+     if(!row||row.version!==version)throw new Error("Official stable release details did not match the tag");
+     rows.push(row);
+    }
+   }));
    const releases=rows.sort((a,b)=>compare(a.version,b.version));
    this.state={...this.state,target:newest.version,releaseId:crypto.createHash('sha256').update(`${runtime.version}:${newest.version}:${newest.url}`).digest('hex'),baseVersion:runtime.version,releases,detailsComplete:(complete||compare(newest.version,runtime.version)<=0)&&!releases.some(r=>r.notesTruncated),lastSuccessAt:this.now(),error:null};
   }catch(e){this.state.error=e.message;this.state.nextCheckAt=Math.max(this.state.nextCheckAt,this.now()+(e.retryAfter||0));}this.save();
