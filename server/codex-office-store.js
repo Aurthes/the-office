@@ -2,7 +2,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
-const { QUEUE_MODES, normalizeQueueMode, sessionChoices, settingsPatch } = require("./codex-session-settings");
+const { QUEUE_MODES, normalizeQueueMode, fastModels, modelChoices, sessionChoices, settingsPatch } = require("./codex-session-settings");
 const { sessionStatus } = require("./office-session-recovery");
 const { loadSessionHistoryPage } = require("./codex-session-history");
 const { clipText } = require("./codex-session-items");
@@ -16,7 +16,18 @@ const initialDefaults = model => ({
   leadership: { model, effort: "high" },
   others: { model, effort: "medium" },
 });
-const inheritModel = settings => ({ ...settings, model: null, effort: null });
+const inheritModel = settings => {
+  const inherited = { ...settings, model: null, effort: null };
+  delete inherited.fastMode;
+  return inherited;
+};
+// Omission inherits native state. Explicit null clears a previous priority tier.
+const serviceTier = selection => selection.fastMode ? "priority" : null;
+function selectedFastMode(option, supplied, previous) {
+  if (supplied !== undefined && typeof supplied !== "boolean") throw new Error("Fast mode requires a boolean");
+  if (supplied && !option?.fastSupported) throw new Error("Fast mode is unavailable for this model");
+  return option?.fastSupported === true && (supplied ?? previous) === true;
+}
 
 const sha256 = text => crypto.createHash("sha256").update(text).digest("hex");
 
@@ -377,11 +388,20 @@ class CodexOfficeStore {
   providerModelSettings(provider, row, leadership) {
     const groups = this.data[provider + "Defaults"];
     if (!groups) return null;
-    const defaults = groups[(leadership ?? this.isModelLeadership(row.id)) ? "leadership" : "others"];
+    const group = groups[(leadership ?? this.isModelLeadership(row.id)) ? "leadership" : "others"];
+    const defaults = provider === "codex" ? this.codexSelection(group) : group;
     const { model, effort } = provider === "codex" ? row.settings :
       { model: row.antigravityModel, effort: row.antigravityEffort };
     if (!model && !effort) return { current: defaults, defaults, modelOverride: false };
-    return { current: { model: model ?? defaults.model, effort: effort ?? null }, defaults, modelOverride: true };
+    const current = provider === "codex" ? this.codexSelection(row.settings) : { model: model ?? defaults.model, effort: effort ?? null };
+    return { current, defaults, modelOverride: true };
+  }
+  codexSelection({ model, effort, fastMode }) {
+    return { model, effort, fastMode: fastMode === true && fastModels(this.client)?.has(model) !== false };
+  }
+  async checkFastCatalog(row) {
+    if (this.data.codexDefaults && !fastModels(this.client) && this.modelSettings(row).current.fastMode)
+      await modelChoices(this.client);
   }
   async modelDefaults(provider, catalog, input) {
     const models = catalog.filter(model => model.id && model.efforts.length);
@@ -390,10 +410,15 @@ class CodexOfficeStore {
       const groups = {};
       for (const key of ["leadership", "others"]) {
         const pair = input?.[key];
-        if (typeof pair?.effort !== "string" || !pair.effort ||
-            !models.some(option => option.id === pair.model && option.efforts.includes(pair.effort)))
+        const option = models.find(model => model.id === pair?.model);
+        if (typeof pair?.effort !== "string" || !pair.effort || !option?.efforts.includes(pair.effort))
           throw new Error("Choose a supported model and effort for both groups");
         groups[key] = { model: pair.model, effort: pair.effort };
+        if (provider === "codex") {
+          const previous = this.data[field][key];
+          groups[key].fastMode = selectedFastMode(option, pair.fastMode,
+            previous.model === pair.model && previous.fastMode);
+        }
       }
       const previous = this.data[field];
       this.data[field] = groups;
@@ -401,7 +426,9 @@ class CodexOfficeStore {
       catch (error) { this.data[field] = previous; throw error; }
       if (provider === "codex") await this.refreshQueuedModelSettings();
     }
-    return { ...this.data[field], models };
+    const { leadership, others } = this.data[field];
+    return provider === "codex" ? { leadership: this.codexSelection(leadership), others: this.codexSelection(others), models }
+      : { leadership, others, models };
   }
   async refreshQueuedModelSettings() {
     if (!this.ready) return;
@@ -424,35 +451,48 @@ class CodexOfficeStore {
   async updateSettings(id, input, { guard = () => {}, sync = true, allowResume = true } = {}) {
     this.assertMutable(id);
     const row = this.get(id);
-    const needsRemoteChoices = Boolean(input && typeof input === "object" && !Array.isArray(input) && (input.model !== undefined || input.effort !== undefined || input.accessMode !== undefined));
-    const choices = needsRemoteChoices ? await this.choices(id) : { models: [], accessModes: [], queueModes: QUEUE_MODES.map(mode => ({ ...mode })), queueModeAvailable: true };
     const reset = this.data.codexDefaults && input?.resetModelDefaults === true;
-    if (reset && (input.model !== undefined || input.effort !== undefined)) throw new Error("Reset or select a model and effort");
+    const speedEdit = this.data.codexDefaults && input?.fastMode !== undefined;
+    const selectionEdit = input?.model !== undefined || input?.effort !== undefined || speedEdit;
+    if (reset && selectionEdit) throw new Error("Reset or select a model, effort and speed");
+    const choices = selectionEdit || input?.accessMode !== undefined ? await this.choices(id) :
+      { models: [], accessModes: [], queueModes: QUEUE_MODES.map(mode => ({ ...mode })), queueModeAvailable: true };
     const current = this.current(id);
-    const fields = reset ? Object.fromEntries(Object.entries(input).filter(([key]) => key !== "resetModelDefaults")) : input;
-    const patch = reset && !Object.keys(fields).length ? {} : settingsPatch(fields, current, choices);
-    const modelChanged = patch.model !== undefined || patch.effort !== undefined;
-    if (this.data.codexDefaults && modelChanged) {
+    const fields = reset || speedEdit ? { ...input } : input;
+    if (reset) delete fields.resetModelDefaults;
+    if (speedEdit) delete fields.fastMode;
+    const patch = (reset || speedEdit) && !Object.keys(fields).length ? {} : settingsPatch(fields, current, choices);
+    if (this.data.codexDefaults && selectionEdit) {
       patch.model ??= current.model;
-      patch.effort ??= current.effort ?? choices.models.find(model => model.id === patch.model)?.defaultEffort;
+      const option = choices.models.find(model => model.id === patch.model);
+      patch.effort ??= current.effort ?? option?.defaultEffort;
+      patch.fastMode = selectedFastMode(option, input.fastMode, current.fastMode);
     }
     this.assertMutable(id);
     guard();
-    row.settings = { ...(reset ? inheritModel(row.settings) : row.settings), ...(patch.model ? { model: patch.model } : {}), ...(patch.effort ? { effort: patch.effort } : {}), ...(patch.permissions ? { accessMode: patch.permissions } : {}), ...(patch.queueMode ? { queueMode: patch.queueMode } : {}) };
-    this.save({ durable: Boolean(this.data.codexDefaults && (modelChanged || reset)) });
-    if (sync && row.codexThreadId && (modelChanged || reset || patch.permissions)) await this.syncQueuedSettings(row, { allowResume });
+    row.settings = {
+      ...(reset ? inheritModel(row.settings) : row.settings),
+      ...(patch.model ? { model: patch.model } : {}),
+      ...(patch.effort ? { effort: patch.effort } : {}),
+      ...(patch.fastMode !== undefined ? { fastMode: patch.fastMode } : {}),
+      ...(patch.permissions ? { accessMode: patch.permissions } : {}),
+      ...(patch.queueMode ? { queueMode: patch.queueMode } : {}),
+    };
+    this.save({ durable: Boolean(this.data.codexDefaults && (selectionEdit || reset)) });
+    if (sync && row.codexThreadId && (selectionEdit || reset || patch.permissions)) await this.syncQueuedSettings(row, { allowResume });
     return { updated: true };
   }
   overrides(id) {
     const row = this.get(id), access = ACCESS[row.settings.accessMode];
     const pair = this.data.codexDefaults ? this.modelSettings(row).current : row.settings;
-    return { cwd: row.workspace, ...(pair.model ? { model: pair.model } : {}), ...(pair.effort ? { effort: pair.effort } : {}), approvalPolicy: access.approvalPolicy,
+    return { cwd: row.workspace, serviceTier: serviceTier(pair), ...(pair.model ? { model: pair.model } : {}), ...(pair.effort ? { effort: pair.effort } : {}), approvalPolicy: access.approvalPolicy,
       sandboxPolicy: { type: access.policy, ...(access.policy === "workspaceWrite" ? { writableRoots: this.sessionFolders(row), networkAccess: false } : access.policy === "readOnly" ? { networkAccess: false } : {}) } };
   }
   emptyContext(row) { const current = this.current(row.id); return { ...current, cwd: row.workspace, thread: { id: row.id }, reasoningEffort: current.effort }; }
   async ensureThread(row, configuration = {}) {
     if (row.codexThreadId) return;
     if (!this.inflight.has(row.id)) this.inflight.set(row.id, (async () => {
+      await this.checkFastCatalog(row);
       const mode = ACCESS[row.settings.accessMode];
       const { company: suppliedCompany, ...threadConfig } = configuration;
       let developerInstructions = threadConfig.developerInstructions;
@@ -465,6 +505,7 @@ class CodexOfficeStore {
       const result = await this.client.call("thread/start", {
         cwd: row.workspace,
         sandbox: mode.sandbox,
+        serviceTier: serviceTier(pair),
         approvalPolicy: mode.approvalPolicy,
         ...(pair.model ? { model: pair.model } : {}),
         ...(hasDeveloperInstructions ? { developerInstructions } : {}),
@@ -529,6 +570,7 @@ class CodexOfficeStore {
   settingsMatch(settings, expected) {
     const actual = settings?.sandboxPolicy, roots = value => JSON.stringify([...new Set([expected.cwd, ...(value || [])])].sort());
     return settings?.cwd === expected.cwd && (!expected.model || settings.model === expected.model) && (!expected.effort || settings.effort === expected.effort) &&
+      (settings.serviceTier ?? "default") === (expected.serviceTier ?? "default") &&
       settings?.approvalPolicy === expected.approvalPolicy && actual?.type === expected.sandboxPolicy.type &&
       (actual?.type !== "workspaceWrite" || actual.networkAccess === expected.sandboxPolicy.networkAccess && roots(actual.writableRoots) === roots(expected.sandboxPolicy.writableRoots));
   }
@@ -567,6 +609,8 @@ class CodexOfficeStore {
       assertTarget();
       this.settingsApplied(nativeId, { ...current, effort: current.reasoningEffort, sandboxPolicy: current.sandbox });
     }
+    await this.checkFastCatalog(row);
+    assertTarget();
     const policy = this.overrides(row.id);
     if (this.settingsMatch(this.currentNativeSettings().get(nativeId), policy)) return;
     let accept, reject;
@@ -719,8 +763,9 @@ class CodexOfficeStore {
         questionIds: Array.isArray(dispatchQuestions?.answering) ? [...dispatchQuestions.answering] : [] } : null;
       // Dispatch identity stays local; nonce changes must not churn model context.
       const packet = starting ? this.contextPacket(row, { tasks: dispatchTasks, questionContext: dispatchQuestions, company: dispatchCompany, agentState: this.agentStateContext?.(row.id) }) : null;
+      if (voiceStarting) await this.checkFastCatalog(row);
       let overrides = starting ? this.overrides(row.id) : null;
-      const voiceSettings = voiceStarting ? { cwd: row.workspace, sandbox: ACCESS[row.settings.accessMode].sandbox, approvalPolicy: overrides.approvalPolicy,
+      const voiceSettings = voiceStarting ? { serviceTier: overrides.serviceTier, cwd: row.workspace, sandbox: ACCESS[row.settings.accessMode].sandbox, approvalPolicy: overrides.approvalPolicy,
         ...(overrides.model ? { model: overrides.model } : {}), config: {
           ...(overrides.effort ? { model_reasoning_effort: overrides.effort } : {}),
           sandbox_workspace_write: { writable_roots: this.sessionFolders(row), network_access: false },
@@ -792,6 +837,7 @@ class CodexOfficeStore {
       const restoreQuestions = latestRead && !Array.isArray(row.pendingQuestions);
       if (restoreQuestions) mapped.itemsView = "full";
       try {
+        if (method === "turn/start") await this.checkFastCatalog(row);
         if (["turn/start", "turn/steer", "thread/realtime/start"].includes(method)) assertDispatch();
         if (method === "turn/start" && this.data.codexDefaults) {
           overrides = this.overrides(row.id);

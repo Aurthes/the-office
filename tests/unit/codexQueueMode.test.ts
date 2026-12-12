@@ -53,6 +53,7 @@ function createFixture({ config = {} as Record<string, unknown>, activeTurnId = 
             {
               model: "gpt-6.3-astra",
               displayName: "GPT-6.3 Astra",
+              serviceTiers: [{ id: "priority", name: "Fast" }],
               isDefault: true,
               supportedReasoningEfforts: [{ reasoningEffort: "medium" }, { reasoningEffort: "high" }],
               defaultReasoningEffort: "high",
@@ -60,6 +61,7 @@ function createFixture({ config = {} as Record<string, unknown>, activeTurnId = 
             {
               model: "gpt-5.4",
               displayName: "GPT-5.4",
+              serviceTiers: [{ id: "flex", name: "Flex" }],
               supportedReasoningEfforts: [{ reasoningEffort: "medium" }, { reasoningEffort: "high" }],
               defaultReasoningEffort: "high",
             },
@@ -578,14 +580,14 @@ it("migrates the Codex pair once and preserves access, queue, history and Antigr
   expect(restarted.get(id)).toMatchObject({ antigravityModel: "independent-model", antigravityEffort: "independent-effort", codexThreadId: "same-conversation" });
   leadership = true;
   expect(restarted.modelSettings(restarted.get(id))).toEqual({
-    current: { model: "gpt-6.3-astra", effort: "high" },
-    defaults: { model: "gpt-5.4", effort: "medium" },
+    current: { model: "gpt-6.3-astra", effort: "high", fastMode: false },
+    defaults: { model: "gpt-5.4", effort: "medium", fastMode: false },
     modelOverride: true,
   });
   await restarted.update(id, { resetModelDefaults: true }, { sync: false });
   const afterReset = new CodexOfficeStore(f.root, f.native);
   afterReset.configureModelDefaults(apply);
-  expect(afterReset.current(id)).toEqual({ model: "gpt-5.4", effort: "medium", accessMode: ":workspace", queueMode: "queue" });
+  expect(afterReset.current(id)).toEqual({ model: "gpt-5.4", effort: "medium", fastMode: false, accessMode: ":workspace", queueMode: "queue" });
   expect(afterReset.modelSettings(afterReset.get(id)).modelOverride).toBe(false);
   const { threadId } = await afterReset.createSession({ name: "New hire", workspace: f.workspace, requestId: "new-hire" });
   expect(afterReset.modelSettings(afterReset.get(threadId)).modelOverride).toBe(false);
@@ -622,5 +624,78 @@ it("uses a promotion made during preparation on the imminent native turn/start",
   });
   await f.store.call("turn/start", { threadId: id, input: [{ type: "text", text: "start" }] });
   expect(f.native.call.mock.calls.find(([method]) => method === "turn/start")?.[1])
-    .toMatchObject({ model: "gpt-6.3-astra", effort: "high", approvalPolicy: "on-request" });
+    .toMatchObject({ model: "gpt-6.3-astra", effort: "high", serviceTier: null, approvalPolicy: "on-request" });
+});
+
+it("pins speed with model and effort, persists it, then clears it on unsupported selection or reset", async () => {
+  const f = createFixture({ activeTurnId: null });
+  f.store.configureModelDefaults(() => false);
+  const id = await f.createBoundSession();
+  const row = f.store.get(id);
+  row.antigravityModel = "gemini-4-neon";
+  row.antigravityEffort = "high";
+  const update = (settings: object) => f.store.update(id, settings, { sync: false });
+  const standard = { model: "gpt-6.3-astra", effort: "medium", fastMode: false };
+  expect(f.store.current(id)).toMatchObject(standard);
+  await expect(update({ fastMode: "yes" })).rejects.toThrow("boolean");
+  await expect(update({ fastMode: true, resetModelDefaults: true })).rejects.toThrow("Reset");
+  await update({ fastMode: true });
+  await update({ effort: "high" });
+  const restored = new CodexOfficeStore(f.root, f.native);
+  restored.configureModelDefaults(() => false);
+  expect(restored.modelSettings(restored.get(id))).toMatchObject({
+    current: { ...standard, effort: "high", fastMode: true }, defaults: standard, modelOverride: true,
+  });
+  await update({ model: "gpt-5.4" });
+  expect(f.store.current(id).fastMode).toBe(false);
+  await expect(update({ fastMode: true })).rejects.toThrow("unavailable");
+  await update({ model: standard.model });
+  expect(f.store.current(id).fastMode).toBe(false);
+  await update({ fastMode: true });
+  await update({ resetModelDefaults: true });
+  expect(f.store.modelSettings(row)).toEqual({ current: standard, defaults: standard, modelOverride: false });
+  expect(row.settings.fastMode).toBeUndefined();
+  expect(row).toMatchObject({ antigravityModel: "gemini-4-neon", antigravityEffort: "high" });
+  expect(f.store.providerModelSettings("antigravity", row).current).not.toHaveProperty("fastMode");
+});
+
+it("sets Fast on a fresh thread and direct turn, then clears it on the next turn and on capability loss", async () => {
+  const f = createFixture({ activeTurnId: null });
+  f.store.configureModelDefaults(() => false);
+  const { threadId } = await f.store.createSession({ name: "Worker", workspace: f.workspace, requestId: "fast" });
+  const start = async () => {
+    await f.store.call("turn/start", { threadId, input: [{ type: "text", text: "start" }] });
+    return f.native.call.mock.calls.filter(([method]) => method === "turn/start").at(-1)?.[1];
+  };
+  await f.store.update(threadId, { fastMode: true }, { sync: false });
+  expect(await start()).toMatchObject({ serviceTier: "priority" });
+  expect(f.native.call.mock.calls.find(([method]) => method === "thread/start")?.[1]).toMatchObject({ serviceTier: "priority" });
+  await f.store.update(threadId, { fastMode: false }, { sync: false });
+  expect(await start()).toMatchObject({ serviceTier: null });
+  await f.store.update(threadId, { fastMode: true }, { sync: false });
+  f.setGeneration("other");
+  const upstream = f.native.call.getMockImplementation()!;
+  f.native.call.mockImplementation(async (method, params) => method === "model/list" ? { data: [] } : upstream(method, params));
+  expect(await start()).toMatchObject({ serviceTier: null });
+});
+
+it("clears resumed priority before admitting a standard queued input even if all other settings match", async () => {
+  const f = createFixture({ activeTurnId: null });
+  const id = await f.createBoundSession();
+  f.store.configureModelDefaults(() => false);
+  f.store.get(id).hasTurns = true;
+  const upstream = f.native.call.getMockImplementation()!;
+  const policy = f.store.overrides(id);
+  f.native.call.mockImplementation(async (method, params) => {
+    if (method === "thread/resume") return { ...policy, serviceTier: "priority", reasoningEffort: policy.effort, sandbox: policy.sandboxPolicy };
+    if (method === "thread/settings/update") {
+      f.store.handle({ method: "thread/settings/updated", params: { threadId: params?.threadId, threadSettings: { ...params, serviceTier: "default" } } });
+      return {};
+    }
+    return upstream(method, params);
+  });
+  await f.store.enqueue(id, [{ type: "text", text: "standard" }], "standard", {}, () => {});
+  expect(f.native.call.mock.calls.map(([method]) => method).slice(-3)).toEqual(["thread/resume", "thread/settings/update", "thread/queue/add"]);
+  expect(f.native.call.mock.calls.at(-2)?.[1]).toMatchObject({ serviceTier: null });
+  expect(f.native.call.mock.calls.at(-1)?.[1]).not.toHaveProperty("serviceTier");
 });

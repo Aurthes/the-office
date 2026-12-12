@@ -23,12 +23,22 @@ function sessionSettings(value) {
   return { model: value.model, effort: value.effort ?? value.reasoningEffort ?? null, accessMode, ...(queueMode ? { queueMode } : {}) };
 }
 
+// A saved opt-in needs fresh capability evidence after an app-server restart.
+const fastCatalogs = new WeakMap();
+function fastModels(client) {
+  const catalog = fastCatalogs.get(client);
+  return catalog?.generation === client?.scopeGeneration ? catalog?.models : undefined;
+}
 async function modelChoices(client) {
+  const generation = client.scopeGeneration;
   const models = await client.call("model/list", { includeHidden: false });
-  return models.data.filter(model => !model.hidden).map(model => ({
+  const choices = models.data.filter(model => !model.hidden).map(model => ({
     id: model.model, name: model.displayName, ...(model.isDefault ? { isDefault: true } : {}),
+    ...(model.serviceTiers?.some(tier => tier.id === "priority") ? { fastSupported: true } : {}),
     efforts: model.supportedReasoningEfforts.map(option => option.reasoningEffort), defaultEffort: model.defaultReasoningEffort,
   }));
+  fastCatalogs.set(client, { generation, models: new Set(choices.filter(model => model.fastSupported).map(model => model.id)) });
+  return choices;
 }
 
 async function sessionChoices(client, cwd) {
@@ -70,4 +80,4 @@ function settingsPatch(input, current, choices) {
   return patch;
 }
 
-module.exports = { QUEUE_MODES, normalizeQueueMode, sessionSettings, modelChoices, sessionChoices, settingsPatch };
+module.exports = { QUEUE_MODES, normalizeQueueMode, sessionSettings, fastModels, modelChoices, sessionChoices, settingsPatch };

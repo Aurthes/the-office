@@ -72,7 +72,7 @@ class CodexSessionRuntime {
       queueModes: QUEUE_MODES.map(mode => ({ ...mode })), queueModeAvailable: true,
       current: { ...row.settings, ...(model.defaults ? model.current : {}), queueMode },
       modelOverride: model.modelOverride,
-      effective: { model: effective?.model ?? null, effort: effective?.effort ?? null,
+      effective: { fastMode: effective?.serviceTier === "priority", model: effective?.model ?? null, effort: effective?.effort ?? null,
         accessMode: effective ? (effective.approvalPolicy === approval && access[policy] || "custom") : null,
         queueMode },
       defaults: { model: config?.config?.model ?? choices.models.find(model => model.isDefault)?.id ?? null, ...model.defaults, accessMode: null, queueMode: defaultQueueMode } };
@@ -104,7 +104,7 @@ class CodexSessionRuntime {
     const effective = this.store.currentNativeSettings().get(row.codexThreadId);
     const model = this.store.modelSettings(row);
     const settings = model.defaults ? { ...snapshot.settings, ...model.current, accessMode: row.settings.accessMode, queueMode: this.store.queueMode(id) } : snapshot.settings;
-    return { ...snapshot, settings, settingsRevision: JSON.stringify([settings, model.defaults, model.modelOverride, row.settings?.queueMode ?? null, effective?.model, effective?.effort, effective?.approvalPolicy, effective?.sandboxPolicy?.type]) };
+    return { ...snapshot, settings, settingsRevision: JSON.stringify([settings, model.defaults, model.modelOverride, row.settings?.queueMode ?? null, effective?.model, effective?.effort, effective?.serviceTier, effective?.approvalPolicy, effective?.sandboxPolicy?.type]) };
   }
   history(id, { continuous, cursor, historyEpoch, conversationVersion } = {}) {
     const context = { ...this.historyContext, journalUnavailable: () => this.historyContext.journalUnavailable(id) };

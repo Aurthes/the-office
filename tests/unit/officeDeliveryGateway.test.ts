@@ -25,7 +25,7 @@ process.on('SIGUSR2',()=>seen.forEach(emit));process.on('SIGUSR1',()=>end(proces
 fs.writeFileSync(process.env.FIXTURE_PID,String(process.pid));
 require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
  const f=JSON.parse(line);if(f.id===undefined)return;fs.appendFileSync(process.env.FIXTURE_CALLS,JSON.stringify({method:f.method,params:f.params})+'\\n');let result={};
- if(f.method==='model/list')result={data:['gpt-6.3-astra','gpt-5.4'].map(model=>({model,displayName:model,supportedReasoningEfforts:[{reasoningEffort:'medium'},{reasoningEffort:'high'}],defaultReasoningEffort:'medium'}))};
+ if(f.method==='model/list')result={data:['gpt-6.3-astra','gpt-5.4'].map(model=>({model,displayName:model,serviceTiers:model==='gpt-6.3-astra'?[{id:'priority',name:'Fast'}]:[],supportedReasoningEfforts:[{reasoningEffort:'medium'},{reasoningEffort:'high'}],defaultReasoningEffort:'medium'}))};
  if(f.method==='permissionProfile/list')result={data:[{id:':workspace',allowed:true}]};
  if(f.method==='config/read')result={config:{model:'legacy-native'}};
  if(f.method==='account/read')result={account:{type:'chatgpt',planType:'pro'},requiresOpenaiAuth:true};
@@ -65,7 +65,9 @@ it("routes voice-connected idle and busy Agent inputs to native queue while huma
     const others = { model: "gpt-6.3-astra", effort: "medium" };
     expect(await client.call("office.modelDefaults.get", { provider: "codex" })).toEqual(initialDefaults);
     await expect(client.call("office.modelDefaults.get", { provider: "antigravity" })).rejects.toThrow();
-    expect(initialDefaults).toMatchObject({ leadership, others });
+    expect(initialDefaults).toMatchObject({ leadership: { ...leadership, fastMode: false }, others: { ...others, fastMode: false } });
+    expect(initialDefaults.models[0]).toMatchObject({ fastSupported: true });
+    expect(initialDefaults.models[1].fastSupported).toBeFalsy();
     expect(initialDefaults.models).toEqual((await client.call("session.settings.choices", { threadId: target })).models);
     expect(await client.call("session.settings.choices", { threadId: ceoId })).toMatchObject({ current: leadership, defaults: leadership, modelOverride: false });
     expect(await client.call("session.settings.choices", { threadId: a })).toMatchObject({ current: others, defaults: others, modelOverride: false });
@@ -79,6 +81,20 @@ it("routes voice-connected idle and busy Agent inputs to native queue while huma
     });
     await sessionSettings({ resetModelDefaults: true });
     expect(await client.call("session.settings.choices", { threadId: b })).toMatchObject({ current: others, modelOverride: false });
+    const fast = { ...leadership, fastMode: true };
+    const setGroups = (lead: object) => client.call("office.modelDefaults.update", { provider: "codex", leadership: lead, others });
+    await expect(setGroups({ ...fast, model: "gpt-5.4" })).rejects.toThrow();
+    expect(await setGroups(fast)).toMatchObject({ leadership: fast });
+    expect(await client.call("office.codexDefaults.update", { leadership, others })).toMatchObject({ leadership: fast });
+    const targetSettings = (settings: object) => client.call("session.settings.update", { threadId: target, settings });
+    await targetSettings({ fastMode: false });
+    expect(await client.call("session.settings.choices", { threadId: target })).toMatchObject({
+      current: { ...leadership, fastMode: false }, defaults: fast, modelOverride: true,
+    });
+    await targetSettings({ resetModelDefaults: true });
+    expect(await client.call("session.settings.choices", { threadId: target })).toMatchObject({
+      current: fast, defaults: fast, modelOverride: false,
+    });
     const image = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aRfkAAAAASUVORK5CYII=", "base64");
     const attachment = await saveUpload(new Request("http://local", { method: "POST", body: image }), target, "pixel.png", {
       root: path.join(root, "uploads"), key: token,
@@ -105,6 +121,8 @@ it("routes voice-connected idle and busy Agent inputs to native queue while huma
     expect(steers).toHaveLength(1);
     expect(steers[0].params).not.toHaveProperty("model");
     expect(steers[0].params).not.toHaveProperty("effort");
+    expect(steers[0].params).not.toHaveProperty("serviceTier");
+    expect(rows().find(row => row.method === "fixture/turnPolicy" && row.params.requestId === "user-first")?.params.serviceTier).toBe("priority");
     const organizationFile = path.join(root, "studio/claw3d/settings.json");
     fs.mkdirSync(path.dirname(organizationFile), { recursive: true });
     const organization = {
@@ -115,18 +133,18 @@ it("routes voice-connected idle and busy Agent inputs to native queue while huma
     fs.writeFileSync(organizationFile, JSON.stringify({ office: { [`ws://127.0.0.1:${port}`]: { organization } } }));
     expect(await client.call("session.settings.choices", { threadId: a })).toMatchObject({ current: leadership, modelOverride: false });
     expect(await client.call("session.settings.choices", { threadId: target })).toMatchObject({ current: others, modelOverride: false });
-    await vi.waitFor(() => expect(rows().filter(row => row.method === "thread/settings/update").at(-1)?.params).toMatchObject(others));
+    await vi.waitFor(() => expect(rows().filter(row => row.method === "thread/settings/update").at(-1)?.params).toMatchObject({ ...others, serviceTier: null }));
     const changedOthers = { model: "gpt-5.4", effort: "medium" };
     expect(await client.call("office.codexDefaults.update", { leadership, others: changedOthers }))
       .toMatchObject({ leadership, others: changedOthers });
-    expect(rows().filter(row => row.method === "thread/settings/update").at(-1)?.params).toMatchObject(changedOthers);
+    expect(rows().filter(row => row.method === "thread/settings/update").at(-1)?.params).toMatchObject({ ...changedOthers, serviceTier: null });
     expect(rows().find(row => row.method === "fixture/turnPolicy" && row.params.requestId === "user-first")?.params).toMatchObject(leadership);
     const beforeInject = rows().filter(row=>row.method==='thread/inject_items').length;
     expect(rows().filter(row=>row.method==='turn/interrupt')).toHaveLength(0);
     process.kill(Number(fs.readFileSync(pid, "utf8")), "SIGUSR1");
     await vi.waitFor(async()=>expect((await client.call('session.delivery',{actorId:target})).inbox.queued).toBe(2));
     expect(rows().filter(row=>row.method==='thread/inject_items')).toHaveLength(beforeInject);
-    expect(rows().filter(row => row.method === "fixture/turnPolicy").at(-1)?.params).toMatchObject(changedOthers);
+    expect(rows().filter(row => row.method === "fixture/turnPolicy").at(-1)?.params).toMatchObject({ ...changedOthers, serviceTier: null });
     const adds=rows().filter(row=>row.method==='thread/queue/add');
     expect(adds).toHaveLength(4);expect(adds.slice(1).every(row=>row.params.input.some((i:{text?:string})=>i.text?.includes('office_message_identity')))).toBe(true);
     await client.call('session.stop',{threadId:target});
