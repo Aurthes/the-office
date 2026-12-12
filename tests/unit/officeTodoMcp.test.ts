@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import { once } from "node:events";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -136,7 +136,7 @@ describe("compact model-facing Office information", () => {
     expect(result.todo).toMatchObject({ id, phaseId: phaseIds[0], assigneeId: "carol", handoffId: handoffStack[1] });
     await expect(change("complete", "carol", { phaseId: phaseIds[0] })).rejects.toThrow(/acceptance/);
     await change("start", "carol");
-    expect(result.next).toMatch(/ready.*blocker.*question.*trade-off/i);
+    expect(result.next.replace(/\s+/g, " ")).toMatch(/ready.*blocker.*question.*trade-off/i);
     await change("submit", "carol", { report: "Initial check passed. Retry coverage pending." });
     expect(result.todo).toMatchObject({ id, phaseId: phaseIds[0], phaseStatus: "review", handoffId: handoffStack[1], handoffState: "review" });
     expect(result.todo).not.toHaveProperty("phases"); expect(result.todo).not.toHaveProperty("delegations");
@@ -662,6 +662,31 @@ it.each(["codex", "antigravity"])("gives %s a conversational brief and preserves
     expect(visible.todo.delivery.state).toBe(state);
     expect(visible).not.toHaveProperty("next");
   }
+});
+
+it.each(["codex", "antigravity"])("shares the reply skill privately on %s and keeps questions separate from submission", async backend => {
+  const { handle } = createRequire(import.meta.url)("../../server/office-todo-mcp.js");
+  const guide = readFileSync(new URL("../../server/codex-skills/office-collaboration/references/worker-replies.md", import.meta.url), "utf8").trim();
+  const calls: { method: string; params: Record<string, unknown> }[] = [];
+  const call = async (method: string, params: Record<string, unknown>) => {
+    calls.push({ method, params });
+    if (method === "session.send") return { status: "started" };
+    const state = params.actorId === "lead" ? "review" : "working";
+    return { todo: { id: "task", phases: [{ id: "phase", handoffId: "handoff" }], delegations: [{ id: "handoff", phaseId: "phase", workerId: "worker", state }] } };
+  };
+  const invoke = async (name: string, args: object) => {
+    const reply = await handle({ method: "tools/call", params: { name, arguments: args } }, { backend, call });
+    expect(reply.isError).not.toBe(true);
+    return JSON.parse(reply.content[0].text);
+  };
+  const phase = { id: "task", phaseId: "phase", actorId: "worker", revision: 3 };
+  expect((await invoke("todo_start", phase)).next).toBe(guide);
+  expect(await invoke("todo_start", { ...phase, actorId: "lead" })).not.toHaveProperty("next");
+  const message = "I’m reconciling Friday’s total. Which ledger should I use?";
+  await invoke("session_send", { actorId: "worker", threadId: "lead", message, requestId: "question" });
+  expect(calls.map(c => c.method)).toEqual(["todo.start", "todo.start", "session.send"]);
+  expect(calls[2].params.message).toBe(message);
+  expect(JSON.stringify(calls)).not.toContain(guide);
 });
 
 describe("R2-C compact todo_* MCP mutation receipts", () => {

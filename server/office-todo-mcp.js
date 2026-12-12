@@ -2,12 +2,16 @@
 // Office-only MCP bridge. Credentials travel through the child environment,
 // never through arguments, model context, or the native Codex App profile.
 const readline = require("node:readline");
+const { readFileSync } = require("node:fs");
+const { join } = require("node:path");
 const { performance } = require("node:perf_hooks");
 const crypto = require("node:crypto");
 const { candidateMutation, createMcpReporter, bytes, digest, component } = require("./office-management-measurements");
 const { compactDeliveryForModel } = require("./office-reply-context");
 const { compactCompanyContext } = require("./office-company");
 const { WebSocket } = require("ws");
+// Both providers get the same skill excerpt privately on delegated starts.
+const workerReplies = readFileSync(join(__dirname, "codex-skills/office-collaboration/references/worker-replies.md"), "utf8").trim();
 const nullableString = description => ({ type: "string", nullable: true, ...(description ? { description } : {}) });
 const properties = {
   id: { type: "string" },
@@ -60,7 +64,7 @@ const properties = {
   limit: { type: "integer", maximum: 25 },
   instructions: { type: "string", minLength: 1, maxLength: 6000, description: "In your teammate's language, explain what you need and why. Give constraints and cite shared context. The executor chooses implementation. Specify the result here or in acceptanceCriteria." },
   acceptanceCriteria: { type: "string", maxLength: 3000, description: "Optional additional paragraph in the same voice. ‘Tell me when you have…’ Name the exact result to send back and how to verify it." },
-  report: { type: "string", minLength: 1, maxLength: 6000, description: "Tell your lead what is ready. Include the requested result, checks, evidence link and any limits or decisions. Follow up with new facts only." },
+  report: { type: "string", minLength: 1, maxLength: 6000, description: "Tell your lead the actual result first, then checks, evidence link, limits and decisions. Keep progress on the card. Follow up with new facts only." },
   accept: { type: "boolean" },
   notes: { type: "string", minLength: 1, maxLength: 6000, description: "Verification conclusion and evidence link. For changes, say what is missing and what to bring back." },
 };
@@ -92,7 +96,7 @@ tools.push({ name: "todo_department_assets", description: "Read department asset
 }, required: ["actorId", "departmentId"] } });
 tools.push({ name: "todo_company_tools", description: "Read company tools (list, then assetId).", annotations: { readOnlyHint: true }, inputSchema: { type: "object", properties: { actorId: properties.actorId, assetId: { type: "string" }, query: { type: "string" }, offset: { type: "integer" }, limit: { type: "integer", maximum: 25 } }, required: ["actorId"] } });
 tools.push({ name: "session_send", description: "Message colleague via durable delivery (agent messages steer active turns and respect explicit Stop); shared token does not authenticate an individual.", annotations: { readOnlyHint: false }, inputSchema: { type: "object", properties: {
-  urgency: properties.urgency, urgentReason: properties.urgentReason, actorId: properties.actorId, threadId: { type: "string" }, message: { type: "string" }, requestId: { type: "string" },
+  urgency: properties.urgency, urgentReason: properties.urgentReason, actorId: properties.actorId, threadId: { type: "string" }, message: { type: "string", description: "When asking your lead for help, say what you’re trying to do, what’s missing or which options matter, and ask a specific question. Keep routine updates on the card." }, requestId: { type: "string" },
 }, required: ["actorId", "threadId", "message", "requestId"] } });
 tools.push({ name: "delivery_status", description: "Read outgoing receipts, backlog & uncertain sends.", annotations: { readOnlyHint: true }, inputSchema: { type: "object", properties: { actorId: properties.actorId, threadId: { type: "string" } }, required: ["actorId"] } });
 tools.push({ name: "important_notify", description: "Heads: notify owner of result/decision/block (reuse eventId).", annotations: { readOnlyHint: false }, inputSchema: { type: "object", properties: {
@@ -611,7 +615,7 @@ function modelResult(name, args, result) {
       ["pending", "sending", "sent"].includes(receipt.delivery?.state)) {
     response.next = "Office will bring the report back to you. End your turn unless you have independent work. Do not poll, sleep or schedule check-ins.";
   } else if (name === "todo_start" && receipt.handoffState === "working") {
-    response.next = "Submit once when the requested result is ready. Contact your lead sooner only for a blocker, a question you need answered or a trade-off you cannot resolve.";
+    response.next = workerReplies;
   }
   return response;
 }

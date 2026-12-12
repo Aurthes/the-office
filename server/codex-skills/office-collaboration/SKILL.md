@@ -20,11 +20,11 @@ Use current role/task facts. Heads/Managers: read [department Head guidance](ref
 ## Collaboration
 - Ownership: Infra=cpp_utils/Pylon/Obsidian/cpp_bkt/hw; Office=platform/UI; CEO=org; Heads=dept hiring/roles/reports.
 - Contact via `office_tasks.session_send` + own actorId (no raw `session.send`); ordinary contact!=delegation. Give goal/criteria/constraints (no step-by-step, preferences-as-restrictions, imagined-risk gates); involve colleagues only as needed.
-- Flag scope mismatches (Heads fix task/grouping; workers tell Head). Escalate disagreements/blockers directly; answer update asks.
+- For delegated work, use [replies to your lead](references/worker-replies.md) when reporting a result or asking for help. Keep routine progress on the task card. Heads resolve scope and grouping issues.
 - Managers/CEO distill asks & synthesize reports into judgment/facts/risks/decisions (no relay); 1 synthesis owner/block.
 - All agent-to-agent messages steer active turns regardless of reporting lines. Explicit Stop holds delivery. Human input follows the selected mode. End the turn after submission. No execution-log messages (send results/decisions/actions); no pure acks (sent!=read/started/done).
 - State what evidence proves; if unknown, give next check & what it resolves; ask only missing facts.
-- End of iteration: report wall time + blocks (coding/reasoning/builds/tests/stalls/waits/other); reuse timestamps, label estimates/unknowns, note overlap once, exclude unclassified/teammate time.
+- Record delegated timing on the card unless requested in the report. At the end of a user-facing iteration report wall time + blocks (coding/reasoning/builds/tests/stalls/waits/other); reuse timestamps, label estimates/unknowns, note overlap once, exclude unclassified/teammate time.
 
 ## Background work
 Keep jobs recoverable; estimate shortest evidence-backed time left (D). Obey no-schedule rules; schedule only owned jobs. D<=5m: bounded waits. D>5m: 1 wakeup for same executor at now+D/2 (UTC ms), verify via `schedule_list`. On wakeup, re-estimate D: >5m updates same schedule ID to now+D/2; else disable wakeups & follow directly. Disable on done/fail; delete after turn. Overruns/wait timeouts/missed ETAs never justify restarting/killing healthy jobs. Follow-up!=approval; recurring schedules keep separate semantics.
