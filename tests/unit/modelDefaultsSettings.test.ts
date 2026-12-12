@@ -2,7 +2,7 @@
 import React from "react";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { CodexDefaultsSettings, type CodexDefaults } from "@/features/office/components/panels/CodexDefaultsSettings";
+import { ModelDefaultsSettings, type ModelDefaults } from "@/features/office/components/panels/ModelDefaultsSettings";
 import { SettingsPanel } from "@/features/office/components/panels/SettingsPanel";
 import { SessionSettings } from "@/features/office/components/SessionSettings";
 
@@ -13,17 +13,17 @@ const models = [
   { id: astra, name: "GPT-6.3 Astra", efforts: ["medium", "high"], defaultEffort: "medium" },
   { id: "other", name: "Other model", efforts: ["low", "xhigh"], defaultEffort: "low" },
 ];
-const defaults: CodexDefaults = {
+const defaults: ModelDefaults = {
   leadership: { model: astra, effort: "high" },
   others: { model: astra, effort: "medium" },
 };
 const accessMode = ":workspace";
 
-describe("Studio Codex defaults", () => {
+describe("Studio model defaults", () => {
   it("edits both groups from the live catalog and refreshes a mounted agent's next-turn pair", async () => {
     let groups = defaults;
     const call = vi.fn(async (method: string, params: unknown) => {
-      if (method === "office.codexDefaults.update") groups = params as CodexDefaults;
+      if (method === "office.modelDefaults.update") groups = params as ModelDefaults;
       if (method === "session.settings.choices") return {
         provider: "codex", ready: true, models, modelAvailable: true, accessAvailable: true,
         accessModes: [{ id: accessMode, name: "Default permissions", allowed: true }],
@@ -37,7 +37,7 @@ describe("Studio Codex defaults", () => {
       return React.createElement(React.Fragment, null,
         React.createElement(SettingsPanel, {
           runtimeProvider: provider, officeTitle: "Office", officeTitleLoaded: true, onOfficeTitleChange: () => {},
-          codexSettings: React.createElement(CodexDefaultsSettings, { client, connected: true }),
+          modelDefaultsSettings: React.createElement(ModelDefaultsSettings, { client, connected: true, provider }),
         }),
         React.createElement(SessionSettings, {
           client, threadId: "agent", target: { provider: "codex", ready: true },
@@ -58,8 +58,8 @@ describe("Studio Codex defaults", () => {
     fireEvent.change(others.getByLabelText("Reasoning effort"), { target: { value: "xhigh" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
-    expect(call).toHaveBeenCalledWith("office.codexDefaults.update", {
-      leadership: { model: astra, effort: "medium" }, others: { model: "other", effort: "xhigh" },
+    expect(call).toHaveBeenCalledWith("office.modelDefaults.update", {
+      provider: "codex", leadership: { model: astra, effort: "medium" }, others: { model: "other", effort: "xhigh" },
     });
     await screen.findByText("Saved for next turn", { selector: "section p" });
     // The session stream advances settingsRevision when the Gateway resolves new defaults.
@@ -71,6 +71,79 @@ describe("Studio Codex defaults", () => {
     view.rerender(React.createElement(Studio, { provider: "antigravity", revision: "after" }));
     expect(screen.queryByRole("tab", { name: "Codex" })).toBeNull();
     expect(screen.queryByRole("region", { name: "Codex defaults" })).toBeNull();
+  });
+
+  it("switches catalogs, discards unsaved edits and saves only the selected provider", async () => {
+    const neon = "gemini-4-neon";
+    const agy = {
+      leadership: { model: neon, effort: "high" },
+      others: { model: neon, effort: "medium" },
+      models: [
+        { id: neon, name: "Neon", efforts: ["medium", "high"] },
+        { id: "carbon", name: "Carbon", efforts: ["low"], defaultEffort: "low" },
+      ],
+    };
+    const call = vi.fn(async (method: string, params: unknown) => {
+      const request = params as { provider: string };
+      if (request.provider === "codex") return { ...defaults, models };
+      return method === "office.modelDefaults.get" ? agy : { ...agy, ...request };
+    });
+    const client = { call };
+    const panel = (provider: "codex" | "antigravity") => React.createElement(SettingsPanel, {
+      runtimeProvider: provider, officeTitle: "Office", officeTitleLoaded: true, onOfficeTitleChange: () => {},
+      modelDefaultsSettings: React.createElement(ModelDefaultsSettings, { client, connected: true, provider }),
+    });
+    const view = render(panel("codex"));
+    fireEvent.click(screen.getByRole("tab", { name: "Codex" }));
+    const others = async () => within(await screen.findByRole("group", { name: "Everyone else" }));
+    fireEvent.change((await others()).getByLabelText("Model"), { target: { value: "other" } });
+    view.rerender(panel("antigravity"));
+    expect(screen.getByRole("tab", { name: "Antigravity" })).toHaveAttribute("aria-selected", "true");
+    const group = await others();
+    expect(call).toHaveBeenCalledWith("office.modelDefaults.get", { provider: "antigravity" });
+    expect(group.queryByRole("option", { name: "Other model" })).toBeNull();
+    expect(group.getByLabelText("Thinking Level")).toHaveValue("medium");
+    fireEvent.change(group.getByLabelText("Model"), { target: { value: "carbon" } });
+    expect(group.getByLabelText("Thinking Level")).toHaveValue("low");
+    expect(group.queryByRole("option", { name: "medium" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(call).toHaveBeenCalledWith("office.modelDefaults.update", {
+      provider: "antigravity", leadership: agy.leadership, others: { model: "carbon", effort: "low" },
+    });
+    await screen.findByText("Saved for next turn");
+    view.rerender(panel("codex"));
+    expect((await others()).getByLabelText("Model")).toHaveValue(astra);
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+  });
+
+  it("uses the saved Antigravity model's own effort until reset to the group", async () => {
+    const target = { provider: "antigravity", ready: true, revision: 6 };
+    const group = { model: "neon", effort: "high" };
+    let modelOverride = true;
+    const call = vi.fn(async (method: string) => {
+      if (method === "session.settings.update") { modelOverride = false; return {}; }
+      return {
+        ...target, modelOverride, modelAvailable: true, accessModes: [],
+        current: modelOverride ? { model: "carbon", effort: null } : group,
+        effective: { model: "carbon", effort: "high" }, defaults: group,
+        models: [
+          { id: "carbon", name: "Carbon", efforts: ["high", "low"], defaultEffort: "low" },
+          { id: "neon", name: "Neon", efforts: ["medium", "high"], defaultEffort: "medium" },
+        ],
+      };
+    });
+    render(React.createElement(SessionSettings, {
+      client: { call }, threadId: "agent", target, active: true, disabled: false, initialPanel: "model",
+    }));
+    await screen.findByText("Personal override");
+    expect(screen.getByLabelText("Thinking Level")).toHaveValue("low");
+    fireEvent.click(screen.getByRole("button", { name: "Reset to default" }));
+    expect(call).toHaveBeenCalledWith("session.settings.update", {
+      provider: "antigravity", threadId: "agent", targetRevision: 6, settings: { resetModelDefaults: true },
+    });
+    await screen.findByText("Using group default");
+    expect(screen.getByLabelText("Select model")).toHaveValue("neon");
+    expect(screen.getByLabelText("Thinking Level")).toHaveValue("high");
   });
 
   it("shows a personal override and resets only the Codex model and effort pair", async () => {
@@ -105,8 +178,7 @@ describe("Studio Codex defaults", () => {
     });
     view.rerender(React.createElement(SessionSettings, { ...props, target: { ...target, provider: "antigravity" } }));
     await screen.findByLabelText("Thinking Level");
-    await screen.findByRole("option", { name: "Other model" });
-    expect(screen.queryByRole("button", { name: "Reset to default" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Reset to default" })).toBeVisible();
     view.rerender(React.createElement(SessionSettings, { ...props, target }));
     expect(reset).not.toBeInTheDocument();
     fireEvent.click(await screen.findByRole("button", { name: "Reset to default" }));

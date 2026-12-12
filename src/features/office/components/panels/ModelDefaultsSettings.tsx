@@ -4,13 +4,14 @@ import { useEffect, useState } from "react";
 import { useUiText } from "@/lib/i18n/ui-language";
 import type { SessionClient } from "../SessionControls";
 import type { SettingsModel } from "../SessionSettings";
+import type { OfficeRuntimeProvider } from "../OfficeRuntimeSwitch";
 
-type ModelDefaults = { model: string; effort: string };
-export type CodexDefaults = {
-  leadership: ModelDefaults;
-  others: ModelDefaults;
+type ModelPair = { model: string; effort: string };
+export type ModelDefaults = {
+  leadership: ModelPair;
+  others: ModelPair;
 };
-type CodexDefaultsChoices = CodexDefaults & { models: SettingsModel[] };
+type ModelDefaultsChoices = ModelDefaults & { models: SettingsModel[] };
 
 const groups = [
   ["leadership", "CEO and department Heads"],
@@ -19,13 +20,16 @@ const groups = [
 
 const selectClass = "mt-1 min-h-10 w-full rounded-md border border-cyan-500/20 bg-[#152b35] px-2 text-sm text-white";
 
-export function CodexDefaultsSettings({ client, connected }: {
+export function ModelDefaultsSettings({ client, connected, provider }: {
+  provider: OfficeRuntimeProvider;
   client: SessionClient;
   connected: boolean;
 }) {
   const t = useUiText();
-  const [loaded, setLoaded] = useState<CodexDefaultsChoices | null>(null);
-  const [draft, setDraft] = useState<CodexDefaults | null>(null);
+  const agy = provider === "antigravity";
+  const title = t(agy ? "Antigravity defaults" : "Codex defaults");
+  const [loaded, setLoaded] = useState<ModelDefaultsChoices | null>(null);
+  const [draft, setDraft] = useState<ModelDefaults | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -34,9 +38,9 @@ export function CodexDefaultsSettings({ client, connected }: {
   useEffect(() => {
     if (!connected) return;
     let stopped = false;
-    void client.call("office.codexDefaults.get", {}).then(result => {
+    void client.call("office.modelDefaults.get", { provider }).then(result => {
       if (stopped) return;
-      const values = result as CodexDefaultsChoices;
+      const values = result as ModelDefaultsChoices;
       setLoaded(values);
       setDraft({ leadership: values.leadership, others: values.others });
       setError("");
@@ -44,7 +48,7 @@ export function CodexDefaultsSettings({ client, connected }: {
       if (!stopped) setError(cause instanceof Error ? cause.message : "Could not load options");
     });
     return () => { stopped = true; };
-  }, [client, connected, attempt]);
+  }, [client, connected, provider, attempt]);
 
   const models = loaded?.models ?? [];
   const dirty = draft && loaded && groups.some(([group]) =>
@@ -61,19 +65,19 @@ export function CodexDefaultsSettings({ client, connected }: {
     setError("");
     setNotice("");
     try {
-      const values = await client.call("office.codexDefaults.update", draft) as CodexDefaultsChoices;
+      const values = await client.call("office.modelDefaults.update", { provider, ...draft }) as ModelDefaultsChoices;
       setLoaded(values);
       setDraft({ leadership: values.leadership, others: values.others });
       setNotice("Saved for next turn");
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not save Codex defaults");
+      setError(cause instanceof Error ? cause.message : "Could not save model defaults");
     } finally {
       setBusy(false);
     }
   };
 
-  return <section aria-label={t("Codex defaults")} className="rounded-lg border border-cyan-500/10 bg-black/20 px-4 py-3">
-    <h3 className="text-sm font-medium text-white">{t("Codex defaults")}</h3>
+  return <section aria-label={title} className="rounded-lg border border-cyan-500/10 bg-black/20 px-4 py-3">
+    <h3 className="text-sm font-medium text-white">{title}</h3>
     <p className="mt-1 text-xs text-white/70">{t("Agents without a personal override use these settings on their next turn.")}</p>
     {!connected ? <p role="status" className="mt-3 text-xs text-white/70">{t("Backend not ready")}</p> : null}
     {connected && !draft && !error ? <p role="status" className="mt-3 text-xs text-white/70">{t("Loading options…")}</p> : null}
@@ -96,7 +100,7 @@ export function CodexDefaultsSettings({ client, connected }: {
               {models.map(option => <option key={option.id} value={option.id} disabled={!option.efforts.length}>{option.name}</option>)}
             </select>
           </label>
-          <label className="min-w-0 text-xs text-white/70">{t("Reasoning effort")}
+          <label className="min-w-0 text-xs text-white/70">{t(agy ? "Thinking Level" : "Reasoning effort")}
             <select className={selectClass} value={pair.effort} disabled={!model?.efforts.length} onChange={event => {
               setDraft({ ...draft, [group]: { ...pair, effort: event.target.value } });
               setNotice("");
