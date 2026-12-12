@@ -438,7 +438,7 @@ describe("optional additional acceptance conditions through both delegation path
   });
 });
 
-it("merges two real task reports while preserving their independent original review chains", async () => {
+it("delivers two separate reports to a busy manager and preserves both original review chains", async () => {
   const f = await fixture();
   const one = f.create(), two = f.create();
   await f.delegate(one.id);
@@ -449,24 +449,23 @@ it("merges two real task reports while preserving their independent original rev
     directory: path.join(f.root, "inbox"),
     sources: () => f.runtime.deliverySources(),
     update: (member: { taskId: string; id: string }, state: string, error?: string) => f.todos.delivery(member.taskId, member.id, state, error),
-    canSend: f.canSend, send: f.send, receipt: async () => null,
+    send: f.send, receipt: async () => null,
   });
   f.runtime.deliveryCoordinator = queue;
   f.send.mockClear();
   await f.runtime.submit(f.input(one.id, f.worker, { report: "Result for one" }));
   await f.runtime.submit(f.input(two.id, f.worker, { report: "Result for two" }));
-  await queue.flush(); expect(f.send).not.toHaveBeenCalled();
-  f.available.set(f.manager, true);
   await queue.flush();
-  expect(f.send).toHaveBeenCalledTimes(1);
-  expect(f.send.mock.calls[0][1]).toContain("Result for one");
-  expect(f.send.mock.calls[0][1]).toContain("Result for two");
-  const deliveries = f.send.mock.calls[0][3]!.deliveries!;
-  expect(deliveries).toHaveLength(2);
-  expect(deliveries.find(item => item.taskId === one.id)).toMatchObject({
-    handoffId: activeDelegation(f.todos.raw(one.id)).id,
-    notice: { revision: f.todos.raw(one.id).revision }, managerId: f.manager, workerId: f.worker, role: "reviewer",
-  });
+  expect(f.send).toHaveBeenCalledTimes(2);
+  for (const [task, report] of [[one, "Result for one"], [two, "Result for two"]] as const) {
+    const call = f.send.mock.calls.find(([, message]) => message.includes(report))!;
+    expect(call[0]).toBe(f.manager);
+    expect(call[3]!.deliveries).toHaveLength(1);
+    expect(call[3]!.deliveries![0]).toMatchObject({
+      taskId: task.id, handoffId: activeDelegation(f.todos.raw(task.id)).id,
+      notice: { revision: f.todos.raw(task.id).revision }, managerId: f.manager, workerId: f.worker, role: "reviewer",
+    });
+  }
   expect(activeDelegation(f.todos.raw(one.id)).delivery.state).toBe("sent");
   expect(activeDelegation(f.todos.raw(two.id)).delivery.state).toBe("sent");
   await f.runtime.review(f.input(one.id, f.manager, { accept: true, notes: "One verified" }));
