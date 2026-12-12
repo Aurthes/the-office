@@ -25,13 +25,13 @@ function replyTask(context?: ReplyContext) {
   if (task && !notices?.some(notice => notice.taskId && notice.taskId !== task.taskId)) return task;
 }
 
-function ReplyTaskLink({ task }: { task?: Pick<ReplyContext, "taskId" | "taskTitle"> }) {
+function ReplyTaskLink({ task }: { task?: Pick<ReplyContext, "taskId" | "taskCode" | "taskTitle"> }) {
   const t = useUiText(), openTask = useContext(SessionTaskContext);
   const id = task?.taskId;
   if (!id || !openTask) return null;
   return <button type="button" onClick={() => openTask(id)} title={t("Open task details")}
     className="mb-1 block max-w-full truncate text-left text-xs text-sky-200 underline underline-offset-2 hover:text-sky-100">
-    {task.taskTitle?.trim() || t("Open task details")}
+    {[task.taskCode, task.taskTitle?.trim()].filter(Boolean).join(" · ") || t("Open task details")}
   </button>;
 }
 

@@ -14,11 +14,11 @@ it("opens the reply's task card while preserving the chat and scroll", async () 
   const call = vi.fn(async (method: string) => {
     if (method === "session.inspect") return { id: "head", name: "Office Head", project: "Office", workspace: "/repo" };
     return { threadId: "head", nextCursor: null, messages: [{ id: "answer", role: "assistant", content: "Department answer",
-      replyContext: { taskId: "task-1", taskTitle: "Departments", phaseTitle: "Review" } }] };
+      replyContext: { taskId: "task-1", taskCode: "T800", taskTitle: "Departments", phaseTitle: "Review" } }] };
   });
   render(createElement(SessionTaskContext.Provider, { value: openTask },
     createElement(ExistingSessionPanel, { client: { call }, threadId: "head" })));
-  const link = await screen.findByRole("button", { name: "Departments" });
+  const link = await screen.findByRole("button", { name: "T800 · Departments" });
   const history = screen.getByLabelText("Session history"); history.scrollTop = 123;
   fireEvent.click(link);
   expect(openTask).toHaveBeenCalledExactlyOnceWith("task-1");

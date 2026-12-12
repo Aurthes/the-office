@@ -481,6 +481,7 @@ schedules = new OfficeSchedules(directory, {
 todos = new OfficeTodos(directory, { projects: () => store.projects(), agents, activeTurn: id => { const state = runtime.state(id); return state.turnKnown && !state.stopped ? state.activeTurnId : null; }, replyContext: id => { const turnId = runtime.state(id).activeTurnId; return turnId ? replyContext.forTask(id, turnId) : null; }, changed: id => { broadcast("todos.updated", { id }); refresh?.workChanged(id, todos?.rows.get(id)); } });
 composer.todos = todos;
 replyContext.options.task = id => todos.raw(id);
+replyContext.options.taskCode = id => todos.rows.get(id)?.code;
 replyContext.options.recent = async id => (await history(id)).messages;
 replyContext.options.source = async source => {
   const page = await readMessageContext(source);

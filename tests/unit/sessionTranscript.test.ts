@@ -58,18 +58,19 @@ it("renders no heading, placeholder, sources or empty spacing without a linked t
 
 it("shows only the bound task and uses its ID even when titles match or a notice refers elsewhere", () => {
   const openTask = vi.fn();
-  const deliveries = [{ deliveryId: "notice", taskId: "other", taskTitle: "Ship" }];
+  const deliveries = [{ deliveryId: "notice", taskId: "other", taskCode: "T802", taskTitle: "Ship" }];
   const messages = [
-    { id: "reply", role: "assistant", content: "Done", replyContext: { taskId: "task", taskTitle: "Ship", phaseTitle: "Verify", questions, deliveries } },
+    { id: "reply", role: "assistant", content: "Done", replyContext: { taskId: "task", taskCode: "T801", taskTitle: "Ship", phaseTitle: "Verify", questions, deliveries } },
     { id: "notice-reply", role: "assistant", content: "Report", replyContext: { deliveries } },
-    { id: "untitled", role: "assistant", content: "Started", replyContext: { taskId: "third" } },
+    { id: "untitled", role: "assistant", content: "Started", replyContext: { taskId: "third", taskCode: "T803" } },
+    { id: "legacy", role: "assistant", content: "Old", replyContext: { taskId: "fourth" } },
   ];
   render(React.createElement(SessionTaskContext.Provider, { value: openTask }, React.createElement(SessionTranscript, { messages })));
   const links = screen.getAllByRole("button");
-  expect(links.map(link => link.textContent)).toEqual(["Ship", "Ship", "Open task details"]);
+  expect(links.map(link => link.textContent)).toEqual(["T801 · Ship", "T802 · Ship", "T803", "Open task details"]);
   for (const link of links) fireEvent.click(link);
-  expect(openTask.mock.calls).toEqual([["task"], ["other"], ["third"]]);
-  expect(screen.getAllByRole("article")[0].textContent).toBe("AssistantShipDone");
+  expect(openTask.mock.calls).toEqual([["task"], ["other"], ["third"], ["fourth"]]);
+  expect(screen.getAllByRole("article")[0].textContent).toBe("AssistantT801 · ShipDone");
 });
 
 it("continues below each steer in a new work box while updates stay with their original calls", async () => {

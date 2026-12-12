@@ -426,6 +426,11 @@ class OfficeReplyContext {
     this.save(id);
   }
   decorate(id, messages) {
+    // Resolve display codes for historical replies without changing saved or model context.
+    const withCode = entry => {
+      const taskCode = entry.taskId && this.options.taskCode?.(entry.taskId);
+      return taskCode ? { ...entry, taskCode } : entry;
+    };
     const data = this.read(id);
     let archive;
     return messages.map(item => {
@@ -435,7 +440,11 @@ class OfficeReplyContext {
         archive ||= this.readArchive(id);
         replyContext = archive.answers[item.id];
       }
-      return replyContext ? { ...item, replyContext } : item;
+      if (!replyContext) return item;
+      if (!replyContext.taskId && replyContext.deliveries?.length) {
+        return { ...item, replyContext: { ...replyContext, deliveries: replyContext.deliveries.map(withCode) } };
+      }
+      return { ...item, replyContext: withCode(replyContext) };
     });
   }
 }

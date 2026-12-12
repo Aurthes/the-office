@@ -173,6 +173,28 @@ it("validates optional task/phase links and does not bind a new task to an unsel
   expect(context.forTask("head", "other-turn")).toBeNull();
 });
 
+it("adds task codes to existing replies and handoffs only for display", () => {
+  const { context, root } = fixture();
+  const task = { taskId: "panel", taskTitle: "Panel" };
+  const notice = { ...task, deliveryId: "notice" };
+  for (const [id, saved] of [["direct", task], ["handoff", { deliveries: [notice] }]] as const) {
+    context.prepare("head", id, { questions: [], ...saved });
+    context.record("head", user(id, "Update", id), id);
+    context.record("head", answer(id, id));
+  }
+  const restored = new OfficeReplyContext(root);
+  const model = restored.forModel("head");
+  const messages = [answer("direct", "direct"), answer("handoff", "handoff")];
+  const saved = JSON.stringify(restored.decorate("head", messages));
+  restored.options.taskCode = (id: string) => id === "panel" ? "T800" : undefined;
+  const [direct, handoff] = restored.decorate("head", messages);
+  expect(direct.replyContext).toMatchObject({ ...task, taskCode: "T800" });
+  expect(handoff.replyContext.deliveries).toEqual([{ ...notice, taskCode: "T800" }]);
+  expect(restored.forModel("head")).toEqual(model);
+  restored.options.taskCode = () => undefined;
+  expect(JSON.stringify(restored.decorate("head", messages))).toBe(saved);
+});
+
 it("makes question registration retries idempotent and rejects partial invalid batches", async () => {
   const { context } = fixture(); context.record("head", user("q", "Explain memory"));
   const first = await define(context, "head", "Memory"); expect((await define(context, "head", "Memory")).opened).toEqual(first.opened);
