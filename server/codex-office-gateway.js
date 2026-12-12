@@ -825,6 +825,7 @@ const methods = {
   "session.subscribe": (p, ws) => { store.get(p.threadId); return stream.subscribe(ws, p.threadId, p.subscriptionId); },
   "session.unsubscribe": (p, ws) => stream.unsubscribe(ws, p.subscriptionId),
   "session.inbox": p => { store.get(p.threadId); return delivery.incoming(p.threadId, p.cursor, p.known); },
+  "session.progress": p => runtime.progress(p.actorId, p.threadId),
   "session.delivery": p => { store.get(p.actorId); return { deliveries: delivery.status(p.actorId, p.threadId), inbox: delivery.summary(p.actorId), batches: delivery.receipts(p.actorId) }; },
   "session.sends.list": p => { store.get(p.threadId); return { threadId: p.threadId, ...userSends.list(p.threadId, p.cursor) }; },
   "session.sends.read": p => { store.get(p.threadId); return userSends.read(p.threadId, p.requestId); },

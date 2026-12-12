@@ -1,5 +1,5 @@
 "use strict";
-const { loadConversationHistoryPage, loadContinuousHistoryPage } = require("./codex-session-history");
+const { loadConversationHistoryPage, loadContinuousHistoryPage, PAGE_ENTRIES } = require("./codex-session-history");
 const { QUEUE_MODES, normalizeQueueMode } = require("./codex-session-settings");
 
 const capabilities = Object.freeze({ send: true, queue: true, stop: true, approvals: true, subagents: true, voice: true, dictation: true });
@@ -105,6 +105,15 @@ class CodexSessionRuntime {
     const model = this.store.modelSettings(row);
     const settings = model.defaults ? { ...snapshot.settings, ...model.current, accessMode: row.settings.accessMode, queueMode: this.store.queueMode(id) } : snapshot.settings;
     return { ...snapshot, settings, settingsRevision: JSON.stringify([settings, model.defaults, model.modelOverride, row.settings?.queueMode ?? null, effective?.model, effective?.effort, effective?.serviceTier, effective?.approvalPolicy, effective?.sandboxPolicy?.type]) };
+  }
+  // A peer read must not attach, restore a turn, or reconcile the UI's delivery receipts.
+  async progressMessages(row) {
+    if (!row.codexThreadId) return [];
+    const { data } = await this.native.call("thread/timeline/list", {
+      threadId: row.codexThreadId, limit: PAGE_ENTRIES,
+    });
+    return data.filter(entry => entry.type === "item" && entry.item.type === "agentMessage")
+      .map(({ item }) => ({ content: item.text, timestamp: item.completedAtMs ?? item.startedAtMs }));
   }
   history(id, { continuous, cursor, historyEpoch, conversationVersion } = {}) {
     const context = { ...this.historyContext, journalUnavailable: () => this.historyContext.journalUnavailable(id) };

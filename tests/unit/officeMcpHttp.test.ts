@@ -381,8 +381,8 @@ describe("codex-office-gateway Streamable HTTP /mcp integration", () => {
       const listRes = await mcpPost({ jsonrpc: "2.0", id: 3, method: "tools/list", params: {} });
       expect(listRes.status).toBe(200);
       const listJson = await listRes.json();
-      // First employee in a new department is initialized as Head (28 tools: UI-only refresh/restore omitted, leadership kept)
-      expect(listJson.result.tools).toHaveLength(28);
+      // First employee in a new department is initialized as Head (29 tools: UI-only refresh/restore omitted, leadership kept)
+      expect(listJson.result.tools).toHaveLength(29);
       expect(listJson.result.tools.some((t: { name: string }) => t.name === "todo_list")).toBe(true);
       expect(listJson.result.tools.some((t: { name: string }) => t.name === "todo_create")).toBe(true);
       expect(listJson.result.tools.some((t: { name: string }) => t.name === "session_refresh")).toBe(false);
@@ -403,6 +403,14 @@ describe("codex-office-gateway Streamable HTTP /mcp integration", () => {
       const todoListJson = await todoListRes.json();
       expect(todoListJson.result.isError).toBeUndefined();
       expect(Array.isArray(JSON.parse(todoListJson.result.content[0].text).todos)).toBe(true);
+
+      const peer = await client.call("session.create", { name: "Idle peer", workspace, requestId: "idle-peer" });
+      const callsBeforeRead = readAcp().length;
+      const progress = await mcpPost({ jsonrpc: "2.0", id: 45, method: "tools/call",
+        params: { name: "session_progress", arguments: { actorId: threadId, threadId: peer.threadId } } });
+      const progressJson = await progress.json();
+      expect(JSON.parse(progressJson.result.content[0].text)).toMatchObject({ threadId: peer.threadId, updates: [] });
+      expect(readAcp().slice(callsBeforeRead).filter(f => ["session/new", "session/prompt"].includes(f.method))).toEqual([]);
 
       // 5. library_access succeeds via in-process { localAgent: true } context
       const libRes = await mcpPost({

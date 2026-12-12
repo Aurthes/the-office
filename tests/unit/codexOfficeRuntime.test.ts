@@ -128,6 +128,7 @@ describe("independent Office runtime", () => {
     await restored.call("turn/start", { threadId: id, input: [] });
     expect(injections()).toHaveLength(2);
     expect(JSON.stringify(injections()[1])).toContain("Current Office project context");
+    expect(JSON.stringify(injections()[1])).toMatch(/session_progress once on demand.*Never poll or ping/);
     expect(JSON.stringify(injections()[1])).not.toMatch(/Current Office collaboration guideline|Current Department Head identity|Treat agents as capable colleagues|You are a department manager/);
     expect(JSON.parse(payload.split("\n")[1]).company).toEqual({ agentId: id, title });
     expect(JSON.stringify(injections()[1])).not.toContain("Office question workflow:");

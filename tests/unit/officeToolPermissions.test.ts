@@ -24,7 +24,7 @@ function fixture(mode = "auto", trigger = "default_fallback") {
 
 const autoAllowedTools = [
   "todo_organization", "todo_list", "todo_get", "todo_department_assets", "todo_company_tools",
-  "delivery_status", "schedule_list", "agent_state_get", "session_refresh_status",
+  "session_progress", "delivery_status", "schedule_list", "agent_state_get", "session_refresh_status",
   "question_context", "agent_state_save", "todo_create", "todo_edit", "todo_start", "todo_pause",
   "todo_complete", "todo_reopen", "todo_archive", "todo_restore", "session_refresh_checkpoint",
   "todo_delegate", "todo_submit", "todo_review", "todo_recall", "session_send", "important_notify",

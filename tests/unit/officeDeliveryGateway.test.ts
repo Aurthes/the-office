@@ -108,6 +108,10 @@ it("starts idle Agent input while voice-connected, steers busy Agent input and h
     await vi.waitFor(async () => expect((await client.call("session.attach", {threadId:target})).activeTurnId).toBeNull());
     await client.call("session.voice.stop", { threadId: target, voiceId });
     await client.call("session.send", { threadId: target, message: "user work", requestId: "user-first", attachments: [attachment.ref] });
+    const beforeProgress = rows().length;
+    const progress = await client.call("session.progress", { actorId: a, threadId: target });
+    expect(progress).toMatchObject({ threadId: target, updates: [] });
+    expect(rows().slice(beforeProgress).some(r => ["turn/start", "turn/steer", "thread/queue/add"].includes(r.method))).toBe(false);
     await client.call("session.send", { actorId: a, threadId: target, message: "result A", requestId: "mail-a" });
     await client.call("session.send", { actorId: b, threadId: target, message: "result B", requestId: "mail-b" });
     await vi.waitFor(() => expect(rows().filter(row => row.method === "turn/steer")).toHaveLength(2));

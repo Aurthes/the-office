@@ -969,6 +969,11 @@ class AntigravitySessionRuntime {
       throw error;
     }
   }
+  progressMessages(row) {
+    const { items } = this.data(row);
+    // AGY records thought chunks as assistant commentary. Only message chunks are public.
+    return items.slice(-40).filter(item => item.role === "assistant" && item.phase !== "commentary" && !item.inboxPending);
+  }
   history(id, p = {}) {
     const row = this.store.get(id), size = 40;
     if (p.conversationVersion != null) {

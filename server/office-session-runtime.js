@@ -1,6 +1,7 @@
 "use strict";
 
 const handoff = require("./office-runtime-handoff");
+const { clipText } = require("./codex-session-items");
 
 const runtimeLabels = new Map([["codex", "Codex"], ["antigravity", "Antigravity"]]);
 
@@ -232,6 +233,24 @@ class OfficeSessionRuntime {
   }
   async readCold(binding, id, limit) {
     return this.options.readCold(sessionProvider(binding), binding, id, limit);
+  }
+  async progress(actorId, threadId) {
+    this.store.get(actorId);
+    const row = this.store.get(threadId), adapter = this.selected(threadId);
+    const version = row.conversationVersion, epoch = row.historyEpoch;
+    const messages = await adapter.progressMessages(row);
+    if (this.store.get(threadId) !== row || this.forId(threadId) !== adapter ||
+        row.conversationVersion !== version || row.historyEpoch !== epoch) {
+      throw new Error("Conversation changed during the progress check.");
+    }
+    const updates = messages.filter(item => typeof item.content === "string" && item.content.trim())
+      .slice(-3).map(item => ({
+        ...clipText(item.content, 800),
+        ...(Number.isFinite(item.timestamp) ? { timestamp: item.timestamp } : {}),
+        ...(item.truncated ? { truncated: true } : {}),
+      }));
+    const state = adapter.state(threadId);
+    return { threadId, name: row.name, status: state.retrying ? "running" : state.status, updates };
   }
   async history(id, page = {}) {
     const row = this.store.get(id), owner = this.forId(id);
