@@ -158,7 +158,7 @@ describe("CodexSessionControls agent steer", () => {
       queueMode: () => queueMode,
       usageMetadata: true,
       replyContext: { prepare: replyPrepare, current: () => null },
-      userJournal: { remember: journalRemember, acknowledgeInput: journalAck, blocked: () => false },
+      userJournal: { remember: journalRemember, acknowledgeInput: journalAck, gap: vi.fn(), blocked: () => false },
       nativeThread: () => "native-thread-1",
       refreshBlocked: () => (refreshBlocked ? "Refresh is preparing" : false),
     });
@@ -169,6 +169,80 @@ describe("CodexSessionControls agent steer", () => {
     state.editCommit = editCommit;
     return { controls, client, calls, enqueueCalls, replyPrepare, journalRemember, journalAck };
   };
+
+  const rejected = () => Object.assign(new Error("no active turn to steer"), { code: -32600 });
+  const deliver = (controls: InstanceType<typeof CodexSessionControls>) => controls.enqueue(
+    "worker-1", "Report", "delivery-race", null,
+    [{ uid: "original", sourceKind: "agent", senderId: "peer" }], () => {}, { steer: true },
+  );
+
+  it.each([null, "successor"])("recovers a rejected agent steer once with the same original, successor %s", async successor => {
+    const { controls, client, journalRemember, journalAck, replyPrepare } = createControls();
+    await controls.attach("worker-1");
+    client.call.mockClear().mockRejectedValueOnce(rejected())
+      .mockResolvedValueOnce({ data: successor ? [{ id: successor, status: "inProgress" }] : [] });
+    if (successor) client.call.mockResolvedValueOnce({ turnId: successor });
+    await expect(deliver(controls)).resolves.toMatchObject({ turnId: successor ?? "turn-started-1" });
+    expect(client.call.mock.calls.map(([method]) => method)).toEqual(["turn/steer", "thread/turns/list", successor ? "turn/steer" : "turn/start"]);
+    const first = client.call.mock.calls[0][1], last = client.call.mock.calls[2][1];
+    expect(last.input).toEqual(first.input);
+    expect(last.clientUserMessageId).toBe("delivery-race");
+    expect(last.expectedTurnId).toBe(successor ?? undefined);
+    expect(journalRemember).toHaveBeenCalledTimes(1);
+    expect(journalAck).toHaveBeenCalledTimes(1);
+    expect(replyPrepare).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps an explicitly rejected original pending if Stop arrives during the native read", async () => {
+    const { controls, client } = createControls();
+    await controls.attach("worker-1");
+    client.call.mockClear().mockRejectedValueOnce(rejected()).mockImplementationOnce(async () => {
+      controls.state("worker-1").recovery.stopped = true;
+      return { data: [] };
+    });
+    await expect(deliver(controls)).rejects.toMatchObject({ nativeDispatchPrevented: true });
+    expect(client.call.mock.calls.map(([method]) => method)).toEqual(["turn/steer", "thread/turns/list"]);
+    expect(controls.sends.has("delivery-race")).toBe(false);
+  });
+
+  it("retains deduplication if the recovery start loses its response", async () => {
+    const { controls, client } = createControls();
+    await controls.attach("worker-1");
+    const lost = new Error("connection closed");
+    client.call.mockClear().mockRejectedValueOnce(rejected())
+      .mockResolvedValueOnce({ data: [] }).mockRejectedValueOnce(lost);
+    await expect(deliver(controls)).rejects.toBe(lost);
+    expect(lost).not.toHaveProperty("nativeDispatchPrevented");
+    await expect(deliver(controls)).rejects.toThrow();
+    expect(client.call).toHaveBeenCalledTimes(3);
+  });
+
+  it("leaves human steer behavior unchanged on the same native rejection", async () => {
+    const { controls, client } = createControls({ queueMode: "steer" });
+    await controls.attach("worker-1");
+    const error = rejected();
+    client.call.mockClear().mockRejectedValueOnce(error);
+    await expect(controls.send("worker-1", "Human", "human-race")).rejects.toBe(error);
+    expect(client.call).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not loop when a successor also ends", async () => {
+    const { controls, client } = createControls();
+    await controls.attach("worker-1");
+    client.call.mockClear().mockRejectedValueOnce(rejected())
+      .mockResolvedValueOnce({ data: [{ id: "next", status: "inProgress" }] }).mockRejectedValueOnce(rejected());
+    await expect(deliver(controls)).rejects.toMatchObject({ nativeDispatchPrevented: true });
+    expect(client.call).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([new Error("timeout"), new Error("no active turn to steer"), Object.assign(new Error("other"), { code: -32600 })])("never retries ambiguous steer failure %s", async error => {
+    const { controls, client } = createControls();
+    await controls.attach("worker-1");
+    client.call.mockClear().mockRejectedValueOnce(error);
+    await expect(deliver(controls)).rejects.toBe(error);
+    expect(error).not.toHaveProperty("nativeDispatchPrevented");
+    expect(client.call).toHaveBeenCalledTimes(1);
+  });
 
   it("steers busy Codex thread via turn/steer even when queueMode is queue, preserving handoff context, identity, usage, and null 4th arg", async () => {
     const { controls, calls, enqueueCalls, replyPrepare, journalRemember, journalAck } = createControls({ queueMode: "queue", activeTurnId: "turn-1" });
@@ -349,6 +423,9 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
  if(f.method==='thread/start')result={thread:{id:'native-'+(++serial)}};
  if(f.method==='thread/turns/list'){const id=active.get(f.params.threadId);result={data:id?[{id,status:'inProgress'}]:[]};}
  if(f.method==='turn/start'){const id=start(f.params);result={turn:{id}};}
+ if(f.method==='turn/steer'&&JSON.stringify(f.params.input).includes("finished-before-steer")){
+   active.delete(f.params.threadId);console.log(JSON.stringify({id:f.id,error:{code:-32600,message:"no active turn to steer"}}));return;
+ }
  if(f.method==='turn/steer'){const id=active.get(f.params.threadId);result={turnId:id};input(f.params.threadId,id,f.params);}
  if(f.method==='turn/interrupt'){const id=active.get(f.params.threadId);if(id){event('turn/completed',{threadId:f.params.threadId,turn:{id,status:'interrupted'}});active.delete(f.params.threadId);}}
  if(f.method==='thread/queue/add'){const q={...f.params,id:'queue-'+(++serial)};queue.push(q);result={queuedSubmission:q};}
@@ -485,6 +562,17 @@ describe("Gateway agent steer vs queue integration", () => {
       });
       await vi.waitFor(() => expect(rows().filter(r => r.method === "turn/steer" && textOf(r).includes("Progress for busy manager"))).toHaveLength(1));
       expect(rows().filter(r => r.method === "thread/queue/add")).toHaveLength(0);
+
+      const report = { actorId: workerA1, threadId: headA, message: "finished-before-steer", requestId: "race-report" };
+      await client.call("session.send", report);
+      await vi.waitFor(async () => {
+        const status = await client.call("session.delivery", { actorId: workerA1, threadId: headA });
+        expect(status.deliveries.find((item: { deliveryId: string }) => item.deliveryId === report.requestId)?.status).toBe("sent");
+      });
+      await client.call("session.send", report);
+      const attempts = rows().filter(r => ["turn/start", "turn/steer"].includes(r.method) && textOf(r).includes(report.message));
+      expect(attempts.map(r => r.method)).toEqual(["turn/steer", "turn/start"]);
+      expect(attempts[1].params.clientUserMessageId).toBe(attempts[0].params.clientUserMessageId);
     } finally {
       client.close(); gateway.kill("SIGTERM"); await exited;
     }

@@ -785,20 +785,44 @@ class CodexSessionControls {
       };
     }
     const current = this.state(id);
-    const previousTurnId = current.lastTurnId;
-    let result;
+    const boundary = agentSteer && active ? {
+      epoch: current.historyEpoch, generation: this.generation(), conversation: this.options.conversationVersion?.(id),
+    } : null;
+    let previousTurnId, result, releaseStart;
     if (automaticRetry) current.autoStarting = automaticRetry;
-    let releaseStart;
-    if (!active) dispatch.startDispatch = new Promise(resolve => { releaseStart = resolve; });
-    current.turnVersion++; current.turnStateKnown = false;
     try {
-      if (userSend) this.options.userJournal?.dispatch(id, requestId, active, this.options.nativeThread?.(id));
-      entry.dispatched = true;
-      const metadata = automaticRetry || resumeInterrupted ? { trigger: automaticRetry ? "automaticRetry" : "continue", inheritTurnId: automaticRetry?.turnId || previousTurnId, entryId: requestId, entryAt: submittedAt } : usageEntry;
-      const params = { threadId: id, input: dispatchInput, clientUserMessageId: requestId, ...(active ? { expectedTurnId: active } : this.options.settings?.overrides(id) || {}) };
-      // The third argument belongs only to the local Office store. It is never
-      // a native RPC parameter (or native client's timeout argument).
-      result = await this.client.call(active ? "turn/steer" : "turn/start", params, ...(runtimeDispatch ? [metadata || null, dispatchGuard, runtimeDispatch] : this.options.usageMetadata ? (dispatchGuard ? [metadata || null, dispatchGuard] : metadata ? [metadata] : []) : []));
+      // Only this explicit native rejection proves that the original was never accepted.
+      // Reuse the prepared input and receipt identity for one fresh routing decision.
+      for (let attempt = 0; ; attempt++) {
+        previousTurnId = current.lastTurnId;
+        if (!active) dispatch.startDispatch = new Promise(resolve => { releaseStart = resolve; });
+        current.turnVersion++; current.turnStateKnown = false;
+        if (userSend) this.options.userJournal?.dispatch(id, requestId, active, this.options.nativeThread?.(id));
+        entry.dispatched = true;
+        const metadata = automaticRetry || resumeInterrupted ? { trigger: automaticRetry ? "automaticRetry" : "continue", inheritTurnId: automaticRetry?.turnId || previousTurnId, entryId: requestId, entryAt: submittedAt } : usageEntry;
+        const params = { threadId: id, input: dispatchInput, clientUserMessageId: requestId, ...(active ? { expectedTurnId: active } : this.options.settings?.overrides(id) || {}) };
+        // The third argument belongs only to the local Office store. It is never
+        // a native RPC parameter (or native client's timeout argument).
+        try {
+          result = await this.client.call(active ? "turn/steer" : "turn/start", params, ...(runtimeDispatch ? [metadata || null, dispatchGuard, runtimeDispatch] : this.options.usageMetadata ? (dispatchGuard ? [metadata || null, dispatchGuard] : metadata ? [metadata] : []) : []));
+          break;
+        } catch (error) {
+          if (!boundary || !active || error.code !== -32600 || error.message !== "no active turn to steer") throw error;
+          try {
+            if (attempt) throw error;
+            assertDispatch();
+            await this.refreshTurn(id);
+            assertDispatch();
+            if (this.closed || this.states.get(id) !== current || current.historyEpoch !== boundary.epoch ||
+                this.generation() !== boundary.generation || this.options.conversationVersion?.(id) !== boundary.conversation ||
+                !current.turnStateKnown || current.startDispatch || current.activeTurnId === active) throw error;
+            active = current.activeTurnId;
+          } catch (blocked) {
+            blocked.nativeDispatchPrevented = true;
+            throw blocked;
+          }
+        }
+      }
     } catch (error) {
       if (error.nativeDispatchPrevented) {
         entry.dispatched = false;
