@@ -24,7 +24,7 @@ const { version: conversationVersion } = require("./codex-conversations");
 const { OFFICE_CHAT_TOOLS } = require("./codex-session-composer");
 const { createUserSessionSend } = require("./office-user-session-send");
 const { AgentStates } = require("./agent-state");
-const { preserveTaskState } = require("./agent-task-continuation");
+const { preserveTaskState, taskStateOptions } = require("./agent-task-continuation");
 const { CodexSessionControls } = require("./codex-session-controls");
 const { OfficeSessionStream } = require("./office-session-stream");
 const { OfficeSessionRuntime, selectedOfficeBackend, unavailable } = require("./office-session-runtime");
@@ -515,9 +515,7 @@ store.developerInstructions = (_row, companyContext) => buildCodexWorkflowForRol
   userDeveloperInstructions: native?.userDeveloperInstructions || "",
 });
 store.managerWorkflowDelta = (_row, companyContext) => codexManagerWorkflowDeltaForRole(companyContext);
-const agentStates = new AgentStates(path.join(directory, "agent-states"), id => store.get(id), {
-  isTaskActive: taskId => todos.isTaskActive(taskId),
-});
+const agentStates = new AgentStates(path.join(directory, "agent-states"), id => store.get(id), taskStateOptions(todos));
 store.agentStateContext = id => agentStates.context(id);
 store.initializePosition = (session, title) => company.initializePosition(session, title, async (key, id, position) => {
   // Use the existing settings owner/API, rather than adding a second file writer.

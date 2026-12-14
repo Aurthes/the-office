@@ -80,6 +80,7 @@ class AgentStates {
   constructor(directory, agent, options = {}) {
     this.directory = directory;
     this.agent = agent;
+    this.reconcileTasks = options?.reconcileTasks;
     this.isTaskActive = typeof options?.isTaskActive === "function" ? options.isTaskActive : null;
   }
   check(id) {
@@ -131,7 +132,10 @@ class AgentStates {
   }
   // Refresh uses its guarded snapshot. A normal turn projects the latest read.
   modelContext(state) {
-    const compacted = compactContinuation(state.continuation, { isTaskActive: this.isTaskActive });
+    const saved = state.continuation;
+    const current = saved?.tasks.length && this.reconcileTasks
+      ? { ...saved, tasks: this.reconcileTasks(state.id, saved.tasks) } : saved;
+    const compacted = compactContinuation(current, { isTaskActive: this.isTaskActive });
     const out = { status: "available", ...state };
     if (compacted) out.continuation = compacted;
     else delete out.continuation;
