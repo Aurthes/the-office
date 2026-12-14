@@ -419,6 +419,7 @@ describe("Codex human session.send Steer vs Queue dispatch", () => {
     }));
     expect(f.publish).toHaveBeenCalledWith(expect.objectContaining({
       type: "deliveryObserved",
+      startsTurn: true,
       threadId: id,
       requestId: "req-queue-1",
       receipt: expect.objectContaining({ status: "accepted", turnId: "turn-next-1" }),

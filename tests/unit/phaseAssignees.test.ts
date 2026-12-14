@@ -865,3 +865,92 @@ describe("phase conflicts returned through MCP", () => {
     expect(call).toHaveBeenCalledTimes(2);
   });
 });
+
+describe("confirmed delegated phase timing", () => {
+  async function delivered() {
+    const f = await fixture();
+    const { OfficeDelivery } = require("../../server/office-delivery");
+    const turn = "work-turn";
+    let active: string | null = turn;
+    f.todos.activeTurn = () => active;
+    f.todos.change(f.input(f.pa, f.owner, { assigneeId: f.a, instructions: "Verify" }), "delegate");
+    const member = f.runtime.deliverySources()[0];
+    const send = vi.fn(async () => ({ status: "queued", queueId: "q" }));
+    const queue = new OfficeDelivery({
+      directory: f.root, sources: () => f.runtime.deliverySources(), send,
+      update: (m: typeof member, state: string, error?: string) => f.todos.delivery(m.taskId, m.id, state, error),
+      onWorkTurn: (m: typeof member, id: string) => f.todos.startDeliveredPhase(m, id),
+      receipt: async () => ({ status: "accepted", turnId: turn }),
+    });
+    f.runtime.deliveryCoordinator = queue;
+    const confirm = (live = true) => queue.observe(f.a, Object.keys(queue.data.batches)[0], { turnId: turn }, live);
+    return { ...f, member, queue, confirm, turn, send, stop: () => { active = null; } };
+  }
+
+  it("excludes queue time, binds one turn, and keeps submission and acceptance explicit", async () => {
+    const f = await delivered();
+    await f.queue.submit(f.a, f.member);
+    f.advance(800);
+    expect(f.phase(f.pa).startedAt).toBeNull();
+    f.confirm();
+    const started = f.todos.raw(f.task.id).revision;
+    expect(started).toBe(f.member.context.notice.revision + 1);
+    expect(f.phase(f.pa)).toMatchObject({ startedAt: 1800, status: "running",
+      activity: { agentId: f.a, handoffId: f.member.handoffId, turnId: f.turn, noticeRevision: started } });
+    f.advance(20);
+    f.confirm();
+    f.todos.finishTurn(f.a, "completed", "old-turn");
+    expect(f.todos.raw(f.task.id).revision).toBe(started);
+    expect(() => f.todos.change(f.input(f.pa, f.a, { revision: started - 1 }), "start")).toThrow(/changed/);
+    f.todos.finishTurn(f.a, "interrupted", f.turn);
+    f.confirm();
+    expect(f.phase(f.pa)).toMatchObject({ elapsedMs: 20, startedAt: null });
+    expect(f.entry(f.pa).state).toBe("working");
+    f.queue.close();
+    await f.submit(f.pa, f.a);
+    expect(f.entry(f.pa).state).toBe("review");
+    await f.review(f.pa);
+    expect(f.entry(f.pa)).toBeUndefined();
+    expect(f.phase(f.pa).status).toBe("done");
+  });
+
+  it.each(["started", "steered"])("handles direct Codex %s receipt", async status => {
+    const f = await delivered();
+    f.queue.send = async () => ({ status, turnId: f.turn });
+    await f.queue.submit(f.a, f.member);
+    expect(f.phase(f.pa).startedAt).toBe(status === "started" ? 1000 : null);
+    f.queue.close();
+  });
+
+  it("handles a live confirmation before the send response, without a second start", async () => {
+    const f = await delivered();
+    f.queue.send = async () => { f.confirm(); f.advance(20); return { status: "started", turnId: f.turn }; };
+    await f.queue.submit(f.a, f.member);
+    expect(f.phase(f.pa).startedAt).toBe(1000);
+    expect(f.todos.raw(f.task.id).revision).toBe(f.member.context.notice.revision + 1);
+    f.queue.close();
+  });
+
+  it.each(["stop", "reconcile", "steer", "stale", "recall", "competing", "wrong handoff", "failed"])("does not auto-start on %s", async reason => {
+    const f = await delivered();
+    if (reason === "failed") f.queue.send = async () => { throw Error("no confirmation"); };
+    await f.queue.submit(f.a, f.member);
+    if (reason === "stop") f.stop();
+    if (reason === "stale") f.todos.change(f.input(f.pa, f.owner, { title: "Edited" }), "edit");
+    if (reason === "recall") f.todos.change(f.input(f.pa, f.owner, { handoffId: f.member.handoffId, reason: "Withdraw" }), "recall");
+    if (reason === "competing") {
+      const other = f.todos.create({ actorId: f.a, requestId: "other", title: "Other", executionMode: "phases", phases: [{ title: "Other", assigneeId: f.a }], startFirst: true }).todo;
+      expect(other.phases[0].startedAt).toBe(1000);
+    }
+    const revision = f.todos.raw(f.task.id).revision;
+    if (reason === "reconcile") await f.queue.reconcile(f.a);
+    else if (reason === "wrong handoff") {
+      f.confirm(false);
+      f.todos.startDeliveredPhase({ ...f.member, handoffId: "wrong" }, f.turn);
+    } else if (reason !== "failed") f.confirm(reason !== "steer");
+    expect(f.todos.raw(f.task.id).revision).toBe(revision);
+    expect(f.phase(f.pa).startedAt).toBeNull();
+    if (reason !== "recall") expect(f.entry(f.pa).delivery.state).toBe(reason === "failed" ? "uncertain" : "sent");
+    f.queue.close();
+  });
+});

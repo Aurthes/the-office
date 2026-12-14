@@ -512,7 +512,23 @@ class OfficeTodos {
       handoffId: entry?.id ?? null, handoffState: entry?.state ?? null,
     } });
   }
-  changePhase(input, action) {
+  startDeliveredPhase(member, turnId) {
+    const { taskId, phaseId, handoffId, recipient, context } = member;
+    const row = this.rows.get(taskId);
+    if (!row || !isPhaseTask(row) || row.archived || row.revision !== context?.notice?.revision ||
+        !turnId || !phaseId || !handoffId || context.role !== "worker" || context.handoffState !== "working") return;
+    const phase = row.phases.find(p => p.id === phaseId), entry = activeDelegation(row, phaseId);
+    if (phase?.status !== "queued" || phase.startedAt != null || phase.completedAt != null ||
+        entry?.id !== handoffId || entry.state !== "working" || entry.workerId !== recipient ||
+        entry.delivery?.recipientId !== recipient || entry.delivery.requestId !== member.id || entry.delivery.state !== "sent" ||
+        this.activeTurn(recipient) !== turnId) return;
+    // Reuse the normal ownership, availability and CAS checks. Bind the
+    // confirmed turn in the same write so a late terminal event cannot
+    // stop a different clock. Never trust a turn ID in an MCP argument.
+    return this.changePhase({ id: taskId, phaseId, handoffId, revision: context.notice.revision,
+      actorId: recipient, activityId: member.id, notice: true }, "start", turnId);
+  }
+  changePhase(input, action, confirmedTurnId) {
     const previous = this.raw(input.id);
     if (input.executionMode !== undefined && input.executionMode !== "phases") throw new Error("Choose a supported execution mode");
     if (input.revision !== previous.revision) {
@@ -623,6 +639,7 @@ class OfficeTodos {
       }
     } else if (action === "start") {
       this.beginPhase(row, phase, entry, input);
+      if (confirmedTurnId) phase.activity.turnId = confirmedTurnId;
       message = `Started phase: ${phase.title}`;
     } else if (action === "pause") {
       if (input.activityId && phase.activity?.requestId !== input.activityId) return this.get(input);

@@ -1342,7 +1342,7 @@ class AntigravitySessionRuntime {
       operation.input.version = ++state.version;
       try { this.save(state); } catch {}
       this.publish({ type: "sessionChanged", threadId: row.id });
-      this.publish({ type: "deliveryObserved", threadId: row.id, requestId: operation.requestId, receipt: { turnId: turn.id } });
+      this.publish({ type: "deliveryObserved", threadId: row.id, requestId: operation.requestId, startsTurn: operation.order === 1 && !turn.stopped, receipt: { turnId: turn.id } });
     } else {
       delete operation.input.delivery;
       operation.input.version = ++state.version;

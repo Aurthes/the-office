@@ -99,6 +99,7 @@ describe("Antigravity inbox message deduplication", () => {
     expect(userItem.inboxPending).toBeUndefined();
     expect(published).toContainEqual(expect.objectContaining({
       type: "deliveryObserved",
+      startsTurn: true,
       threadId: row.id,
       requestId: batchId,
       receipt: { turnId: userItem.turnId },

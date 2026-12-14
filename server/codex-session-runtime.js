@@ -20,7 +20,7 @@ class CodexSessionRuntime {
     Object.assign(this, { native, store, controls, historyContext, account, publish, observeVoice, subagents, usage });
     store.onQueuedInput = (threadId, requestId, result) => {
       void controls.queuedInputAccepted(threadId, requestId, result);
-      publish({ type: "deliveryObserved", threadId, requestId, receipt: receipt(result) });
+      publish({ type: "deliveryObserved", threadId, requestId, startsTurn: true, receipt: receipt(result) });
     };
     store.onTurnDispatch = value => {
       usage.bindTurn(value);

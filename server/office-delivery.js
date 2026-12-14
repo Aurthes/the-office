@@ -18,8 +18,8 @@ function urgency(input) {
 }
 
 class OfficeDelivery {
-  constructor({ directory, sources, update, send, receipt, stopping = () => false, changed = () => {} }) {
-    Object.assign(this, { sources, update, send, receipt, stopping, changed });
+  constructor({ directory, sources, update, send, receipt, onWorkTurn, stopping = () => false, changed = () => {} }) {
+    Object.assign(this, { sources, update, send, receipt, onWorkTurn, stopping, changed });
     this.file = path.join(directory, "delivery-inbox.json");
     this.archive = new DeliveryReceipts(directory);
     this.data = fs.existsSync(this.file) ? JSON.parse(fs.readFileSync(this.file, "utf8")) : { version: 1, messages: {}, batches: {} };
@@ -270,7 +270,7 @@ class OfficeDelivery {
     if (!member.taskId) return this.data.messages[member.id];
     return this.sources().find(source => sameTaskNotice(member, source));
   }
-  apply(batch) {
+  apply(batch, liveTurnId) {
     if (batch.appliedState === batch.state) return;
     let changed = false;
     for (const member of batch.members) {
@@ -284,7 +284,16 @@ class OfficeDelivery {
         if (member.taskId) this.update(member, "uncertain", "Source changed after dispatch; inspect its original delivery receipt");
         continue;
       }
-      if (member.taskId) this.update(member, batch.state, batch.error);
+      if (member.taskId) {
+        this.update(member, batch.state, batch.error);
+        // Only a fresh, unambiguous native start can open a clock. Recovery
+        // and receipt reconciliation settle transport without replaying work.
+        if (liveTurnId && acceptedNotice && batch.members.length === 1 && current.hash === member.hash &&
+            ["sending", "queued"].includes(current.state) && !this.closed && !this.stopping()) {
+          try { this.onWorkTurn?.(member, liveTurnId); }
+          catch (error) { console.warn("Phase timer did not start:", error.message); }
+        }
+      }
       else Object.assign(current, { state: batch.state, batchId: batch.id, result: batch.result, error: batch.error });
     }
     if (["queued", "sent"].includes(batch.state)) this.data.waits = (this.data.waits || []).filter(wait => !batch.members.some(member => member.id === wait.sourceUID));
@@ -345,7 +354,7 @@ class OfficeDelivery {
       if (batch.state === "sent") return batch.result;
       if (!result?.queueId && !result?.turnId) throw new Error("Native queue acceptance is unconfirmed; do not resend");
       batch.state = result.turnId ? "sent" : "queued"; batch.result = result; delete batch.error;
-      this.save(); this.apply(batch);
+      this.save(); this.apply(batch, result.status === "started" ? result.turnId : null);
       if (result.turnId) this.settleRefreshTrigger?.(recipient, id);
       return result;
     } catch (error) {
@@ -359,13 +368,13 @@ class OfficeDelivery {
       this.save(); this.apply(batch);
     }
   }
-  observe(recipient, clientId, result) {
+  observe(recipient, clientId, result, startsTurn = false) {
     const batch = this.data.batches[clientId];
     if (!batch || batch.recipient !== recipient || batch.state === "sent") return;
     if (!result?.turnId && !result?.queueId) return;
     batch.state = result.turnId ? "sent" : "queued";
     batch.result = { ...batch.result, ...result }; delete batch.error;
-    this.save(); this.apply(batch);
+    this.save(); this.apply(batch, startsTurn ? result.turnId : null);
     if (result.turnId) this.settleRefreshTrigger?.(recipient, clientId);
   }
   async reconcile(recipient) {

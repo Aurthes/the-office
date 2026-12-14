@@ -225,7 +225,7 @@ function publishRuntimeFact(fact) {
         if (runtime.capabilities(fact.threadId).queueWhenIdle) delivery.notify(fact.threadId);
       });
       break;
-    case "deliveryObserved": delivery?.observe(fact.threadId, fact.requestId, fact.receipt); runtime.checkDrains(); break;
+    case "deliveryObserved": delivery?.observe(fact.threadId, fact.requestId, fact.receipt, fact.startsTurn); runtime.checkDrains(); break;
     case "deliveryChanged":
       void delivery?.reconcile(fact.threadId).catch(error => console.warn("Queue reconciliation:", error.message));
       break;
@@ -574,6 +574,7 @@ delegation = new OfficeDelegation({ store, todos, company, stopping: () => stopp
 });
 delivery = new OfficeDelivery({ directory,
   sources: () => delegation.deliverySources(),
+  onWorkTurn: (member, turnId) => todos.startDeliveredPhase(member, turnId),
   update: (member, state, error) => todos.delivery(member.taskId, member.id, state, error),
   stopping: () => stopping || reservation.held,
   send: (id, message, requestId, context, _urgent, originalInputs, assertOriginal, source) => {
