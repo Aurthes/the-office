@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import { once } from "node:events";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -133,13 +133,13 @@ describe("compact model-facing Office information", () => {
     await change("delegate", "alice", { assigneeId: "bob", ...scope });
     expect(result.todo).toMatchObject({ id, phaseId: phaseIds[0], assigneeId: "bob", handoffId: handoffStack[0] });
     expect(result.todo).not.toHaveProperty("phases"); expect(result.todo).not.toHaveProperty("delegations");
-    expect(result.next).toMatch(/report.*End your turn unless you have independent work.*Do not poll, sleep or schedule/i);
+    expect(result).not.toHaveProperty("next");
     expect(fullReplies.at(-1)).not.toHaveProperty("next");
     await change("delegate", "bob", { assigneeId: "carol", ...scope });
     expect(result.todo).toMatchObject({ id, phaseId: phaseIds[0], assigneeId: "carol", handoffId: handoffStack[1] });
     await expect(change("complete", "carol", { phaseId: phaseIds[0] })).rejects.toThrow(/acceptance/);
     await change("start", "carol");
-    expect(result.next.replace(/\s+/g, " ")).toMatch(/ready.*blocker.*question.*trade-off/i);
+    expect(result).not.toHaveProperty("next");
     await change("submit", "carol", { report: "Initial check passed. Retry coverage pending." });
     expect(result.todo).toMatchObject({ id, phaseId: phaseIds[0], phaseStatus: "review", handoffId: handoffStack[1], handoffState: "review" });
     expect(result.todo).not.toHaveProperty("phases"); expect(result.todo).not.toHaveProperty("delegations");
@@ -149,7 +149,7 @@ describe("compact model-facing Office information", () => {
     expect(details.todo.phases[0].notes).toContain("Plan detail");
     expect(details.todo.delegations[1]).toMatchObject({ ...scope, report: "Initial check passed. Retry coverage pending." });
     await change("review", "bob", { accept: false, notes: "Tell me when the result covers retries too." });
-    expect(result.next).toContain("End your turn");
+    expect(result).not.toHaveProperty("next");
     await change("submit", "carol", { report: "Behavior verified; artifact: result.json" });
     await change("review", "bob", { accept: true, notes: "Independently verified result.json" });
     expect(result.todo).toMatchObject({ phaseId: phaseIds[0], handoffState: "accepted" });
@@ -323,7 +323,7 @@ it("makes scheduler CRUD discoverable and usable from two actual department cont
     const context = company.forTurn(actor); expect(context.departments).toHaveLength(1);
     await store.call("turn/start", { threadId: actor, input: [] });
     const payload = JSON.stringify(nativeCalls.at(-2));
-    expect(payload).toContain(context.departments[0].name); expect(payload).toContain("recoverable job");
+    expect(payload).toContain(context.departments[0].name); expect(payload).not.toMatch(/recoverable job|now\+D\/2/);
     const discovered = await call("__list", {});
     expect(discovered.tools.filter((t: { name: string }) => t.name.startsWith("schedule_")).map((t: { name: string }) => t.name)).toEqual(["schedule_list", "schedule_create", "schedule_update", "schedule_delete"]);
     const input = { ...config, actorId: actor, threadId: actor, requestId: actor+"-create" };
@@ -347,7 +347,8 @@ it("makes scheduler CRUD discoverable and usable from two actual department cont
     for (const name of ["schedule_create", "schedule_update"]) {
       const tool = discovered.tools.find((t: { name: string }) => t.name === name);
       expect(tool.description).toContain("either invocations OR firstRunAt+intervalMinutes, never both");
-      expect(tool.description).toContain("now+D/2");
+      expect(tool.description).toContain("owned job wakeup");
+      expect(tool.description).not.toContain("now+D/2");
       expect(tool.inputSchema).not.toHaveProperty("oneOf");
     }
     expect(schema.required).not.toContain("intervalMinutes");
@@ -573,7 +574,8 @@ describe("compact Gemini-compatible MCP schemas and backend filtering", () => {
       expect(tool.inputSchema.required).not.toContain("intervalMinutes");
       expect(tool.inputSchema.properties.invocations.uniqueItems).toBe(true);
       expect(tool.description).toContain("either invocations OR firstRunAt+intervalMinutes, never both");
-      expect(tool.description).toContain("now+D/2");
+      expect(tool.description).toContain("owned job wakeup");
+      expect(tool.description).not.toContain("now+D/2");
     }
   });
 
@@ -639,10 +641,10 @@ it.each(["codex", "antigravity"])("gives %s a conversational brief and preserves
   const catalog = await handle({ method: "tools/list" }, { backend, verify: null });
   const brief = catalog.tools.find((tool: { name: string }) => tool.name === "todo_delegate").inputSchema.properties;
   expect(brief.instructions.description).toMatch(/what you need.*why.*only firm limits.*context on the card/);
-  expect(brief.acceptanceCriteria.description).toMatch(/Tell me when.*observable result.*test steps on the card/);
+  expect(brief.acceptanceCriteria.description).toMatch(/observable result.*test steps on the card/);
   const field = (name: string, key: string) => catalog.tools.find((tool: { name: string }) => tool.name === name).inputSchema.properties[key].description;
-  expect(field("session_send", "message")).toMatch(/any teammate.*actionable.*approach to them.*Bundle related inputs.*Link details/);
-  expect(field("todo_submit", "report")).toMatch(/requester.*actual result first.*material limits.*status headings.*on the card/);
+  expect(field("session_send", "message")).toMatch(/Bundle related inputs.*link details.*Do not resend assignments or reports/);
+  expect(field("todo_submit", "report")).toMatch(/Result.*material limits.*evidence link.*requester.*status headings.*on the card/);
   for (const state of ["uncertain", "failed"]) {
     const call = async () => ({ todo: { id: "task", delegations: [{ id: "h", workerId: "bob", state: "working", delivery: { state } }] } });
     const reply = await handle({ method: "tools/call", params: { name: "todo_delegate", arguments: { assigneeId: "bob" } } }, { backend, call });
@@ -652,9 +654,8 @@ it.each(["codex", "antigravity"])("gives %s a conversational brief and preserves
   }
 });
 
-it.each(["codex", "antigravity"])("shares the reply skill privately on %s and keeps questions separate from submission", async backend => {
+it.each(["codex", "antigravity"])("omits duplicate reply instructions on %s and keeps questions separate from submission", async backend => {
   const { handle } = createRequire(import.meta.url)("../../server/office-todo-mcp.js");
-  const guide = readFileSync(new URL("../../server/codex-skills/office-collaboration/references/worker-replies.md", import.meta.url), "utf8").trim();
   const calls: { method: string; params: Record<string, unknown> }[] = [];
   const call = async (method: string, params: Record<string, unknown>) => {
     calls.push({ method, params });
@@ -668,13 +669,13 @@ it.each(["codex", "antigravity"])("shares the reply skill privately on %s and ke
     return JSON.parse(reply.content[0].text);
   };
   const phase = { id: "task", phaseId: "phase", actorId: "worker", revision: 3 };
-  expect((await invoke("todo_start", phase)).next).toBe(guide);
+  expect(await invoke("todo_start", phase)).not.toHaveProperty("next");
   expect(await invoke("todo_start", { ...phase, actorId: "lead" })).not.toHaveProperty("next");
   const message = "I’m reconciling Friday’s total. Which ledger should I use?";
   await invoke("session_send", { actorId: "worker", threadId: "lead", message, requestId: "question" });
   expect(calls.map(c => c.method)).toEqual(["todo.start", "todo.start", "session.send"]);
   expect(calls[2].params.message).toBe(message);
-  expect(JSON.stringify(calls)).not.toContain(guide);
+  expect(JSON.stringify(calls)).not.toMatch(/Submit once|Never poll/);
 });
 
 describe("R2-C compact todo_* MCP mutation receipts", () => {
@@ -729,7 +730,6 @@ describe("R2-C compact todo_* MCP mutation receipts", () => {
 
     const delegated = modelResult("todo_delegate", { id: uuid(1), revision: 23, actorId: head, phaseId: phases[4].id, assigneeId: uuid(204), instructions: "Do work", requestId: "r1" }, raw);
     expect(delegated).toEqual({
-      next: expect.stringContaining("End your turn"),
       todo: {
         id: uuid(1), code: "T518", revision: 24, status: "running", progress: 4,
         phaseId: phases[4].id, handoffId: delegations[4].id, assigneeId: uuid(204),
@@ -740,7 +740,6 @@ describe("R2-C compact todo_* MCP mutation receipts", () => {
 
     const started = modelResult("todo_start", { id: uuid(1), revision: 24, actorId: uuid(204), phaseId: phases[4].id }, raw);
     expect(started).toEqual({
-      next: expect.stringContaining("Submit once"),
       todo: {
         id: uuid(1), code: "T518", revision: 24, status: "running", progress: 4,
         phaseId: phases[4].id, phaseStatus: "running", handoffId: delegations[4].id, handoffState: "working",
