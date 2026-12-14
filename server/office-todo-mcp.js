@@ -78,7 +78,7 @@ const definitions = [
   ["review", "Phase review requires phaseId + exact handoffId.", ["id", "revision", "actorId", "accept", "notes", "requestId", "phaseId", "handoffId"], ["id", "revision", "actorId", "accept", "notes", "requestId"]],
   ["recall", "Only after work stops. Phases need phaseId + exact handoffId.", ["id", "revision", "actorId", "reason", "requestId", "phaseId", "handoffId"], ["id", "revision", "actorId", "reason", "requestId"]],
   ["list", "List tasks and counts.", ["departmentId", "assigneeId", "ownerId", "status", "query", "offset", "limit", "includeRoster"], []],
-  ["get", "brief=true for state only. Omit for notes, docs and evidence.", ["id", "phaseId", "includeHistory", "brief"], ["id"]],
+  ["get", "brief for state. phaseId without brief for full reports.", ["id", "phaseId", "includeHistory", "brief"], ["id"]],
   ["create", "Create phases. startFirst starts your own.", ["actorId", "title", "documentation", "departmentId", "assigneeId", "ownerId", "watcherIds", "priority", "phases", "requestId", "executionMode", "startFirst"], ["actorId", "title", "phases", "requestId"]],
   ["edit", "Edit plan, owners or docs.", ["id", "revision", "actorId", "title", "documentation", "departmentId", "assigneeId", "ownerId", "watcherIds", "priority", "phases", "appendPhases", "removedPhaseIds", "phasePatch", "restorePhase", "executionMode", "phaseId", "status"], ["id", "revision", "actorId"]],
   ["start", "Start/resume timer silently.", ["id", "revision", "actorId", "phaseId"], ["id", "revision", "actorId"]],
@@ -119,16 +119,16 @@ const scheduleConfig = {
 for (const action of ["list", "create", "update", "delete"]) {
   const mutation = action !== "list", config = ["create", "update"].includes(action);
   const scheduleProps = { actorId: properties.actorId,
-    ...(config ? scheduleConfig : action === "list" ? { threadId: scheduleConfig.threadId } : {}),
+    ...(config ? scheduleConfig : action === "list" ? { threadId: scheduleConfig.threadId, includeHistory: { type: "boolean" } } : {}),
     ...(["update", "delete"].includes(action) ? { id: { type: "string" } } : {}),
     ...(mutation ? { requestId: { type: "string" } } : {}),
   };
-  tools.push({ name: `schedule_${action}`, description: action === "list" ? "List wakeups for threadId (default actorId)."
+  tools.push({ name: `schedule_${action}`, description: action === "list" ? "Wakeups (default self). includeHistory for all runs and prompts."
     : action === "create" ? "Create wakeup: either invocations OR firstRunAt+intervalMinutes, never both; D>5m -> now+D/2."
     : action === "update" ? "Replace wakeup: either invocations OR firstRunAt+intervalMinutes, never both; D>5m -> now+D/2."
     : "Delete disabled wakeup after turn ends.",
     annotations: { readOnlyHint: !mutation, ...(action === "delete" ? { destructiveHint: true } : {}) },
-    inputSchema: { type: "object", properties: scheduleProps, required: Object.keys(scheduleProps).filter(key => config ? !["invocations", "intervalMinutes", "firstRunAt"].includes(key) : action !== "list" || key !== "threadId") } });
+    inputSchema: { type: "object", properties: scheduleProps, required: Object.keys(scheduleProps).filter(key => config ? !["invocations", "intervalMinutes", "firstRunAt"].includes(key) : action !== "list" || key === "actorId") } });
 }
 const sourceSchema = { type: "object", properties: Object.fromEntries(["threadId", "turnId", "itemId"].map(key => [key, { type: "string" }])), required: ["threadId", "turnId", "itemId"] };
 tools.push({ name: "question_context", description: "Split/switch Q or bind task/phase (single-msg replies auto-bind; actorId-only reads state).", annotations: { readOnlyHint: false }, inputSchema: { type: "object", properties: {
@@ -508,8 +508,8 @@ function boundDelegation(entry, maxFieldChars) {
   if (!entry || typeof entry !== "object") return entry;
   const clipInstructions = typeof entry.instructions === "string" && entry.instructions.length > maxFieldChars;
   const clipReport = typeof entry.report === "string" && entry.report.length > maxFieldChars;
-  if (!clipInstructions && !clipReport) return { ...entry };
   const out = { ...entry };
+  delete out.replyContext;
   if (clipInstructions) {
     out.instructions = clipText(entry.instructions, maxFieldChars);
     out.instructionsTruncated = true;
@@ -521,9 +521,30 @@ function boundDelegation(entry, maxFieldChars) {
   return out;
 }
 
+function catalogPointer({ tool, total }) {
+  return { tool, total };
+}
+
+function scheduleStatus(task) {
+  const state = { ...task };
+  if (task.enabled === false && task.prompt) {
+    delete state.prompt;
+    state.promptOmitted = true;
+  }
+  if (task.runs?.length > 1) {
+    state.runs = task.runs.slice(-1);
+    state.runsOmitted = task.runs.length - 1;
+  }
+  return state;
+}
+
 // Only model-facing responses are compact. Gateway/UI data and stored evidence
 // stay complete; task reads retain every phase and handoff report.
 function modelResult(name, args, result) {
+  if (name === "schedule_list") {
+    const tasks = result.tasks.filter(task => task.threadId === (args.threadId ?? args.actorId));
+    return { tasks: args.includeHistory ? tasks : tasks.map(scheduleStatus) };
+  }
   if (name === "agent_state_save" && result && typeof result === "object") {
     return {
       id: result.id,
@@ -546,7 +567,13 @@ function modelResult(name, args, result) {
     return out;
   }
   if (name === "todo_organization" && result && typeof result === "object") {
-    return compactCompanyContext(result);
+    // Asset catalogs have their own tools. Keep discovery and counts, not entries.
+    const context = compactCompanyContext(result);
+    if (context.companyTools) context.companyTools = catalogPointer(context.companyTools);
+    for (const department of context.departments) {
+      if (department.assets) department.assets = catalogPointer(department.assets);
+    }
+    return context;
   }
   if (name === "delivery_status" && result && typeof result === "object") {
     return compactDeliveryStatus(result);
@@ -559,17 +586,23 @@ function modelResult(name, args, result) {
       const phases = (todo.phases || []).filter(p => !targetPhaseId || p.id === targetPhaseId);
       const delegations = (todo.delegations || []).filter(d => (!targetPhaseId || d.phaseId === targetPhaseId)
         && !["accepted", "recalled"].includes(d.state));
+      const header = compactTodoListRow(todo);
+      if (targetPhaseId) delete header.title;
       return { todo: {
-        ...compactTodoListRow(todo), brief: true, executionMode: todo.executionMode,
-        acceptanceManagerId: todo.acceptanceManagerId, reviewerId: todo.reviewerId,
-        phases: phases.map(p => ({ ...compactPhase(p), acceptanceManagerId: p.acceptanceManagerId,
-          handlingAgentId: p.handlingAgentId, handoffId: p.handoffId, timing: p.startedAt != null })),
+        ...header, brief: true, executionMode: todo.executionMode,
+        ...(todo.acceptanceManagerId ? { acceptanceManagerId: todo.acceptanceManagerId } : {}),
+        ...(todo.reviewerId ? { reviewerId: todo.reviewerId } : {}),
+        phases: phases.map(p => compactRecord({ ...compactPhase(p), acceptanceManagerId: p.acceptanceManagerId,
+          handlingAgentId: p.handlingAgentId, reviewerId: p.reviewerId, handoffId: p.handoffId, timing: p.startedAt != null })),
         delegations: delegations.map(d => ({ id: d.id, phaseId: d.phaseId, managerId: d.managerId,
           workerId: d.workerId, state: d.state, delivery: compactDelivery(d.delivery) })),
       }, serverTime: result.serverTime };
     }
+    // Source links remain on the stored card. Never echo nested conversation
+    // context to the model. A scoped read fits a complete 6k submission.
+    const details = { ...todo };
+    delete details.replyContext;
     if (args?.includeHistory) {
-      const details = { ...todo };
       applyDocBound(details, HISTORY_DOC_MAX_CHARS);
       if (Array.isArray(todo.events)) {
         if (todo.events.length > HISTORY_MAX_EVENTS) {
@@ -580,19 +613,19 @@ function modelResult(name, args, result) {
         }
       }
       if (Array.isArray(todo.phases)) {
-        details.phases = todo.phases.map(p => boundPhase(p, HISTORY_FIELD_MAX_CHARS));
+        details.phases = todo.phases.map(p => boundPhase(p, p.id === targetPhaseId ? completeNotes.maxLength : HISTORY_FIELD_MAX_CHARS));
       }
       if (Array.isArray(todo.delegations)) {
         const scoped = targetPhaseId ? todo.delegations.filter(e => e && e.phaseId === targetPhaseId) : todo.delegations;
         const kept = scoped.length > HISTORY_MAX_DELEGATIONS ? scoped.slice(-HISTORY_MAX_DELEGATIONS) : scoped;
-        details.delegations = kept.map(entry => boundDelegation(entry, HISTORY_FIELD_MAX_CHARS));
+        details.delegations = kept.map(entry => boundDelegation(entry, targetPhaseId ? properties.report.maxLength : HISTORY_FIELD_MAX_CHARS));
         if (scoped.length > HISTORY_MAX_DELEGATIONS) {
           details.delegationsOmitted = scoped.length - HISTORY_MAX_DELEGATIONS;
         }
       }
       return { ...result, todo: details };
     }
-    const details = { ...todo }; delete details.events;
+    delete details.events;
     applyDocBound(details, DEFAULT_DOC_MAX_CHARS);
     if (Array.isArray(todo.phases)) {
       if (targetPhaseId) {
@@ -619,7 +652,7 @@ function modelResult(name, args, result) {
       let closedCount = 0;
       for (const entry of scoped) {
         if (entry && (entry.state === "accepted" || entry.state === "recalled")) closedCount += 1;
-        else active.push(boundDelegation(entry, DEFAULT_FIELD_MAX_CHARS));
+        else active.push(boundDelegation(entry, targetPhaseId ? properties.report.maxLength : DEFAULT_FIELD_MAX_CHARS));
       }
       details.delegations = active;
       if (closedCount > 0) details.closedDelegations = closedCount;
@@ -695,7 +728,7 @@ async function handle(frame, { call = gateway, verify = call === gateway ? verif
       const gatewayStarted = performance.now();
       const result = await call(gatewayMethod(tool.name), params);
       gatewayDurationMs = performance.now() - gatewayStarted;
-      let visible = tool.name === "schedule_list" ? { tasks: result.tasks.filter(task => task.threadId === params.threadId) } : modelResult(tool.name, args, result);
+      let visible = modelResult(tool.name, args, result);
       if (meter.enabled) resultIdentity = { taskId: visible?.todo?.id, phaseCount: result?.todo?.phases?.length, taskCount: visible?.todos?.length };
       if ((meter.enabled || projectionEnabled) && tool.name.startsWith("todo_") && !tool.annotations?.readOnlyHint && visible?.todo) {
         const candidate = candidateMutation(visible, args);
