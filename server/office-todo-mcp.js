@@ -7,7 +7,6 @@ const { join } = require("node:path");
 const { performance } = require("node:perf_hooks");
 const crypto = require("node:crypto");
 const { candidateMutation, createMcpReporter, bytes, digest, component } = require("./office-management-measurements");
-const { compactDeliveryForModel } = require("./office-reply-context");
 const { compactCompanyContext } = require("./office-company");
 const { WebSocket } = require("ws");
 // Both providers get the same skill excerpt privately on delegated starts.
@@ -130,12 +129,6 @@ for (const action of ["list", "create", "update", "delete"]) {
     annotations: { readOnlyHint: !mutation, ...(action === "delete" ? { destructiveHint: true } : {}) },
     inputSchema: { type: "object", properties: scheduleProps, required: Object.keys(scheduleProps).filter(key => config ? !["invocations", "intervalMinutes", "firstRunAt"].includes(key) : action !== "list" || key !== "threadId") } });
 }
-const sourceSchema = { type: "object", properties: Object.fromEntries(["threadId", "turnId", "itemId"].map(key => [key, { type: "string" }])), required: ["threadId", "turnId", "itemId"] };
-tools.push({ name: "question_context", description: "Split/switch Q or bind task/phase (single-msg replies auto-bind; actorId-only reads state).", annotations: { readOnlyHint: false }, inputSchema: { type: "object", properties: {
-  actorId: properties.actorId, requestId: properties.requestId,
-  questions: { type: "array", items: { type: "object", properties: { key: { type: "string" }, summary: { type: "string" }, parentQuestionId: { type: "string" }, source: sourceSchema }, required: ["key", "summary"] } },
-  answering: { type: "array", items: { type: "string" } }, taskId: { type: "string" }, phaseId: properties.phaseId,
-}, required: ["actorId"] } });
 const stateSections = { type: "object", properties: Object.fromEntries(["focus", "decisions", "followUp", "links"].map(key => [key, { type: "string" }])), required: ["focus", "decisions", "followUp", "links"] };
 tools.push({ name: "agent_state_get", description: "Read saved Agent State (rev 0 if empty).", annotations: { readOnlyHint: true }, inputSchema: { type: "object", properties: { actorId: properties.actorId, agentId: { type: "string" } }, required: ["actorId"] } });
 tools.push({ name: "agent_state_save", description: "Save Agent State (<=2400/section, <=6000 total) via CAS.", annotations: { readOnlyHint: false }, inputSchema: { type: "object", properties: { actorId: properties.actorId, revision: properties.revision, sections: stateSections }, required: ["actorId", "revision", "sections"] } });
@@ -376,57 +369,6 @@ function compactTodoMutation(name, args = {}, todo) {
   return compact;
 }
 
-function clipExcerpt(text, limit = 140) {
-  if (typeof text !== "string") return text;
-  const clean = text.replace(/\s+/g, " ").trim();
-  if (clean.length <= limit) return clean;
-  return `${clean.slice(0, limit - 1).trimEnd()}…`;
-}
-
-function compactQuestionRef(question) {
-  if (!question || typeof question !== "object") return question;
-  return {
-    id: question.id,
-    summary: question.summary,
-    ...(question.parentQuestionId ? { parentQuestionId: question.parentQuestionId } : {}),
-  };
-}
-
-function compactQuestionSource(source) {
-  if (!source || typeof source !== "object") return source;
-  return {
-    ...(source.threadId !== undefined ? { threadId: source.threadId } : {}),
-    ...(source.turnId !== undefined ? { turnId: source.turnId } : {}),
-    ...(source.itemId !== undefined ? { itemId: source.itemId } : {}),
-    ...(source.excerpt !== undefined ? { excerpt: clipExcerpt(source.excerpt, 140) } : {}),
-  };
-}
-
-function compactQuestionContextDiscovery(result) {
-  if (!result || typeof result !== "object") return result;
-  if (!("knownQuestions" in result) && !("recentSources" in result) && !("context" in result)) return result;
-  const out = {};
-  if ("answering" in result) out.answering = result.answering;
-  if (result.opened && Object.keys(result.opened).length) out.opened = result.opened;
-  if ("context" in result) {
-    if (result.context && typeof result.context === "object") {
-      const ctx = { ...result.context };
-      if (Array.isArray(ctx.questions)) ctx.questions = ctx.questions.map(compactQuestionRef);
-      if (Array.isArray(ctx.deliveries)) ctx.deliveries = ctx.deliveries.map(compactDeliveryForModel);
-      out.context = ctx;
-    } else {
-      out.context = result.context;
-    }
-  }
-  if (Array.isArray(result.knownQuestions)) {
-    out.knownQuestions = result.knownQuestions.slice(-6).map(compactQuestionRef);
-  }
-  if (Array.isArray(result.recentSources)) {
-    out.recentSources = result.recentSources.slice(-4).map(compactQuestionSource);
-  }
-  return out;
-}
-
 function compactTodoListRow(todo) {
   if (!todo || typeof todo !== "object") return todo;
   const phaseCount = todo.phases?.length ?? todo.phaseCount;
@@ -532,11 +474,6 @@ function modelResult(name, args, result) {
       ...(result.updatedAt ? { updatedAt: result.updatedAt } : {}),
     };
   }
-  if (name === "question_context") {
-    return args?.answering || args?.questions?.length
-      ? { answering: result.answering, ...(result.opened && Object.keys(result.opened).length ? { opened: result.opened } : {}) }
-      : compactQuestionContextDiscovery(result);
-  }
   if (name === "todo_list" && Array.isArray(result?.todos)) {
     const out = { ...result, todos: result.todos.map(compactTodoListRow) };
     if (!args?.includeRoster) {
@@ -639,7 +576,7 @@ function modelResult(name, args, result) {
 }
 function gatewayMethod(name) {
   if (name === "session_progress") return "session.progress";
-  return name === "library_access" ? "library.access" : name === "important_notify" ? "office.notify" : name.startsWith("schedule_") ? `schedule.${name.slice(9)}` : name === "delivery_status" ? "session.delivery" : name === "session_send" ? "session.send" : name === "question_context" ? "question.context" : name.startsWith("session_refresh") ? ({ session_refresh: "session.refresh", session_refresh_from: "session.refresh.from", session_refresh_status: "session.refresh.status", session_refresh_checkpoint: "session.refresh.checkpoint" })[name] : name === "agent_state_get" ? "agent.state.get" : name === "agent_state_save" ? "agent.state.save" : `todo.${name.slice(5)}`;
+  return name === "library_access" ? "library.access" : name === "important_notify" ? "office.notify" : name.startsWith("schedule_") ? `schedule.${name.slice(9)}` : name === "delivery_status" ? "session.delivery" : name === "session_send" ? "session.send" : name.startsWith("session_refresh") ? ({ session_refresh: "session.refresh", session_refresh_from: "session.refresh.from", session_refresh_status: "session.refresh.status", session_refresh_checkpoint: "session.refresh.checkpoint" })[name] : name === "agent_state_get" ? "agent.state.get" : name === "agent_state_save" ? "agent.state.save" : `todo.${name.slice(5)}`;
 }
 const gatewayMethods = new Set(tools.map(tool => gatewayMethod(tool.name)));
 async function handle(frame, { call = gateway, verify = call === gateway ? verifyGatewayAuth : null, meter = measurements, projectionEnabled = meter.projectionEnabled === true, backend = process.env.OFFICE_MCP_BACKEND } = {}) {

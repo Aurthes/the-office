@@ -11,8 +11,6 @@ const controlText = text => officeTaskNotice(text) !== null
   || /^(?:Continue where you left off|Continue|Play|Retry)\.?$/i.test(text.trim())
   || /This is a guided refresh continuation, not a new user question\.?$/i.test(text.trim());
 const AUTO_SUMMARY_LIMIT = 120;
-const KNOWN_QUESTIONS_MODEL_LIMIT = 3;
-const TRIVIAL_QUESTION_PATTERN = /^(?:(?:hi|hello|hey|yo|ok|okay|k|kk|thanks|thank you|thx|ty|yes|yep|yeah|no|nope|sure|got it|sounds good|good|great|nice|cool|ping|pong|test|testing|好的|好|嗯|哦|谢谢|多谢|收到|明白|了解|行|可以|你好|您好|嗨|哈喽)[\s!,.?~。！？，、]*)+$/i;
 function summarizeSource(excerpt, limit = AUTO_SUMMARY_LIMIT) {
   const normalized = String(excerpt || "").replace(/\s+/g, " ").trim();
   if (!normalized || controlText(normalized)) return null;
@@ -21,10 +19,6 @@ function summarizeSource(excerpt, limit = AUTO_SUMMARY_LIMIT) {
   const cut = slice.lastIndexOf(" ");
   const body = cut >= Math.floor(limit * 0.6) ? slice.slice(0, cut) : slice;
   return `${body.trimEnd()}…`;
-}
-function isTrivialQuestionSummary(summary) {
-  const normalized = String(summary || "").replace(/\s+/g, " ").trim();
-  return !normalized || TRIVIAL_QUESTION_PATTERN.test(normalized);
 }
 const uniqueSources = sources => [...new Map(sources.filter(source => source && !controlText(source.excerpt || "")).map(source => [sourceKey(source), source])).values()];
 function sourceOf(threadId, item) {
@@ -43,42 +37,6 @@ const HOT_SOURCES_LIMIT = 128;
 const HOT_SOURCES_BATCH = 64;
 const HOT_INPUTS_LIMIT = 128;
 const HOT_PENDING_LIMIT = 128;
-
-// Questions are semantic objects, separate from message provenance and tasks.
-// The agent declares/selects them; neither the latest input nor a running task
-// identifies the question an answer addresses. Full messages stay in Codex.
-const COMPACT_DELIVERY_FIELDS = [
-  "taskId",
-  "taskTitle",
-  "phaseId",
-  "phaseTitle",
-  "handoffId",
-  "role",
-  "handoffState",
-  "notice",
-  "deliveryId",
-];
-function compactSenderForModel(sender) {
-  if (!sender || typeof sender !== "object") return undefined;
-  const compact = {};
-  if (sender.id !== undefined) compact.id = sender.id;
-  if (sender.name !== undefined) compact.name = sender.name;
-  return Object.keys(compact).length ? compact : undefined;
-}
-function compactDeliveryForModel(delivery) {
-  if (!delivery || typeof delivery !== "object") return delivery;
-  const compact = {};
-  for (const key of COMPACT_DELIVERY_FIELDS) {
-    if (delivery[key] !== undefined) compact[key] = delivery[key];
-  }
-  const sender = compactSenderForModel(delivery.sender);
-  if (sender) compact.sender = sender;
-  if (delivery.returnedForChanges === true) compact.returnedForChanges = true;
-  if (Array.isArray(delivery.questions)) {
-    compact.questions = delivery.questions.map(({ id, summary }) => ({ id, summary }));
-  }
-  return compact;
-}
 
 class OfficeReplyContext {
   constructor(directory, options = {}) {
@@ -218,7 +176,16 @@ class OfficeReplyContext {
     const { questionIds, ...task } = data.focus;
     return { ...task, questions: questionIds.map(questionId => this.describeQuestion(questionId)) };
   }
-  forTask(id, turnId) { const context = this.current(id, turnId); return context?.questions?.length ? context : null; }
+  forTask(id, turnId) {
+    const data = this.read(id);
+    let context = this.current(id, turnId);
+    // The first action can be a task write before any public assistant text.
+    if (!context && turnId && data.turnId === turnId) {
+      context = this.autoBindSingleSource(id, data);
+      if (context) this.save(id);
+    }
+    return context?.questions?.length ? context : null;
+  }
   taskBinding(taskId, phaseId) {
     if (taskId == null) { if (phaseId) throw new Error("A phase needs a task ID"); return {}; }
     const task = this.options.task?.(requiredText(taskId, "task"));
@@ -281,7 +248,7 @@ class OfficeReplyContext {
         sources = uniqueSources([...sources, actual]);
       } else if (!parent) {
         const candidates = this.sources(id);
-        if (candidates.length !== 1) throw new Error("The original message is ambiguous. Read question_context and choose an exact source from recentSources.");
+        if (candidates.length !== 1) throw new Error("The original message is ambiguous. Choose an exact source from recentSources.");
         sources = candidates;
       } else {
         const current = this.sources(id).filter(source => source.threadId === id && source.turnId === data.turnId);
@@ -306,23 +273,6 @@ class OfficeReplyContext {
     }
     this.save(id);
     return { ...this.state(id), opened };
-  }
-  recentKnownForModel(id, selected) {
-    const data = this.read(id);
-    const picked = [];
-    const seenSummaries = new Set();
-    for (let index = data.known.length - 1; index >= 0 && picked.length < KNOWN_QUESTIONS_MODEL_LIMIT; index -= 1) {
-      const questionId = data.known[index];
-      if (selected.has(questionId)) continue;
-      let question;
-      try { question = this.getQuestion(questionId); } catch { continue; }
-      if (isTrivialQuestionSummary(question.summary)) continue;
-      const normalizedSummary = question.summary.replace(/\s+/g, " ").trim().toLowerCase();
-      if (seenSummaries.has(normalizedSummary)) continue;
-      seenSummaries.add(normalizedSummary);
-      picked.push({ id: question.id, summary: question.summary });
-    }
-    return picked.reverse();
   }
   autoBindSingleSource(id, data) {
     if (!data.turnId || data.focus.questionIds.length || data.legacyContext) return null;
@@ -366,26 +316,14 @@ class OfficeReplyContext {
       knownQuestions: data.known.slice(-12).map(questionId => { const question = this.getQuestion(questionId); return { id: question.id, summary: question.summary, parentQuestionId: question.parentQuestionId, sources: question.sources.map(source => ({ ...source, excerpt: clipText(source.excerpt, 160).content })) }; }),
       recentSources: this.sources(id) };
   }
-  forModel(id, requestId) {
-    const state = this.state(id);
-    const incoming = requestId && this.read(id).pending[requestId]?.context;
-    if (incoming) {
-      state.context = incoming;
-      state.answering = (incoming.questions || []).map(question => question.id);
-    }
-    const question = ({ id, summary }) => ({ id, summary });
-    const selected = new Set(state.answering);
-    const knownQuestions = this.recentKnownForModel(id, selected);
-    // Exact provenance and ancestry stay in stored/UI records. Keep the short
-    // selection index so choosing a known Q never needs a discovery query.
-    return { answering: state.answering,
-      context: state.context ? { ...Object.fromEntries(["taskId", "taskTitle", "phaseId", "phaseTitle"].filter(key => state.context[key] !== undefined).map(key => [key, state.context[key]])),
-        questions: (state.context.questions || []).map(question),
-        ...(Array.isArray(state.context.deliveries) ? { deliveries: state.context.deliveries.map(compactDeliveryForModel) } : {}) } : null,
-      ...(knownQuestions.length ? { knownQuestions } : {}),
-      // Unique sources resolve directly in context(). Multiple candidates still
-      // need exact IDs and excerpts so the agent can disambiguate in one call.
-      ...(!selected.size && state.recentSources.length > 1 ? { recentSources: state.recentSources.map(({ threadId, turnId, itemId, excerpt }) => ({ threadId, turnId, itemId, excerpt: clipText(excerpt, 160).content })) } : {}),
+  // Local attribution only. Never serialize this binding into a prompt.
+  dispatchBinding(id, requestId) {
+    const data = this.read(id);
+    const incoming = requestId && data.pending[requestId]?.context;
+    const context = incoming || this.current(id);
+    return {
+      answering: incoming ? (incoming.questions || []).map(q => q.id) : [...data.focus.questionIds],
+      context: Array.isArray(context?.deliveries) ? { deliveries: context.deliveries } : null,
     };
   }
   prepare(id, requestId, context, kind = "handoff") {
@@ -460,4 +398,4 @@ function taskReplyContext(row, candidate, phaseId) {
     ...(!questions.length ? { sources: uniqueSources(original.sources || []) } : {}) };
 }
 
-module.exports = { OfficeReplyContext, taskReplyContext, compactDeliveryForModel, sourceOf, summarizeSource, isTrivialQuestionSummary, KNOWN_QUESTIONS_MODEL_LIMIT };
+module.exports = { OfficeReplyContext, taskReplyContext, sourceOf, summarizeSource };

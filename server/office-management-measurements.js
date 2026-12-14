@@ -41,10 +41,8 @@ function candidateMutation(visible, args = {}) {
   return { visible: omittedRows ? { ...visible, todo: { ...visible.todo, delegations: kept, historyOmitted: true } } : visible, omittedRows };
 }
 function fixedInventory(workflow, task) {
-  const marker = "\nOffice company workflow:";
-  const split = workflow.indexOf(marker);
-  const question = split < 0 ? "" : workflow.slice(0, split);
-  const shared = split < 0 ? workflow : workflow.slice(split);
+  const question = "";
+  const shared = workflow;
   return [
     { component: "question", bytes: bytes(question), sourceHash: digest(question) },
     { component: "shared", bytes: bytes(shared), sourceHash: digest(shared) },

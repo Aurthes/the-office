@@ -31,9 +31,9 @@ export async function checkOfficeDelegation({ client, restart, workspace, stateD
   const shared = await client.call("todo.organization", { actorId: worker, departmentId: null });
   check("department context defaults to own scope and explicit read-only lookups use saved responsibilities", own.departments.length === 1 && own.departments[0].id === project.id && own.departments[0].description === "Scoped fixture product work" && directory.departments.length === 2 && shared.departments[0].id === "open-workspace" && directory.departments.find(row => row.id === project.id).heads[0].id === manager);
   const tools = await client.call("session.mcp", { threadId: manager });
-  check("existing resumed conversations discover delegation MCP tools", tools.servers.some(server => server.name === "office_tasks" && server.tools === 17));
+  check("existing resumed conversations discover delegation MCP tools", tools.servers.some(server => server.name === "office_tasks" && server.tools === 33));
   const task = (await client.call("todo.create", { actorId: ceo, assigneeId: ceo, title: "One delegated user goal", documentation: "STORED_TASK_SCOPE " + "Previous verified work. ".repeat(250), phases: [{ title: "Execute", notes: "STORED_PHASE_NOTES" }, { title: "Manager acceptance" }], requestId: "delegation-task" })).todo;
-  const operations = [], observations = [], stages = new Map([[ceo, 0], [manager, 0], [worker, 0]]);
+  const operations = [], observations = [], stages = new Map([[ceo, 1], [manager, 0], [worker, 0]]);
   let busyManagerTurn, sawBusySteer = false, occupied = false, recruitedWhileBusy = false, recruitRequest, number = 0;
   const notifications = new Set();
   let workerHasPlan = false;
@@ -63,19 +63,19 @@ export async function checkOfficeDelegation({ client, restart, workspace, stateD
         occupied = true;
         await until(async () => (await client.call("office.snapshot")).agents.some(row => row.name === "Fixture recruit"), "Head did not recruit while existing report was busy");
       } else if (caller === ceo) {
-        if (stage === 0) operation = ["question_context", { actorId: caller, questions: [{ key: "goal", summary: "Implement and verify the bounded fixture through the reporting line" }], answering: ["goal"], requestId: "fixture-question" }];
-        else if (stage === 1) operation = ["todo_delegate", { ...args, assigneeId: manager, instructions: "Deliver this fixture through your worker, inspect it and submit to me. Do not deploy.", acceptanceCriteria: "Verified nested result with execution attribution preserved" }];
+
+        if (stage === 1) operation = ["todo_delegate", { ...args, assigneeId: manager, instructions: "Deliver this fixture through your worker, inspect it and submit to me. Do not deploy.", acceptanceCriteria: "Verified nested result with execution attribution preserved" }];
         else if (stage === 2) await until(async () => (await client.call("todo.get", { id: task.id })).todo.delegations?.[0]?.state === "review", "Head did not submit to CEO");
         else if (stage === 3) operation = ["todo_review", { ...args, accept: true, notes: "Read the Head report and worker evidence, verified nested result." }];
         else if (stage === 4 || stage === 5) operation = ["todo_complete", { id: task.id, revision: current.revision, actorId: caller, phaseId: task.phases[stage - 4].id }];
-        else if (stage === 7) operation = ["question_context", { actorId: caller, questions: [{ key: "memory", summary: "Fixture memory question" }, { key: "capacity", summary: "Fixture capacity question" }], answering: ["memory"], requestId: "fixture-two-questions" }];
-        else if (stage === 9) {
-          const contexts = (payload.input || []).filter(item => item.role === "developer").flatMap(item => item.content || []).map(item => item.text || "").filter(text => text.startsWith("Current Office question context."));
-          const projected = JSON.parse(contexts.at(-1).split("\n").slice(1).join("\n")).questions;
-          const next = projected.knownQuestions.find(q => q.summary === "Fixture capacity question");
-          check("native model selects Q2 directly from a short index without provenance or discovery", Boolean(next) && Object.keys(next).length === 2 && !JSON.stringify(projected).includes('"sources"') && !JSON.stringify(projected).includes('"parents"') && !projected.recentSources);
-          operation = ["question_context", { actorId: caller, answering: [next.id] }];
-        }
+
+
+
+
+
+
+
+
       } else if (caller === manager) {
         if (stage === 0) {
           const snapshot = await client.call("office.snapshot");
@@ -127,7 +127,7 @@ export async function checkOfficeDelegation({ client, restart, workspace, stateD
   const finished = (await client.call("todo.get", { id: task.id })).todo;
   const original = finished.delegations[0].replyContext?.questions.flatMap(q => q.sources).find(source => source.threadId === ceo && source.excerpt.includes("Implement the bounded fixture goal"));
   check("native ping-pong uses current updates, with one cold-context read and no repeated full task reads", notifications.size === 5 && operations.filter(([, tool]) => tool === "todo_get").length === 1 && payloads.some(payload => (payload.input || []).some(item => /output/.test(item.type) && JSON.stringify(item).includes("STORED_TASK_SCOPE"))));
-  check("agent explicitly registers semantic Q through real native MCP", operations.some(([, name]) => name === "question_context") && finished.replyContext?.questions[0]?.summary === "Implement and verify the bounded fixture through the reporting line");
+  check("the first task write captures the source without model selection", !operations.some(([, name]) => name === "question_context") && finished.replyContext?.questions[0]?.summary.startsWith("Implement the bounded fixture goal"));
   check("task origin comes from the actual request, not the earlier idle seed chat", Boolean(original) && finished.replyContext?.questions.flatMap(q => q.sources).some(source => source.itemId === original.itemId));
   check("handoff keeps the pre-existing CEO, Head and busy employee native identities", JSON.stringify(nativeIds()) === before);
   check("worker report steers the busy manager in the original turn", sawBusySteer);
@@ -162,20 +162,20 @@ export async function checkOfficeDelegation({ client, restart, workspace, stateD
   // turn's completed status as proof that the new Q has already been answered.
   const waitCeo = stage => until(async () => { const state = await client.call("session.inspect", { threadId: ceo, includeHistory: false }); return stages.get(ceo) >= stage && state.status === "idle" && state.turnStatus === "completed"; }, "Q fixture did not finish");
   const qaPrompt = "Q1: explain memory. Q2: explain whether capacity is shared.";
-  await client.call("session.send", { threadId: ceo, message: qaPrompt, requestId: "fixture-qa-first" }); await waitCeo(9);
+  await client.call("session.send", { threadId: ceo, message: qaPrompt, requestId: "fixture-qa-first" }); await waitCeo(8);
   const projectItems = () => (JSON.stringify((payloads.at(-1).input || []).filter(item => item.role === "developer")).match(/Current Office project context/g) || []).length;
   const projectCount = projectItems();
-  await client.call("session.send", { threadId: ceo, message: "Now answer the second question.", requestId: "fixture-qa-second" }); await waitCeo(11);
+  await client.call("session.send", { threadId: ceo, message: "Now answer the second question.", requestId: "fixture-qa-second" }); await waitCeo(9);
   check("native Q changes do not reinject unchanged project and organization context", projectItems() === projectCount);
-  await client.call("session.send", { threadId: ceo, message: "Continue where you left off.", requestId: "fixture-qa-continue" }); await waitCeo(12);
+  await client.call("session.send", { threadId: ceo, message: "Continue where you left off.", requestId: "fixture-qa-continue" }); await waitCeo(10);
   const qaHistory = (await client.call("session.history", { threadId: ceo })).messages;
-  const qaReplies = qaHistory.filter(item => item.role === "assistant" && item.replyContext?.questions.some(q => q.summary.startsWith("Fixture ")));
+  const qaReplies = qaHistory.filter(item => item.role === "assistant" && item.replyContext?.questions?.length).slice(-3);
   const summaries = qaReplies.map(item => item.replyContext.questions[0].summary);
-  check("Q1, Q2 and Continue keep separate summaries and the exact original prompt without a task", summaries.slice(-3).join("|") === "Fixture memory question|Fixture capacity question|Fixture capacity question" && qaReplies.every(item => !item.replyContext.taskId && item.replyContext.questions[0].sources[0].excerpt === qaPrompt));
-  const qaSource = qaReplies.at(-1).replyContext.questions[0].sources[0];
+  check("independent turns bind to their own sources and Continue keeps the latest", JSON.stringify(summaries) === JSON.stringify([qaPrompt, "Now answer the second question.", "Now answer the second question."]) && qaReplies.every(item => !item.replyContext.taskId));
+  const qaSource = qaReplies.at(0).replyContext.questions[0].sources[0];
   const qaOriginal = await client.call("session.messageContext", qaSource);
-  check("Q2 original-message navigation opens the complete two-question prompt", qaOriginal.messages.some(item => item.id === qaOriginal.messageId && item.content === qaPrompt));
-  check("normal multi-Q registration and switching use only two required selections and zero extra model queries", JSON.stringify(operations.slice(qaStart).map(([, name]) => name)) === JSON.stringify(["question_context", "question_context"]));
+  check("First original-message navigation opens the complete two-question prompt", qaOriginal.messages.some(item => item.id === qaOriginal.messageId && item.content === qaPrompt));
+  check("no task-free tool calls or Q injection", operations.length === qaStart && !JSON.stringify(payloads).includes("Current Office question context"));
   setModelFixture(null);
   return client;
 }

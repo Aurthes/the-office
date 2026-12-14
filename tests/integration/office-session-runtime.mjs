@@ -12,9 +12,9 @@ import { fileURLToPath } from "node:url";
 import { WebSocket } from "ws";
 
 const require = createRequire(import.meta.url);
-const allCapabilities = { send: true, queue: true, stop: true, approvals: true };
+const allCapabilities = { send: true, queue: true, stop: true, approvals: true, schedules: true };
 
-function fixture({ publish, taskScope }) {
+function fixture({ publish, taskScope, provider }) {
   const sessions = new Map(), receipts = new Map();
   const read = id => {
     if (!sessions.has(id)) sessions.set(id, { items: [], version: 1, activeTurnId: null, historyEpoch: "initial", turnKnown: true, stopped: false });
@@ -52,7 +52,7 @@ function fixture({ publish, taskScope }) {
     }
   });
   return {
-    async start() {}, async restore() {}, async close() { process.disconnect(); },
+    id: provider, async start() {}, async restore() {}, async close() { process.disconnect(); },
     ready: () => true, async canAuthenticateInput() { return true; }, async requireInputAccount() {},
     admissionState: () => ({ stop: 0, generation: "fixture" }),
     capabilities: id => read(id).capabilities || allCapabilities,
@@ -84,7 +84,7 @@ function fixture({ publish, taskScope }) {
     async enqueue(id, _message, requestId, context, originals, guard) {
       assert.equal(read(id).activeTurnId, "turn-human");
       assert.equal(originals[0].uid, "agent-original");
-      assert.equal(context.questions[0].summary, "Keep this Q link");
+      assert.equal(context.questions[0].summary, "Question source item");
       const origin = context.deliveries[0].origin;
       assert(origin.taskId && origin.phaseId);
       guard();
@@ -170,7 +170,6 @@ async function run() {
     const source = await call("session.send", { threadId: sender, message: "Question source item", requestId: "sender-source" });
     const boundTask = await call("todo.get", { id: todo.id });
     assert.equal(boundTask.todo.phases[0].execution?.turnId, source.turnId);
-    await call("question.context", { actorId: sender, questions: [{ key: "fixture", summary: "Keep this Q link" }], answering: ["fixture"], requestId: "source" });
     const original = { actorId: sender, threadId: target, requestId: "agent-original", message: "Agent test input" };
     await call("session.send", original);
     const delivery = async () => (await call("session.delivery", { actorId: sender, threadId: target })).deliveries.find(row => row.deliveryId === original.requestId);

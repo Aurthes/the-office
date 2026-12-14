@@ -151,7 +151,7 @@ stream_max_retries = 0
       model: "gemini-4-hydrogen", effort: "high", accessMode: "auto",
     } });
     const sent = await call("session.send", { threadId, requestId: "auto-office-greeting",
-      message: "Hi. Select this greeting's question with the Office question_context tool, then reply exactly HELLO-AUTO-TOOL. Use no other tool." });
+      message: "Hi. Read your own saved state with agent_state_get, then reply exactly HELLO-AUTO-TOOL. Use no other tool." });
     await until("Auto Office bookkeeping and greeting without a prompt", async () => {
       const state = await call("session.attach", { threadId });
       assert.equal(state.approvals.length, 0, "Auto unexpectedly showed an Office bookkeeping approval");
@@ -160,10 +160,10 @@ stream_max_retries = 0
       return (await call("session.history", { threadId })).messages.some(item => item.turnId === sent.turnId &&
         item.role === "assistant" && item.content.trim() === "HELLO-AUTO-TOOL");
     });
-    assert(wire().some(row => row.event === "permissionReview" && row.tool === "mcp_office_tasks_question_context" &&
+    assert(wire().some(row => row.event === "permissionReview" && row.tool === "mcp_office_tasks_agent_state_get" &&
       row.mode === "auto" && row.trigger === "default_fallback"));
     assert(wire().some(row => row.event === "permissionReply" && row.outcome?.outcome === "selected" && row.outcome?.optionId === "allow"));
-    log("PASS real question_context ran in Auto and greeting completed without an approval card.");
+    log("PASS real agent_state_get ran in Auto and greeting completed without an approval card.");
     const { threadId: worker2 } = await newSession("Office Auto worker 2");
     await call("session.settings.update", { threadId: worker2, provider: "antigravity", settings: {
       model: "gemini-4-hydrogen", effort: "high",
@@ -553,7 +553,7 @@ stream_max_retries = 0
 
     const mediaHistory = await history(worker);
     assert(mediaHistory.messages.some(item => item.role === "user" && item.assets?.some(asset => asset.kind === "image")));
-    const original = (await call("question.context", { actorId: worker })).recentSources.find(item => item.excerpt.includes("largest color"));
+    const original = mediaHistory.messages.flatMap(item => item.replyContext?.questions || []).flatMap(q => q.sources).find(item => item.excerpt.includes("largest color"));
     assert(original?.itemId);
     const sourcePage = await call("session.messageContext", original);
     assert.equal(sourcePage.messageId, `${original.turnId}:${original.itemId}`);
@@ -562,8 +562,8 @@ stream_max_retries = 0
     const { todo } = await call("todo.create", { actorId: manager, ownerId: manager, title: "Verify scheduled report", requestId: "test-todo",
       executionMode: "phases", phases: [{ title: "Report synthetic verification", assigneeId: worker }] });
     const phaseId = todo.phases[0].id;
-    const selected = await call("question.context", { actorId: worker, requestId: "choose-question", taskId: todo.id, phaseId,
-      questions: [{ key: "actual", summary: "Verify the wakeup report for the Office task", source: original }], answering: ["actual"] });
+
+
     await call("todo.start", { actorId: worker, id: todo.id, phaseId, revision: todo.revision });
     const { id: scheduleId } = await call("schedule.create", { actorId: worker, threadId: worker, name: "One wakeup",
       enabled: true, invocations: [Date.now() + 500], requestId: "test-wakeup",
@@ -585,8 +585,8 @@ stream_max_retries = 0
     assert.equal(report.id, todo.id);
     assert.equal(report.phases[0].status, "review");
     const notice = report.delegations.find(entry => entry.workerId === worker);
-    assert.equal(notice.replyContext.questions[0].id, selected.opened.actual);
-    assert.equal(notice.replyContext.questions[0].sources[0].itemId, original.itemId);
+    assert.equal(notice.replyContext.taskId, todo.id);
+    assert(!notice.replyContext.questions.some(q => q.sources.some(source => source.itemId === original.itemId)), "unrelated media must not become the task origin");
     assert.equal(notice.delivery.state, "pending");
     const runs = async () => (await call("schedule.list")).tasks.find(row => row.id === scheduleId).runs;
     await until("one scheduled run completed", async () => (await runs()).length === 1 && (await runs())[0].status === "completed");

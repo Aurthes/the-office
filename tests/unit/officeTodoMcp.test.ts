@@ -182,41 +182,18 @@ describe("compact model-facing Office information", () => {
     expect(list.todos[0]).not.toHaveProperty("phases"); expect(list.todos[0]).not.toHaveProperty("delegations");
     expect(todos.get({ id }).todo.documentation).toBe(documentation);
   });
-  it("acknowledges Q selection compactly while discovery, continued replies and original-message provenance stay intact", async () => {
-    const directory = mkdtempSync(path.join(os.tmpdir(), "office-mcp-q-"));
-    cleanup.push(() => rmSync(directory, { recursive: true, force: true }));
-    const { OfficeReplyContext } = createRequire(import.meta.url)("../../server/office-reply-context.js");
-    const context = new OfficeReplyContext(directory);
-    context.record("alice", { id: "turn:original", turnId: "turn", role: "user", content: "Answer Q1 and Q2" });
-    const f = await fixture((ws, frame) => { void context.context("alice", frame.params).then((result: unknown) => reply(ws, frame, result)); });
-    const call = await mcp(f.url), discovery = await call("question_context", { actorId: "alice" });
-    expect(discovery.recentSources[0]).toMatchObject({ itemId: "original", turnId: "turn" });
-    const created = await call("question_context", { actorId: "alice", questions: [{ key: "q", summary: "Answer Q1" }], answering: ["q"], requestId: "compact-q" });
-    const id = created.opened.q;
-    expect(created).toEqual({ answering: [id], opened: { q: id } });
-    for (const name of ["commentary", "final"]) context.record("alice", { id: "turn:" + name, turnId: "turn", role: "assistant", content: name });
-    const bound = context.decorate("alice", ["commentary", "final"].map(name => ({ id: "turn:" + name, role: "assistant" })));
-    expect(bound.every((item: { replyContext: { questions: Array<{ id: string }> } }) => item.replyContext.questions[0].id === id)).toBe(true);
-    context.prepare("alice", "continue", context.current("alice"), "continue");
-    context.record("alice", { id: "next:resume", turnId: "next", role: "user", content: "Continue where you left off." }, "continue");
-    expect(await call("question_context", { actorId: "alice", answering: [id] })).toEqual({ answering: [id] });
-    const state = await call("question_context", { actorId: "alice" });
-    expect(state.context.questions[0]).toEqual({ id, summary: "Answer Q1" });
-    expect(state.recentSources[0]).toMatchObject({ itemId: "original", turnId: "turn" });
-    expect(context.state("alice").context.questions[0]).toMatchObject({ id, summary: "Answer Q1", sources: [{ itemId: "original", turnId: "turn" }] });
-    expect(state.knownQuestions[0].id).toBe(id);
-  });
 });
 describe("Office task MCP transport", () => {
-  it("routes the semantic Q tool through the existing authenticated MCP connection", async () => {
+  it("rejects stale Q calls before opening a gateway connection", async () => {
     const calls: RequestFrame[] = [];
     const f = await fixture((ws, frame) => { calls.push(frame); reply(ws, frame, { answering: ["q-fixture"] }); });
     const child = spawn(process.execPath, ["server/office-todo-mcp.js"], { env: { ...process.env, OFFICE_TASK_GATEWAY_URL: f.url, OFFICE_TASK_GATEWAY_TOKEN: "test-only" }, stdio: ["pipe", "pipe", "pipe"] });
     cleanup.push(() => { if (child.exitCode === null) child.kill(); });
     const args = { actorId: "fixture", questions: [{ key: "q", summary: "Capacity scope" }], answering: ["q"], requestId: "semantic-q" };
     child.stdin.write(JSON.stringify({ id: 1, method: "tools/call", params: { name: "question_context", arguments: args } }) + "\n");
-    const [output] = await once(child.stdout, "data"); expect(JSON.parse(JSON.parse(String(output)).result.content[0].text)).toEqual({ answering: ["q-fixture"] });
-    expect(calls[0]).toMatchObject({ method: "question.context", params: args });
+    const [output] = await once(child.stdout, "data");
+    expect(String(output)).toContain("Unknown Office task tool");
+    expect(calls).toEqual([]);
     const exited = once(child, "exit"); child.stdin.end(); expect((await exited)[0]).toBe(0);
   });
   it("authenticates once and correlates parallel out-of-order replies", async () => {
@@ -551,8 +528,8 @@ describe("compact Gemini-compatible MCP schemas and backend filtering", () => {
     const agyTools = toolsForBackend("antigravity");
     const allBytes = Buffer.byteLength(JSON.stringify({ tools }));
     const agyBytes = Buffer.byteLength(JSON.stringify({ tools: agyTools }));
-    expect(tools).toHaveLength(34);
-    expect(agyTools).toHaveLength(33);
+    expect(tools).toHaveLength(33);
+    expect(agyTools).toHaveLength(32);
     expect(allBytes).toBeLessThanOrEqual(20_000);
     expect(agyBytes).toBeLessThanOrEqual(19_500);
     const agyDiskBytes = agyTools.reduce(
@@ -566,7 +543,7 @@ describe("compact Gemini-compatible MCP schemas and backend filtering", () => {
       expect(tool.description.trim().length).toBeGreaterThanOrEqual(15);
     }
     const qTool = tools.find((tool: { name: string }) => tool.name === "question_context");
-    expect(qTool.description).toContain("auto-bind");
+    expect(qTool).toBeUndefined();
 
     const issues: string[] = [];
     const walk = (node: unknown, loc: string) => {
@@ -600,19 +577,19 @@ describe("compact Gemini-compatible MCP schemas and backend filtering", () => {
     const hidden = ["session_refresh_from"];
     const exposedRefresh = ["session_refresh", "session_refresh_status", "session_refresh_checkpoint"];
     expect(toolsForBackend(undefined).map((t: { name: string }) => t.name)).toEqual(tools.map((t: { name: string }) => t.name));
-    expect(toolsForBackend("codex")).toHaveLength(34);
+    expect(toolsForBackend("codex")).toHaveLength(33);
     const agyNames = toolsForBackend("antigravity").map((t: { name: string }) => t.name);
-    expect(agyNames).toHaveLength(33);
+    expect(agyNames).toHaveLength(32);
     for (const name of hidden) expect(agyNames).not.toContain(name);
     for (const name of exposedRefresh) expect(agyNames).toContain(name);
 
     const listedAgy = await handle({ method: "tools/list" }, { backend: "antigravity", verify: null });
-    expect(listedAgy.tools).toHaveLength(33);
+    expect(listedAgy.tools).toHaveLength(32);
     for (const name of hidden) {
       await expect(handle({ id: 1, method: "tools/call", params: { name, arguments: { actorId: "alice" } } }, { backend: "antigravity", call: async () => ({}) })).rejects.toThrow("Unknown Office task tool");
     }
     const listedCodex = await handle({ method: "tools/list" }, { backend: "codex", verify: null });
-    expect(listedCodex.tools).toHaveLength(34);
+    expect(listedCodex.tools).toHaveLength(33);
 
     // Verify OFFICE_MCP_BACKEND=antigravity over actual stdio MCP process.
     const f = await fixture(() => {});
@@ -627,7 +604,7 @@ describe("compact Gemini-compatible MCP schemas and backend filtering", () => {
     const response = new Promise<{ result?: { tools?: Array<{ name: string }> } }>(resolve => pending.set(1, resolve));
     child.stdin.write(JSON.stringify({ id: 1, method: "tools/list", params: {} }) + "\n");
     const listed = (await response).result?.tools || [];
-    expect(listed).toHaveLength(33);
+    expect(listed).toHaveLength(32);
     for (const name of hidden) expect(listed.some(t => t.name === name)).toBe(false);
     for (const name of exposedRefresh) expect(listed.some(t => t.name === name)).toBe(true);
     expect(Buffer.byteLength(JSON.stringify({ tools: listed }))).toBeLessThanOrEqual(24_000);
@@ -984,7 +961,7 @@ describe("R2-C compact todo_* MCP mutation receipts", () => {
     expect(JSON.parse(historyRes.content[0].text)).toEqual(mixedRaw);
   });
 
-  it("M2: compacts agent_state_save, todo_list, question_context discovery, todo_organization, delivery_status, and trims todo_edit.restorePhase schema", () => {
+  it("M2: compacts agent_state_save, todo_list, todo_organization, delivery_status, and trims todo_edit.restorePhase schema", () => {
     const { tools, modelResult } = createRequire(import.meta.url)("../../server/office-todo-mcp.js");
 
     // (a) agent_state_save -> compact receipt (-95%+), keeping agent_state_get full
@@ -1086,71 +1063,6 @@ describe("R2-C compact todo_* MCP mutation receipts", () => {
     });
     const todoListReduction = 1 - Buffer.byteLength(JSON.stringify(compactList)) / Buffer.byteLength(JSON.stringify(rawTodoList));
     expect(todoListReduction).toBeGreaterThanOrEqual(0.75);
-
-    // (c) question_context actorId-only discovery (-75%+), preserving write-mode receipts
-    const rawDiscovery = {
-      answering: ["q-11"],
-      context: {
-        taskId: "t-1",
-        phaseId: "p-1",
-        questions: [{
-          id: "q-11",
-          summary: "Current Q",
-          parentQuestionId: "q-10",
-          sources: Array.from({ length: 4 }, (_, i) => ({ threadId: "th-1", turnId: `tu-${i}`, itemId: `it-${i}`, excerpt: "Verbose source excerpt. ".repeat(15) })),
-          parents: [{ id: "q-10", summary: "Parent Q" }],
-          createdBy: "head",
-          createdAt: 1796800000000,
-        }],
-        deliveries: [{
-          taskId: "t-1",
-          taskTitle: "Verbose Task Title",
-          phaseId: "p-1",
-          phaseTitle: "Phase Title",
-          handoffId: "h-1",
-          managerId: "m-1",
-          workerId: "w-1",
-          role: "worker",
-          handoffState: "working",
-          returnedForChanges: false,
-          deliveryId: "del-1",
-          notice: { revision: 64 },
-          sender: { source: "agent", id: "m-1", name: "Office-Head" },
-          questions: [{ id: "q-11", summary: "Current Q", sources: [{ threadId: "th-1", turnId: "tu-1", itemId: "it-1", excerpt: "Long duplicated excerpt. ".repeat(20) }], parents: [{ id: "q-10", summary: "Parent" }] }],
-        }],
-      },
-      knownQuestions: Array.from({ length: 12 }, (_, i) => ({
-        id: `q-${i}`,
-        summary: `Question ${i}`,
-        ...(i % 2 === 1 ? { parentQuestionId: `q-${i - 1}` } : {}),
-        sources: Array.from({ length: 3 }, (_, j) => ({ threadId: "th-1", turnId: `tu-${i}-${j}`, itemId: `it-${i}-${j}`, excerpt: "Duplicated source text. ".repeat(10) })),
-      })),
-      recentSources: Array.from({ length: 10 }, (_, i) => ({
-        threadId: "th-1",
-        turnId: `tu-${i}`,
-        itemId: `it-${i}`,
-        excerpt: `Source ${i}: ` + "Long message excerpt with extra whitespace   and details. ".repeat(6),
-        extraNoise: "should-be-dropped",
-      })),
-    };
-    const compactDiscovery = modelResult("question_context", { actorId: "w-1" }, rawDiscovery);
-    expect(compactDiscovery.answering).toEqual(["q-11"]);
-    expect(compactDiscovery.context.questions).toEqual([{ id: "q-11", summary: "Current Q", parentQuestionId: "q-10" }]);
-    expect(compactDiscovery.context.deliveries[0]).not.toHaveProperty("returnedForChanges");
-    expect(compactDiscovery.context.deliveries[0].sender).toEqual({ id: "m-1", name: "Office-Head" });
-    expect(compactDiscovery.context.deliveries[0].questions).toEqual([{ id: "q-11", summary: "Current Q" }]);
-    expect(compactDiscovery.knownQuestions).toHaveLength(6);
-    expect(compactDiscovery.knownQuestions[0]).toEqual({ id: "q-6", summary: "Question 6" });
-    expect(compactDiscovery.knownQuestions[5]).toEqual({ id: "q-11", summary: "Question 11", parentQuestionId: "q-10" });
-    for (const q of compactDiscovery.knownQuestions) expect(q).not.toHaveProperty("sources");
-    expect(compactDiscovery.recentSources).toHaveLength(4);
-    expect(compactDiscovery.recentSources[0]).toMatchObject({ threadId: "th-1", turnId: "tu-6", itemId: "it-6" });
-    expect(compactDiscovery.recentSources[0]).not.toHaveProperty("extraNoise");
-    for (const src of compactDiscovery.recentSources) expect(src.excerpt.length).toBeLessThanOrEqual(140);
-    const qDiscoveryReduction = 1 - Buffer.byteLength(JSON.stringify(compactDiscovery)) / Buffer.byteLength(JSON.stringify(rawDiscovery));
-    expect(qDiscoveryReduction).toBeGreaterThanOrEqual(0.75);
-    // Write-mode receipt stays intact
-    expect(modelResult("question_context", { actorId: "w-1", answering: ["q-11"] }, { answering: ["q-11"], opened: { k: "q-11" }, context: rawDiscovery.context })).toEqual({ answering: ["q-11"], opened: { k: "q-11" } });
 
     // (d) todo_organization -> compactCompanyContext
     const ceoId = "00000000-0000-4000-8000-000000000001";

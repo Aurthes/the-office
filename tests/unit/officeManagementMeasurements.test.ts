@@ -38,7 +38,7 @@ it("splits fixed Q/company/task inventory without changing a single injected byt
  const inventory=fixedInventory(WORKFLOW,TASK_WORKFLOW);
  expect(inventory.reduce((n:number,v:{bytes:number})=>n+v.bytes,0)).toBe(bytes(WORKFLOW+"\n"+TASK_WORKFLOW));
  expect(inventory.find((v:{component:string})=>v.component==="shared").bytes).toBeGreaterThan(0);
- expect(inventory.find((v:{component:string})=>v.component==="question").bytes).toBeLessThan(bytes(WORKFLOW));
+ expect(inventory.find((v:{component:string})=>v.component==="question").bytes).toBe(0);
 });
 it("reconciles exact UTF8 dynamic packet parts with shared/wrapper separated",()=>{
  const store=new CodexOfficeStore(root(),{});store.data.projects=[{id:"p",name:"Office",rootPaths:["/tmp"]}];
@@ -90,10 +90,10 @@ it("MCP shadow meters the final compact mutation receipt without changing raw st
  const history=await handle({id:2,method:"tools/call",params:{name:"todo_get",arguments:{id:"task",includeHistory:true}}},{call:async()=>original,meter,projectionEnabled:true});
  expect(JSON.parse(history.content[0].text)).toEqual(original);
 });
-it("keeps Q compact receipts and original business errors; failure remains measurable",async()=>{
+it("rejects the retired Q tool and measures business errors",async()=>{
  const events:any[]=[],meter={enabled:true,record:(e:unknown)=>events.push(e),fingerprint:()=>"f".repeat(64)};
- const response=await handle({id:1,method:"tools/call",params:{name:"question_context",arguments:{answering:["q"]}}},{call:async()=>({answering:["q"],context:{secret:"hidden"}}),meter});
- expect(JSON.parse(response.content[0].text)).toEqual({answering:["q"]});expect(events[0].resultBytes).toBe(bytes(response.content[0].text));
+ await expect(handle({id:1,method:"tools/call",params:{name:"question_context",arguments:{}}},{meter})).rejects.toThrow("Unknown Office task tool");
+ expect(events[0].reason).toBe("unknownOfficeTool");
  const error=await handle({id:2,method:"tools/call",params:{name:"todo_get",arguments:{id:"absent"}}},{call:async()=>{throw new Error("actual business error");},meter});
  expect(error).toEqual({isError:true,content:[{type:"text",text:"actual business error"}]});expect(events[1].status).toBe("error");expect(JSON.stringify(events)).not.toContain("actual business error");
 });
@@ -126,7 +126,7 @@ it("preserves exact injection, suppression, task/Q-only refresh, rebind and fail
  const expected=store.contextPacket(row,{tasks:{todoId:taskId},questionContext:{answering:[q],context:{taskId,questions:[{id:q,summary:q}]}},company:{title:"Head"},agentState:{revision:0},rebound:true});
  await store.call("turn/start",{threadId:"agent",input:[]});
  const injected=()=>client.call.mock.calls.filter(([method]:[string])=>method==="thread/inject_items") as any[];
- expect(injected()[0][1].items.map((v:any)=>v.content[0].text)).toEqual([...expected.slices.map((s:any)=>s.text),expected.questionText]);
+ expect(injected()[0][1].items.map((v:any)=>v.content[0].text)).toEqual(expected.slices.map((s:any)=>s.text));
  await store.call("turn/start",{threadId:"agent",input:[]});expect(injected()).toHaveLength(1);
  // Changing tasks (without touching company or agentState) re-injects only changed slices, never company/agentState.
  taskId="t2";store.questionContext=()=>({answering:[q],context:{taskId:"t1",questions:[{id:q,summary:q}]}});
@@ -136,10 +136,10 @@ it("preserves exact injection, suppression, task/Q-only refresh, rebind and fail
  expect(injected()[1][1].items[0].content[0].text).not.toContain('"title":"Head"');
  expect(injected()[1][1].items[0].content[0].text).not.toContain('"agentState"');
  q="q2";store.questionContext=()=>({answering:[q],context:{taskId:"t2",questions:[{id:q,summary:q}]}});
- await store.call("turn/start",{threadId:"agent",input:[]});expect(injected()[2][1].items).toHaveLength(1);expect(injected()[2][1].items[0].content[0].text).toContain('"answering":["q2"]');
- row.codexThreadId="rebound";await store.call("turn/start",{threadId:"agent",input:[]});expect(injected()[3][1].items).toHaveLength(4);
- const hash=store.get("agent").questionContextHash;q="q3";client.call.mockImplementation(async(method:string)=>{if(method==="thread/inject_items")throw new Error("injection failed");return {turn:{id:"turn"}};});
- await expect(store.call("turn/start",{threadId:"agent",input:[]})).rejects.toThrow("injection failed");expect(store.get("agent").questionContextHash).toBe(hash);
+ await store.call("turn/start",{threadId:"agent",input:[]});expect(injected()).toHaveLength(2);
+ row.codexThreadId="rebound";await store.call("turn/start",{threadId:"agent",input:[]});expect(injected()[2][1].items).toHaveLength(3);
+ const hash=store.get("agent").projectContext;taskId="t3";client.call.mockImplementation(async(method:string)=>{if(method==="thread/inject_items")throw new Error("injection failed");return {turn:{id:"turn"}};});
+ await expect(store.call("turn/start",{threadId:"agent",input:[]})).rejects.toThrow("injection failed");expect(store.get("agent").projectContext).toBe(hash);
  expect(meter.context.mock.calls.some((v:any[])=>v.at(-1)==="failed")).toBe(true);expect(meter.record.mock.calls.some(([v]:any[])=>v.status==="failedOrUnknown")).toBe(true);
  // Telemetry failure must not become a dispatch failure.
  meter.context.mockImplementation(()=>{throw new Error("meter offline");});meter.record.mockImplementation(()=>{throw new Error("meter offline");});client.call.mockImplementation(async(method:string)=>method==="turn/start"?{turn:{id:"turn"}}:{});

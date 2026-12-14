@@ -36,6 +36,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
   if(p.clientUserMessageId==='lost-human'){console.log(JSON.stringify({id:f.id,error:{code:-32000,message:'Synthetic EOF/lost ACK'}}));return;}
   const item={id:'user-'+p.clientUserMessageId,type:'userMessage',clientId:p.clientUserMessageId,content:p.input};
   (history[p.threadId]||=[]).push({type:'item',turnId:turn.id,item});event('item/completed',{threadId:p.threadId,turnId:turn.id,item});
+  if(p.clientUserMessageId==='busy-old') event('item/completed',{threadId:p.threadId,turnId:turn.id,item:{type:'agentMessage',id:'fixture-answer',text:'Acknowledged.'}});
   result=f.method==='turn/start'?{turn:{...turn}}:{turnId:turn.id};
  }
  console.log(JSON.stringify({id:f.id,result}));
@@ -57,7 +58,7 @@ const wait = async (read, limit = 4000) => { const from = Date.now(); for (;;) {
 const finish = () => process.kill(Number(fs.readFileSync(pidFile, 'utf8')), 'SIGUSR1');
 const create = async name => (await client.call('session.create', { name, workspace: root, requestId: name })).threadId;
 try {
-  await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('Gateway startup deadline: '+logs)),8000);child.stdout.on('data',data=>{if(String(data).includes('Independent stdio runtime ready')){clearTimeout(timer);resolve()}});child.once('exit',code=>{clearTimeout(timer);reject(Error('Gateway exited '+code+': '+logs))})});
+  await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('Gateway startup deadline: '+logs)),8000);child.stdout.on('data',data=>{if(String(data).includes('runtime ready')){clearTimeout(timer);resolve()}});child.once('exit',code=>{clearTimeout(timer);reject(Error('Gateway exited '+code+': '+logs))})});
   const actor=await create('Invoker'),idle=await create('Idle'),busy=await create('Busy'),blocked=await create('Blocked');
   const notes = 'Synthetic phase detail that stays on the task board';
   const carried = (await client.call('todo.create', {actorId:busy,ownerId:busy,requestId:'carried-task',title:'Carried task',executionMode:'phases',phases:[{title:'Continue later',notes,assigneeId:busy}]})).todo;
@@ -69,13 +70,14 @@ try {
   await client.call('session.send',{threadId:idle,message:'Synthetic idle original source',requestId:'idle-old'});finish();
   await wait(async()=>!(await client.call('session.refresh.status',{actorId:idle})).blockers.length);
   await client.call('session.send',{threadId:busy,message:'Synthetic busy original source',requestId:'busy-old'});
-  const q=await client.call('question.context',{actorId:busy,questions:[{key:'q',summary:'Original synthetic busy question'}],answering:['q'],requestId:'source-q'});
+  const readBinding=()=>JSON.parse(fs.readFileSync(path.join(root,'office','reply-context',busy+'.json'),'utf8'));
+  const originalId=await wait(()=>readBinding().focus.questionIds[0]);
   await client.call('session.send',{threadId:actor,message:'Synthetic invoker active turn',requestId:'actor-old'});
   await client.call('session.send',{threadId:blocked,message:'Synthetic blocked prior turn',requestId:'blocked-old'});finish();
   // finish() terminates every fake turn; start the two busy turns again.
   await wait(async()=>!(await client.call('session.refresh.status',{actorId:actor})).blockers.length);
   await client.call('session.send',{threadId:busy,message:'Synthetic ongoing busy work',requestId:'busy-again'});
-  await client.call('question.context',{actorId:busy,answering:q.answering});
+
   await client.call('session.send',{threadId:actor,message:'Synthetic ongoing invoker work',requestId:'actor-again'});
   // Existing unresolved input is a non-turn blocker. No bypass or interrupt.
   await client.call('session.send',{threadId:blocked,message:'Unknown synthetic input',requestId:'lost-human'});
@@ -89,8 +91,9 @@ try {
   assert.equal(target(blocked).status,'blocked');assert.equal(target(blocked).after.version,1);
   assert.equal(target(idle).operation.continuation.status,'not-needed');
   for(const id of [actor,busy])assert.equal(target(id).operation.continuation.status,'started');
-  const selection=await client.call('question.context',{actorId:busy});assert.deepEqual(selection.answering,q.answering);
-  const original=selection.knownQuestions.find(row=>row.id===q.answering[0]);assert(original.sources.some(source=>source.excerpt.includes('Synthetic busy original source')));
+  const preservedQuestion=JSON.parse(fs.readFileSync(path.join(root,'office','questions',originalId+'.json'),'utf8'));
+  assert(readBinding().known.includes(originalId));
+  assert(preservedQuestion.sources.some(source=>source.excerpt.includes('Synthetic busy original source')));
   const callsAfter=rows(),interrupted=callsAfter.filter(row=>row.method==='turn/interrupt');assert.equal(interrupted.length,2);
   const busyResult=target(busy);const nativeInput=callsAfter.find(row=>row.method==='turn/start'&&row.params.clientUserMessageId===busyResult.operation.continuation.requestId);assert(nativeInput);assert(JSON.stringify(nativeInput.params.input).includes('read-only history'));
   const state = await client.call('agent.state.get', {actorId:busy});

@@ -147,66 +147,32 @@ describe("independent Office runtime", () => {
     expect(capture).toHaveBeenCalledWith(expect.objectContaining({ taskId: undefined, phaseId: undefined }));
     expect(f.store.questionContext).toHaveBeenCalledExactlyOnceWith(id, "batch-client");
     const injected = f.client.call.mock.calls.filter(([method]) => method === "thread/inject_items");
-    expect(JSON.stringify(injected)).toContain("h-a"); expect(JSON.stringify(injected)).toContain("h-b");
+    expect(JSON.stringify(injected)).not.toMatch(/h-a|h-b|q-a|q-b|Office question context/);
   });
 
-  it("batches independently cached Q and project context without queries or repeated organization data", async () => {
+  it("keeps attribution changes out of cached project context", async () => {
     const f = fixture(), id = await session(f);
     let title = "Head", summary = "First question";
     f.store.companyContext = () => ({ agentId: id, title });
     f.store.questionContext = () => ({ context: { questions: [{ id: "q-current", summary }] } });
     const injections = () => f.client.call.mock.calls.filter(([method]) => method === "thread/inject_items");
     await f.store.call("turn/start", { threadId: id, input: [] });
-    expect((injections()[0][1] as { items: unknown[] }).items).toHaveLength(2);
+    expect((injections()[0][1] as { items: unknown[] }).items).toHaveLength(1);
     await f.store.call("turn/start", { threadId: id, input: [] }); expect(injections()).toHaveLength(1);
     summary = "Second question";
     await f.store.call("turn/start", { threadId: id, input: [] });
-    expect((injections()[1][1] as { items: unknown[] }).items).toHaveLength(1);
-    expect(JSON.stringify(injections()[1])).toContain("Second question");
-    expect(JSON.stringify(injections()[1])).not.toContain('company');
-    expect(JSON.stringify(injections()[1])).not.toContain('workingDirectory');
+    expect(injections()).toHaveLength(1);
     title = "Changed Head";
     await f.store.call("turn/start", { threadId: id, input: [] });
-    expect(JSON.stringify(injections()[2])).toContain("Changed Head");
-    expect(JSON.stringify(injections()[2])).not.toContain("Second question");
+    expect(JSON.stringify(injections()[1])).toContain("Changed Head");
+    expect(JSON.stringify(injections()[1])).not.toContain("Second question");
     const restored = new CodexOfficeStore(f.directory, f.client);
     restored.companyContext = f.store.companyContext; restored.questionContext = f.store.questionContext;
-    await restored.call("turn/start", { threadId: id, input: [] }); expect(injections()).toHaveLength(3);
+    await restored.call("turn/start", { threadId: id, input: [] }); expect(injections()).toHaveLength(2);
     expect(f.client.call.mock.calls.every(([method]) => ["thread/start", "thread/inject_items", "turn/start"].includes(method))).toBe(true);
   });
 
-  it("keeps QUESTION_REPLY_RULE in static WORKFLOW without duplicating it or legacy preambles in questionText", async () => {
-    const f = fixture(), id = await session(f);
-    const questions = {
-      answering: ["q-known"],
-      context: {
-        taskId: "task-1",
-        questions: [{ id: "q-known", summary: "Real question", sources: [{ threadId: "source-thread", turnId: "source-turn", itemId: "source-item" }] }],
-      },
-    };
-    f.store.questionContext = () => questions;
-    await f.store.call("turn/start", { threadId: id, input: [] });
-    const injections = () => f.client.call.mock.calls.filter(([method]) => method === "thread/inject_items");
-    const first = (injections()[0][1] as { items: Array<{ content: Array<{ text: string }> }> }).items[1].content[0].text;
-    expect(first).not.toContain("replaces earlier Office Q reply-expression requirements");
-    expect(first).not.toContain(QUESTION_REPLY_RULE);
-    expect(first).toContain(JSON.stringify({ questions }));
-    expect(WORKFLOW.split(QUESTION_REPLY_RULE)).toHaveLength(2);
-    f.store.get(id).questionContextHash = createHash("sha256").update("legacy-question-text").digest("hex"); f.store.save();
-    const restored = new CodexOfficeStore(f.directory, f.client); restored.questionContext = () => questions;
-    const before = f.client.call.mock.calls.length;
-    await restored.call("turn/start", { threadId: id, input: [] });
-    expect(f.client.call.mock.calls.slice(before).map(([method]) => method)).toEqual(["thread/inject_items", "turn/start"]);
-    const update = (injections().at(-1)![1] as { items: Array<{ content: Array<{ text: string }> }> }).items;
-    expect(update).toHaveLength(1);
-    expect(update[0].content[0].text).not.toContain("replaces earlier Office Q reply-expression requirements");
-    expect(update[0].content[0].text).not.toContain(QUESTION_REPLY_RULE);
-    expect(update[0].content[0].text).toContain(JSON.stringify({ questions }));
-    expect(restored.get(id).questionContextHash).toBe(createHash("sha256").update(update[0].content[0].text).digest("hex"));
-    const count = injections().length;
-    await restored.call("turn/start", { threadId: id, input: [] }); expect(injections()).toHaveLength(count);
-  });
-  it("refreshes actionable Q context after a legacy hash mismatch without repeating TOPIC_REFRESH_RULE and persists the ACK across restart", async () => {
+  it("keeps legacy hashes inert on an existing native thread", async () => {
     const f = fixture(), id = await session(f);
     const questions = {
       answering: ["q-original"],
@@ -223,16 +189,9 @@ describe("independent Office runtime", () => {
     const restored = new CodexOfficeStore(f.directory, f.client); restored.questionContext = () => questions;
     await restored.call("turn/start", { threadId: id, input: [{ type: "text", text: "normal next input" }] });
     const calls = f.client.call.mock.calls;
-    expect(calls.map(([method]) => method)).toEqual(["thread/inject_items", "turn/start"]);
-    const update = (calls[0][1] as { threadId: string; items: Array<{ role: string; content: Array<{ text: string }> }> });
-    expect(update.threadId).toBe(native); expect(update.items).toHaveLength(1); expect(update.items[0].role).toBe("developer");
-    const text = update.items[0].content[0].text;
-    expect(text).not.toContain("replaces earlier topic-decision wording");
-    expect(text).not.toContain("Ordinary messages keep the current conversation");
-    expect(text).toContain(JSON.stringify({ questions }));
-    expect(text).not.toContain("Office company workflow:");
+    expect(calls.map(([method]) => method)).toEqual(["turn/start"]);
     expect(restored.get(id).codexThreadId).toBe(native);
-    expect(restored.get(id).questionContextHash).toBe(createHash("sha256").update(text).digest("hex"));
+    expect(restored.get(id).questionContextHash).toBe(row.questionContextHash);
     f.client.call.mockClear();
     const restarted = new CodexOfficeStore(f.directory, f.client); restarted.questionContext = () => questions;
     await restarted.call("turn/start", { threadId: id, input: [] });

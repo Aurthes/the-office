@@ -36,23 +36,20 @@ it("registers a clarified child directly with its exact unique current source an
   expect(result.context.questions[0].parents).toEqual([{ id: parent, summary: "Reduce task context" }]);
 });
 
-it("projects Q summaries and a direct selection index while keeping provenance and ancestry in full records", async () => {
+it("keeps attribution local and preserves historical ancestry", async () => {
   const { context } = fixture();
   context.record("head", user("original", "实现看板并验证。".repeat(50)));
   const parent = (await define(context, "head", "Markout dashboard")).opened.q;
   const child = (await define(context, "head", "Verify dashboard", { parentQuestionId: parent })).opened.q;
-  const full = context.state("head"), model = context.forModel("head");
+  const full = context.state("head"), model = context.dispatchBinding("head");
   expect(model.answering).toEqual([child]);
-  expect(model.context.questions).toEqual([{ id: child, summary: "Verify dashboard" }]);
-  expect(model.knownQuestions).toEqual([{ id: parent, summary: "Markout dashboard" }]);
-  expect(model).not.toHaveProperty("recentSources");
   expect(JSON.stringify(model)).not.toContain("excerpt");
   expect(JSON.stringify(model)).not.toContain("parents");
   expect(Buffer.byteLength(JSON.stringify(model))).toBeLessThan(Buffer.byteLength(JSON.stringify(full)));
   expect(context.state("head")).toEqual(full);
   context.prepare("head", "resume", context.current("head"), "continue");
   context.record("head", user("continue", "Continue where you left off.", "next"), "resume");
-  expect(context.forModel("head").answering).toEqual([child]);
+  expect(context.dispatchBinding("head").answering).toEqual([child]);
   expect(context.current("head").questions[0].sources[0].itemId).toBe("original");
   expect(context.current("head").questions[0].parents).toEqual([{ id: parent, summary: "Markout dashboard" }]);
 });
@@ -61,11 +58,11 @@ it("registers and switches Qs directly without discovery or original-message que
   const { context } = fixture(), recent = vi.fn(), source = vi.fn();
   Object.assign(context.options, { recent, source });
   context.record("head", user("original", "Q1 memory; Q2 capacity"));
-  expect(context.forModel("head")).not.toHaveProperty("recentSources");
+  expect(context.dispatchBinding("head")).not.toHaveProperty("recentSources");
   const result = await context.context("head", { questions: [{ key: "q1", summary: "Memory use" }, { key: "q2", summary: "Capacity scope" }], answering: ["q1"], requestId: "direct" });
   context.record("head", answer("first"));
   context.record("head", user("followup", "Answer the capacity question", "next"));
-  const candidate = context.forModel("head").knownQuestions.find((q: { summary: string }) => q.summary === "Capacity scope");
+  const candidate = {id: result.opened.q2, summary: "Capacity scope"};
   expect(candidate).toEqual({ id: result.opened.q2, summary: "Capacity scope" });
   await context.context("head", { answering: [candidate.id] });
   context.record("head", answer("second", "next"));
@@ -76,11 +73,11 @@ it("registers and switches Qs directly without discovery or original-message que
 it("retains exact source candidates only when needed to disambiguate several inputs in one call", async () => {
   const { context } = fixture();
   context.record("head", user("first", "Implement A")); context.record("head", user("second", "Implement B"));
-  const model = context.forModel("head");
+  const model = context.state("head");
   expect(model.recentSources.map((s: { itemId: string }) => s.itemId)).toEqual(["first", "second"]);
   const selected = await define(context, "head", "Implement B", { source: model.recentSources[1] });
   expect(selected.context.questions[0].sources[0].itemId).toBe("second");
-  expect(context.forModel("head")).not.toHaveProperty("recentSources");
+  expect(context.dispatchBinding("head")).not.toHaveProperty("recentSources");
 });
 
 it("splits one prompt into independent semantic Qs and freezes each reply before later selection", async () => {
@@ -161,11 +158,13 @@ it("requires explicit source selection for several messages and never invents hi
   expect(context.decorate("head", [user("old", "Old question"), answer("old-answer")])[1].replyContext).toBeUndefined();
 });
 
-it("validates optional task/phase links and does not bind a new task to an unselected prompt", async () => {
+it("binds a unique active source before public text and validates task/phase links", async () => {
   const { context } = fixture(); const task = { id: "panel", title: "Panel", phases: [{ id: "test", title: "Verify" }] };
   context.options.task = (id: string) => id === task.id ? task : null;
-  context.record("head", user("original", "Build a department panel")); context.bindTask("head", task, "turn");
+  context.record("head", user("original", "Build a department panel")); expect(context.forTask("head", "stale")).toBeNull();
   expect(context.current("head")).toBeNull();
+  context.bindTask("head", task, "turn");
+  expect(context.current("head")).toMatchObject({ taskId: "panel", questions: [{sources:[{itemId:"original"}]}] });
   const q = await define(context, "head", "Department panel");
   await expect(context.context("head", { answering: [q.opened.q], taskId: "panel", phaseId: "bad" })).rejects.toThrow(/phase/);
   await context.context("head", { answering: [q.opened.q], taskId: "panel", phaseId: "test" });
@@ -183,14 +182,14 @@ it("adds task codes to existing replies and handoffs only for display", () => {
     context.record("head", answer(id, id));
   }
   const restored = new OfficeReplyContext(root);
-  const model = restored.forModel("head");
+  const model = restored.dispatchBinding("head");
   const messages = [answer("direct", "direct"), answer("handoff", "handoff")];
   const saved = JSON.stringify(restored.decorate("head", messages));
   restored.options.taskCode = (id: string) => id === "panel" ? "T800" : undefined;
   const [direct, handoff] = restored.decorate("head", messages);
   expect(direct.replyContext).toMatchObject({ ...task, taskCode: "T800" });
   expect(handoff.replyContext.deliveries).toEqual([{ ...notice, taskCode: "T800" }]);
-  expect(restored.forModel("head")).toEqual(model);
+  expect(restored.dispatchBinding("head")).toEqual(model);
   restored.options.taskCode = () => undefined;
   expect(JSON.stringify(restored.decorate("head", messages))).toBe(saved);
 });
@@ -259,16 +258,12 @@ it("publishes incoming batch context before dispatch and retains each handoff af
     { deliveryId: "one", sender: { id: "a", name: "A" }, taskId: "task-a", phaseId: "phase-a", handoffId: "handoff-a", questions: [question] },
     { deliveryId: "two", sender: { id: "b", name: "B" }, taskId: "task-b", phaseId: "phase-b", handoffId: "handoff-b", questions: [question] },
   ];
-  const compactDeliveries = [
-    { deliveryId: "one", sender: { id: "a", name: "A" }, taskId: "task-a", phaseId: "phase-a", handoffId: "handoff-a", questions: [{ id: question.id, summary: question.summary }] },
-    { deliveryId: "two", sender: { id: "b", name: "B" }, taskId: "task-b", phaseId: "phase-b", handoffId: "handoff-b", questions: [{ id: question.id, summary: question.summary }] },
-  ];
   context.prepare("head", "batch-request", { questions: [question], deliveries });
-  expect(context.forModel("head", "batch-request").context).toMatchObject({ deliveries: compactDeliveries });
-  expect(context.forModel("head", "batch-request").context.taskId).toBeUndefined();
+  expect(context.dispatchBinding("head", "batch-request").context).toMatchObject({ deliveries: deliveries });
+  expect(context.dispatchBinding("head", "batch-request").context.taskId).toBeUndefined();
   context.record("head", user("batch", "**From agent: A**", "received"), "batch-request");
   const restored = new OfficeReplyContext(root);
-  expect(restored.forModel("head").context.deliveries).toEqual(compactDeliveries);
+  expect(restored.dispatchBinding("head").context.deliveries).toEqual(deliveries);
   expect(restored.state("head").context.deliveries).toEqual(deliveries);
 });
 
@@ -331,13 +326,13 @@ it("never auto-registers control instructions or notifications as new Qs", () =>
   expect(context.state("head").knownQuestions).toEqual([]);
 });
 
-it("caps forModel knownQuestions to 3 recent non-trivial deduplicated non-selected Qs and omits when empty", async () => {
+it("keeps historical records out of dispatch bindings", async () => {
   const { context } = fixture();
   // Trivial greetings still auto-bind for provenance, but stay out of knownQuestions.
   context.record("head", user("hi", "hi!", "t-hi"));
   context.record("head", answer("a-hi", "t-hi"));
   expect(context.decorate("head", [answer("a-hi", "t-hi")])[0].replyContext.questions[0].summary).toBe("hi!");
-  expect(context.forModel("head")).not.toHaveProperty("knownQuestions");
+  expect(context.dispatchBinding("head")).not.toHaveProperty("knownQuestions");
 
   const opened: string[] = [];
   for (let i = 1; i <= 6; i += 1) {
@@ -356,18 +351,13 @@ it("caps forModel knownQuestions to 3 recent non-trivial deduplicated non-select
   context.record("head", answer("a-ok", "t-ok"));
   context.record("head", user("u-next", "What is next?", "t-next"));
 
-  const model = context.forModel("head");
-  expect(model.knownQuestions).toEqual([
-    { id: opened[3], summary: "Topic 4" },
-    { id: opened[5], summary: "Topic 6" },
-    { id: dupId, summary: "Topic 5" },
-  ]);
-  expect(model.knownQuestions).toHaveLength(3);
+  expect(context.dispatchBinding("head")).not.toHaveProperty("knownQuestions");
+  expect(context.state("head").knownQuestions.map((q:any)=>q.id)).toEqual(expect.arrayContaining([...opened,dupId]));
   // Explicit discovery state still retains up to 12 known Qs.
   expect(context.state("head").knownQuestions.length).toBeGreaterThan(3);
 });
 
-it("compacts forModel deliveries by >=65% while preserving full server-side provenance and source resolution", async () => {
+it("preserves provenance and source resolution for handoffs", async () => {
   const { root, context } = fixture();
   const longInitial = "Audit all Office workflow prompts, MCP tool schemas, question context injections, and guided refresh thresholds for token inefficiency. ".repeat(4).trim();
   const longClarification = "Proceed with implementing all recommended token-efficiency optimizations in parallel across workers and verify byte savings with unit tests. ".repeat(4).trim();
@@ -405,42 +395,10 @@ it("compacts forModel deliveries by >=65% while preserving full server-side prov
   };
 
   context.prepare("head", "submit-req", { questions: [fullQuestion], deliveries: [rawDelivery] });
-  const pendingModel = context.forModel("head", "submit-req");
-  expect(pendingModel.context.deliveries).toEqual([
-    {
-      taskId: rawDelivery.taskId,
-      taskTitle: rawDelivery.taskTitle,
-      phaseId: rawDelivery.phaseId,
-      phaseTitle: rawDelivery.phaseTitle,
-      handoffId: rawDelivery.handoffId,
-      role: "reviewer",
-      handoffState: "review",
-      notice: { revision: 53 },
-      deliveryId: rawDelivery.deliveryId,
-      sender: { id: "88153b5f-579c-4d3f-8523-4ffbe409e090", name: "worker1" },
-      questions: [{ id: leafQ, summary: fullQuestion.summary }],
-    },
-  ]);
-  const serializedPending = JSON.stringify(pendingModel.context.deliveries[0]);
-  expect(serializedPending).not.toContain("sources");
-  expect(serializedPending).not.toContain("parents");
-  expect(serializedPending).not.toContain("createdBy");
-  expect(serializedPending).not.toContain("createdAt");
-  expect(serializedPending).not.toContain("parentQuestionId");
-  expect(serializedPending).not.toContain("managerId");
-  expect(serializedPending).not.toContain("workerId");
-  expect(serializedPending).not.toContain("returnedForChanges");
-  expect(serializedPending).not.toContain('"source":"agent"');
-
-  // Verify >=65% JSON byte reduction on realistic worker-submission delivery.
-  const beforeBytes = Buffer.byteLength(JSON.stringify(rawDelivery));
-  const afterBytes = Buffer.byteLength(serializedPending);
-  const reduction = (beforeBytes - afterBytes) / beforeBytes;
-  expect(reduction).toBeGreaterThanOrEqual(0.65);
-
+  expect(context.dispatchBinding("head", "submit-req").context.deliveries).toEqual([rawDelivery]);
   // Verify returnedForChanges: true is preserved when true.
   context.prepare("worker1", "return-req", { questions: [fullQuestion], deliveries: [returnedDelivery] });
-  expect(context.forModel("worker1", "return-req").context.deliveries[0].returnedForChanges).toBe(true);
+  expect(context.dispatchBinding("worker1", "return-req").context.deliveries[0].returnedForChanges).toBe(true);
 
   // Record the handoff and verify full provenance & server-side question_context resolution remain intact.
   context.record("head", user("submission", "**From agent: worker1**\n\nSubmitted R3-2", "review-turn"), "submit-req");

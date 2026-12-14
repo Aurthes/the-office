@@ -25,7 +25,7 @@ function fixture(mode = "auto", trigger = "default_fallback") {
 const autoAllowedTools = [
   "todo_organization", "todo_list", "todo_get", "todo_department_assets", "todo_company_tools",
   "session_progress", "delivery_status", "schedule_list", "agent_state_get", "session_refresh_status",
-  "question_context", "agent_state_save", "todo_create", "todo_edit", "todo_start", "todo_pause",
+  "agent_state_save", "todo_create", "todo_edit", "todo_start", "todo_pause",
   "todo_complete", "todo_reopen", "todo_archive", "todo_restore", "session_refresh_checkpoint",
   "todo_delegate", "todo_submit", "todo_review", "todo_recall", "session_send", "important_notify",
   "schedule_create", "schedule_update", "schedule_delete", "session_refresh", "session_refresh_from",
@@ -50,26 +50,27 @@ it("classifies every tool exported by office-todo-mcp without silent omissions",
 });
 
 it.each(["default", "accept-edits", "plan"])("retains the native approval request with summary in %s mode", mode => {
-  const f = fixture(mode); f.request("mcp_office_tasks_22ad10b0_question_context", { actorId: "office" }, "Run mcp_office_tasks_22ad10b0_question_context");
+  const f = fixture(mode); f.request("mcp_office_tasks_22ad10b0_todo_start", { actorId: "office" }, "Run mcp_office_tasks_22ad10b0_todo_start");
   expect(f.wire.answer).not.toHaveBeenCalled();
   expect(f.state.approvals.size).toBe(1);
   const approval = [...f.state.approvals.values()][0];
   expect(approval.ui.summary).toEqual({
-    tool: "mcp_office_tasks_22ad10b0_question_context",
-    message: "Run mcp_office_tasks_22ad10b0_question_context",
+    tool: "mcp_office_tasks_22ad10b0_todo_start",
+    message: "Run mcp_office_tasks_22ad10b0_todo_start",
   });
 });
 
 it("keeps an explicit native review requirement even for an Office bookkeeping tool in Auto", () => {
-  const f = fixture("auto", "permission_rule"); f.request("mcp_office_tasks_question_context");
+  const f = fixture("auto", "permission_rule"); f.request("mcp_office_tasks_todo_start");
   expect(f.wire.answer).not.toHaveBeenCalled(); expect(f.state.approvals.size).toBe(1);
 });
 
 it.each([
-  ["mcp_other_question_context", { actorId: "office" }],
+  ["mcp_office_tasks_question_context", { actorId: "office" }],
+  ["mcp_other_todo_start", { actorId: "office" }],
   ["mcp_office_tasks_new_unclassified_tool", { actorId: "office" }],
   ["mcp_office_tasks_22ad10b0_new_unclassified_tool", { actorId: "office" }],
-  ["mcp_office_tasks_question_context", { actorId: "other" }],
+  ["mcp_office_tasks_todo_start", { actorId: "other" }],
   ["mcp_office_tasks_22ad10b0_todo_start", { actorId: "other" }],
   ["mcp_office_tasks_todo_recruit", { actorId: "office" }],
   ["mcp_office_tasks_library_access", { actorId: "office", action: "delete" }],

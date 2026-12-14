@@ -12,7 +12,6 @@ const { AntigravitySessionRuntime } = require("../../server/antigravity-session-
 const sha256 = (text: string) => crypto.createHash("sha256").update(text).digest("hex");
 
 const STATIC_INSTRUCTIONS = [
-  "Office question workflow: select the concrete semantic Q or step.",
   "Office company workflow: " + "Rule block. ".repeat(650),
   "Office task workflow: " + "Task guidance. ".repeat(260),
 ].join("\n"); // ~11.6 KB realistic static workflow instructions
@@ -152,7 +151,7 @@ function createFixture(options: {
 }
 
 describe("Antigravity per-turn prompt deduplication", () => {
-  it("sends full instructions + context + questionContext on turn 1, omits all three on unchanged turn 2 with exact byte reduction, and preserves handoffContext and originalInputs", async () => {
+  it("sends full instructions + context on turn 1, omits both on unchanged turn 2 with exact byte reduction, and preserves handoffContext and originalInputs", async () => {
     const f = createFixture();
     expect(Buffer.byteLength(STATIC_INSTRUCTIONS)).toBeGreaterThan(10_000);
     expect(Buffer.byteLength(BASE_CONTEXT)).toBeGreaterThan(3_000);
@@ -164,7 +163,7 @@ describe("Antigravity per-turn prompt deduplication", () => {
     expect(turn1Text).toContain("Turn 1 hello");
     expect(turn1Text).toContain(STATIC_INSTRUCTIONS);
     expect(turn1Text).toContain(BASE_CONTEXT);
-    expect(turn1Text).toContain(BASE_QUESTION);
+    expect(turn1Text).not.toContain(BASE_QUESTION);
 
     const persistedAfterTurn1 = f.readPersisted();
     expect(persistedAfterTurn1).toMatchObject({
@@ -173,8 +172,6 @@ describe("Antigravity per-turn prompt deduplication", () => {
       instructionsNativeId: "native-agy-1",
       contextHash: sha256(BASE_CONTEXT),
       contextNativeId: "native-agy-1",
-      questionHash: sha256(BASE_QUESTION),
-      questionNativeId: "native-agy-1",
     });
 
     await f.sendAndWait("Turn 2 follow-up", "req-2");
@@ -187,9 +184,9 @@ describe("Antigravity per-turn prompt deduplication", () => {
 
     const turn1Bytes = Buffer.byteLength(turn1Text);
     const turn2Bytes = Buffer.byteLength(turn2Text);
-    const expectedDroppedBytes = Buffer.byteLength(STATIC_INSTRUCTIONS) + Buffer.byteLength(BASE_CONTEXT) + Buffer.byteLength(BASE_QUESTION) + 6; // three "\n\n" separators
+    const expectedDroppedBytes = Buffer.byteLength(STATIC_INSTRUCTIONS) + Buffer.byteLength(BASE_CONTEXT) + 4;
     expect(turn1Bytes - turn2Bytes - (Buffer.byteLength("Turn 1 hello") - Buffer.byteLength("Turn 2 follow-up"))).toBe(expectedDroppedBytes);
-    expect(expectedDroppedBytes).toBeGreaterThan(17_000);
+    expect(expectedDroppedBytes + Buffer.byteLength(BASE_QUESTION)).toBeGreaterThan(17_000);
 
     // Unchanged turn 3 with handoffContext and originalInputs must keep both intact while still omitting static/context/question blocks.
     await f.sendAndWait("Turn 3 handoff", "req-3", {
@@ -204,12 +201,12 @@ describe("Antigravity per-turn prompt deduplication", () => {
     ].join("\n\n"));
   });
 
-  it("re-injects only the changed context or questionContext section, and omits both on unchanged Continue", async () => {
+  it("re-injects only the changed context and ignores legacy question fields, and omits both on unchanged Continue", async () => {
     const f = createFixture({ includePacketHashes: false });
     await f.sendAndWait("Turn 1", "req-1");
     expect(f.prompts[0].text).toContain(STATIC_INSTRUCTIONS);
     expect(f.prompts[0].text).toContain(BASE_CONTEXT);
-    expect(f.prompts[0].text).toContain(BASE_QUESTION);
+    expect(f.prompts[0].text).not.toContain(BASE_QUESTION);
 
     const updatedContext = BASE_CONTEXT + "\nUpdated task revision: 9";
     f.setContextText(updatedContext);
@@ -223,7 +220,7 @@ describe("Antigravity per-turn prompt deduplication", () => {
     });
     f.setQuestionText(updatedQuestion);
     await f.sendAndWait("Turn 3 new human question", "req-3");
-    expect(f.prompts[2].text).toBe(["Turn 3 new human question", updatedQuestion].join("\n\n"));
+    expect(f.prompts[2].text).toBe("Turn 3 new human question");
     expect(f.prompts[2].text).not.toContain(STATIC_INSTRUCTIONS);
     expect(f.prompts[2].text).not.toContain(updatedContext);
 
@@ -234,8 +231,6 @@ describe("Antigravity per-turn prompt deduplication", () => {
     expect(f.readPersisted()).toMatchObject({
       contextHash: sha256(updatedContext),
       contextNativeId: "native-agy-1",
-      questionHash: sha256(updatedQuestion),
-      questionNativeId: "native-agy-1",
     });
   });
 
@@ -267,12 +262,11 @@ describe("Antigravity per-turn prompt deduplication", () => {
     expect(restarted.prompts[1].sessionId).toBe("native-agy-2");
     expect(restarted.prompts[1].text).toContain(updatedInstructions);
     expect(restarted.prompts[1].text).toContain(BASE_CONTEXT);
-    expect(restarted.prompts[1].text).toContain(BASE_QUESTION);
+    expect(restarted.prompts[1].text).not.toContain(BASE_QUESTION);
     expect(restarted.readPersisted()).toMatchObject({
       nativeId: "native-agy-2",
       instructionsNativeId: "native-agy-2",
       contextNativeId: "native-agy-2",
-      questionNativeId: "native-agy-2",
     });
 
     // Switching row.agyBinding starts a fresh native session with full injection on Turn 1.
@@ -281,7 +275,7 @@ describe("Antigravity per-turn prompt deduplication", () => {
     expect(restarted.prompts[2].sessionId).toBe("native-agy-1");
     expect(restarted.prompts[2].text).toContain(updatedInstructions);
     expect(restarted.prompts[2].text).toContain(BASE_CONTEXT);
-    expect(restarted.prompts[2].text).toContain(BASE_QUESTION);
+    expect(restarted.prompts[2].text).not.toContain(BASE_QUESTION);
   });
 
   it("does not commit hashes when session/prompt fails, cancels, or hits a quota warning", async () => {
@@ -314,40 +308,36 @@ describe("Antigravity per-turn prompt deduplication", () => {
     expect(f.readPersisted()).toMatchObject({
       instructionsHash: null,
       contextHash: null,
-      questionHash: null,
     });
 
     // Attempt 2: cancelled -> must still send full context and keep hashes null.
     await f.sendAndWait("Attempt 2", "req-2");
     expect(f.prompts[1].text).toContain(STATIC_INSTRUCTIONS);
     expect(f.prompts[1].text).toContain(BASE_CONTEXT);
-    expect(f.prompts[1].text).toContain(BASE_QUESTION);
+    expect(f.prompts[1].text).not.toContain(BASE_QUESTION);
     expect(f.readPersisted()).toMatchObject({
       instructionsHash: null,
       contextHash: null,
-      questionHash: null,
     });
 
     // Attempt 3: quota warning -> must still send full context and keep hashes null.
     await f.sendAndWait("Attempt 3", "req-3");
     expect(f.prompts[2].text).toContain(STATIC_INSTRUCTIONS);
     expect(f.prompts[2].text).toContain(BASE_CONTEXT);
-    expect(f.prompts[2].text).toContain(BASE_QUESTION);
+    expect(f.prompts[2].text).not.toContain(BASE_QUESTION);
     expect(f.readPersisted()).toMatchObject({
       instructionsHash: null,
       contextHash: null,
-      questionHash: null,
     });
 
     // Attempt 4: succeeds -> commits all three hashes.
     await f.sendAndWait("Attempt 4", "req-4");
     expect(f.prompts[3].text).toContain(STATIC_INSTRUCTIONS);
     expect(f.prompts[3].text).toContain(BASE_CONTEXT);
-    expect(f.prompts[3].text).toContain(BASE_QUESTION);
+    expect(f.prompts[3].text).not.toContain(BASE_QUESTION);
     expect(f.readPersisted()).toMatchObject({
       instructionsHash: sha256(STATIC_INSTRUCTIONS),
       contextHash: sha256(BASE_CONTEXT),
-      questionHash: sha256(BASE_QUESTION),
     });
 
     // Attempt 5: updated context fails -> failed contextHash must NOT be committed.

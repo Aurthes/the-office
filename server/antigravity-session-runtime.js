@@ -404,8 +404,6 @@ class AntigravitySessionRuntime {
       contextHash: typeof stored.contextHash === "string" ? stored.contextHash : null,
       contextSliceHashes: stored.contextSliceHashes && typeof stored.contextSliceHashes === "object" ? { ...stored.contextSliceHashes } : null,
       contextNativeId: typeof stored.contextNativeId === "string" ? stored.contextNativeId : null,
-      questionHash: typeof stored.questionHash === "string" ? stored.questionHash : null,
-      questionNativeId: typeof stored.questionNativeId === "string" ? stored.questionNativeId : null,
       tokenUsage: normalizeTokenUsage(stored.tokenUsage) };
     for (const item of items) {
       if (item.status === "inProgress") item.status = "failed";
@@ -436,8 +434,6 @@ class AntigravitySessionRuntime {
       contextHash: state.contextHash || null,
       contextSliceHashes: state.contextSliceHashes || null,
       contextNativeId: state.contextNativeId || null,
-      questionHash: state.questionHash || null,
-      questionNativeId: state.questionNativeId || null,
       tokenUsage: state.tokenUsage || null,
       subagentActivities: [...state.subagentActivities.values()] }), { mode: 0o600, flush: true });
     fs.renameSync(next, state.file);
@@ -1197,7 +1193,7 @@ class AntigravitySessionRuntime {
   }
   commitPromptHashes(state, turn, order, nativeId, sent) {
     if (!nativeId || state.nativeId !== nativeId) return false;
-    turn.hashOrder ||= { instructions: 0, context: 0, question: 0 };
+    turn.hashOrder ||= { instructions: 0, context: 0 };
     let changed = false;
     if (sent.instructionsHash && order >= turn.hashOrder.instructions) {
       turn.hashOrder.instructions = order;
@@ -1215,14 +1211,6 @@ class AntigravitySessionRuntime {
         state.contextHash = sent.contextHash;
         state.contextSliceHashes = nextSliceHashes;
         state.contextNativeId = nativeId;
-        changed = true;
-      }
-    }
-    if (sent.questionHash && order >= turn.hashOrder.question) {
-      turn.hashOrder.question = order;
-      if (state.questionHash !== sent.questionHash || state.questionNativeId !== nativeId) {
-        state.questionHash = sent.questionHash;
-        state.questionNativeId = nativeId;
         changed = true;
       }
     }
@@ -1247,7 +1235,7 @@ class AntigravitySessionRuntime {
       }
       const company = this.store.companyContext?.(row.id);
       const packet = this.store.contextPacket(row, {
-        tasks: this.store.todoContext?.(row.id), questionContext: this.store.questionContext?.(row.id, operation.requestId),
+        tasks: this.store.todoContext?.(row.id),
         company, agentState: this.store.agentStateContext?.(row.id),
       }) || {};
       const nativeId = state.nativeId || null;
@@ -1260,39 +1248,27 @@ class AntigravitySessionRuntime {
       let contextHash = null;
       let contextSliceHashes = null;
       let sendContext = false;
-      let questionText = "";
-      let questionHash = null;
-      let sendQuestion = false;
       if (useSlices) {
         const reboundContext = state.contextNativeId !== nativeId;
-        const reboundQuestion = state.questionNativeId !== nativeId;
         const diff = diffContextSlices(packet, {
           sliceHashes: reboundContext ? null : state.contextSliceHashes,
           contextHash: reboundContext ? null : state.contextHash,
           contextSlicesHash: reboundContext ? null : state.contextHash,
-          questionHash: reboundQuestion ? null : state.questionHash,
         }, { rebound: reboundContext });
         contextTexts = diff.changedSlices.map(slice => slice.text);
         sendContext = contextTexts.length > 0;
         contextHash = diff.nextContextHash;
         contextSliceHashes = diff.nextSliceHashes;
-        sendQuestion = diff.sendQuestion;
-        questionText = diff.questionText || "";
-        questionHash = diff.nextQuestionHash;
       } else {
         const contextText = typeof packet.contextText === "string" && packet.contextText ? packet.contextText : "";
         contextHash = contextText ? (typeof packet.contextHash === "string" && packet.contextHash ? packet.contextHash : promptSectionHash(contextText)) : null;
-        questionText = typeof packet.questionText === "string" && packet.questionText ? packet.questionText : "";
-        questionHash = questionText ? (typeof packet.questionHash === "string" && packet.questionHash ? packet.questionHash : promptSectionHash(questionText)) : null;
         sendContext = Boolean(contextHash) && (state.contextNativeId !== nativeId || state.contextHash !== contextHash);
-        sendQuestion = Boolean(questionHash) && (state.questionNativeId !== nativeId || state.questionHash !== questionHash);
         if (sendContext) contextTexts = [contextText];
       }
       const text = [
         operation.input.content || "Review the attached material.",
         sendInstructions ? instructionsText : null,
         ...contextTexts,
-        sendQuestion ? questionText : null,
         operation.runtimeDispatch?.handoffContext || null,
         ...(operation.originalInputs?.length ? ["Original Office message identities: " + JSON.stringify(operation.originalInputs.map(({ uid, sourceKind, senderId }) => ({ uid, sourceKind, senderId })))] : []),
       ].filter(Boolean);
@@ -1315,7 +1291,6 @@ class AntigravitySessionRuntime {
         const committed = this.commitPromptHashes(state, turn, operation.order, nativeId, {
           ...(sendInstructions ? { instructionsHash } : {}),
           ...(sendContext ? { contextHash, contextSliceHashes } : {}),
-          ...(sendQuestion ? { questionHash } : {}),
         });
         if (committed && turn.pending.size > 1) {
           try { this.save(state); } catch {}

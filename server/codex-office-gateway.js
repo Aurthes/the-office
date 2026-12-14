@@ -498,7 +498,7 @@ replyContext.options.onAutoBind = id => {
   } catch { /* Ignore unknown session during auto-bind. */ }
 };
 store.questionContext = (id, requestId) => {
-  const result = replyContext.forModel(id, requestId), row = store.get(id);
+  const result = replyContext.dispatchBinding(id, requestId), row = store.get(id);
   if (conversationVersion(row) > 1 && row.questionConversationVersion !== conversationVersion(row) && !replyContext.read(id).pending[requestId]?.context) return { ...result, answering: [], context: null };
   return result;
 };
@@ -599,7 +599,7 @@ refresh = new CodexSessionRefresh({ store, native, controls, runtime, states: ag
     taskRelated: (row, id) => Boolean(row && (row.ownerId === id || row.assigneeId === id || row.phases.some(p => p.assigneeId === id || p.acceptanceManagerId === id) || (row.delegations || []).some(h => h.managerId === id || h.workerId === id))),
     taskIds: id => [...todos.rows.values()].filter(row => row.ownerId === id || row.assigneeId === id || row.phases.some(p => p.assigneeId === id || p.acceptanceManagerId === id) || (row.delegations || []).some(h => h.managerId === id || h.workerId === id)).map(row => row.id),
     packet: (row, saved, company, tasks) => store.contextPacket(row, {
-    tasks, company, agentState: { status: "available", ...saved }, questionContext: { answering: [], context: null, knownQuestions: [] },
+    tasks, company, agentState: { status: "available", ...saved },
   }) },
   committed: (id, epoch) => { if (runtime.providerOf(id) === "codex") controls.refreshed(id, epoch); runtime.forId(id).refreshed?.(id, epoch); delivery.retireUncertainBatches?.(id); predictions.cache.delete(id); broadcast("session.historyReset", { threadId: id, historyEpoch: epoch }); stream.changed(id); },
   changed: (id, operation) => { runtime.checkDrains(); broadcast("session.refresh", { threadId: id, operation }); changed(); setImmediate(() => delivery.notify(id)); },
@@ -668,12 +668,6 @@ const methods = {
   "session.refresh": p => { if (p.mode && p.mode !== "manual") throw new Error("Automatic refresh is bound internally to one actual send request"); return refresh.refresh({ ...p, mode: "manual", threadId: p.threadId || p.actorId }); },
   "agent.state.get": p => { store.get(p.actorId); return agentStates.read(p.agentId ?? p.actorId); },
   "agent.state.save": p => agentStates.save(p.actorId, { sections: p.sections, revision: p.revision }),
-  "question.context": async p => {
-    const row = store.get(p.actorId), selected = Boolean(p.answering || p.questions?.length);
-    const result = await replyContext.context(p.actorId, p);
-    if (selected) { row.questionConversationVersion = conversationVersion(row); store.save(); }
-    return !selected && conversationVersion(row) > 1 && row.questionConversationVersion !== conversationVersion(row) ? { ...result, answering: [], context: null } : result;
-  },
   "todo.organization": p => company.context(p.actorId, p),
   "todo.department_assets": p => company.departmentAssets(p),
   "library.access": (p, ws) => {
@@ -869,7 +863,9 @@ const methods = {
       if (p.actorId === p.threadId) throw new Error("Continue your current work directly; do not send yourself another model message");
       if (p.attachments?.length || p.references?.length) throw new Error("Agent delivery accepts message text only");
       const scope = todos.context(sender.id);
-      const context = { ...(replyContext.current(sender.id) || {}), ...(scope.todoId ? {
+      const senderTurn = runtime.state(sender.id).activeTurnId;
+      const source = replyContext.current(sender.id) || (senderTurn && replyContext.forTask(sender.id, senderTurn));
+      const context = { ...(source || {}), ...(scope.todoId ? {
         origin: { taskId: scope.todoId, phaseId: scope.runningPhaseId, handoffId: scope.handoffId, role: scope.activityRole },
       } : {}) };
       // A new contribution carries its own Q/origin, not a recursively copied

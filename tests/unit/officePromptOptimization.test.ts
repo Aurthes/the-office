@@ -16,7 +16,6 @@ const {
   TASK_WORKFLOW,
   HOT_MCP_SIGNATURES,
   MANAGER_MCP_SIGNATURES,
-  QUESTION_REPLY_RULE,
   TOPIC_REFRESH_RULE,
   buildWorkflowForRole,
 } = require("../../server/office-company");
@@ -92,11 +91,7 @@ describe("static workflow compression and role scoping", () => {
     expect(WORKFLOW).toContain("user instructions take priority");
     expect(WORKFLOW).toContain("Direct user instructions authorize the addressed agent");
     expect(WORKFLOW).toContain("no extra Head approval");
-    expect(WORKFLOW).toContain("Single-Q user messages auto-bind in gateway");
-    expect(WORKFLOW).toContain("question_context");
-    expect(WORKFLOW).toContain("parentQuestionId");
-    expect(WORKFLOW).toContain("taskId/phaseId");
-    expect(WORKFLOW).toContain(QUESTION_REPLY_RULE);
+    expect(WORKFLOW).not.toMatch(/question_context|Office question workflow|parentQuestionId/);
     expect(WORKFLOW).toContain(TOPIC_REFRESH_RULE);
     expect(WORKFLOW).toContain("\nOffice company workflow:");
     expect(TASK_WORKFLOW).toContain(TASK_CARD_GUIDANCE);
@@ -142,8 +137,7 @@ describe("static workflow compression and role scoping", () => {
   });
 });
 
-describe("questionText deduplication and self-echo suppression", () => {
-  it("never duplicates QUESTION_REPLY_RULE, TOPIC_REFRESH_RULE, or legacy preambles in questionText", () => {
+it("ignores legacy Q fields even with pending handoffs and history", () => {
     const f = createStoreFixture();
     const packet = f.store.contextPacket(f.row, {
       questionContext: {
@@ -156,112 +150,8 @@ describe("questionText deduplication and self-echo suppression", () => {
         knownQuestions: [{ id: "q-0", summary: "Older Q" }],
       },
     });
-    expect(packet.questionText).toContain("q-1");
-    expect(packet.questionText).not.toContain(QUESTION_REPLY_RULE);
-    expect(packet.questionText).not.toContain(TOPIC_REFRESH_RULE);
-    expect(packet.questionText).not.toContain("replaces earlier Office Q reply-expression requirements");
-    expect(packet.questionText).not.toContain("replaces earlier topic-decision wording");
-  });
-
-  it("returns empty questionText/null hash when questionContext is null or empty", () => {
-    const f = createStoreFixture();
-    for (const qc of [null, undefined, {}, { answering: [], context: null, knownQuestions: [] }]) {
-      const packet = f.store.contextPacket(f.row, { questionContext: qc });
-      expect(packet.questionText).toBe("");
-      expect(packet.questionHash).toBeNull();
-      expect(packet.questionSlice).toBeNull();
-    }
-  });
-
-  it("does NOT re-inject questionText on the next turn merely because answering echoes the agent's own question_context call", async () => {
-    const f = createStoreFixture();
-    let qc: any = {
-      answering: [],
-      context: null,
-      knownQuestions: [{ id: "q-old", summary: "Old question" }],
-    };
-    f.store.companyContext = () => ({ agentId: f.row.id, title: "Worker" });
-    f.store.questionContext = () => qc;
-    const injections = () => f.client.call.mock.calls.filter(([method]) => method === "thread/inject_items");
-
-    // Turn 1 (fresh thread): injects project + initial knownQuestions.
-    await f.store.call("turn/start", { threadId: f.row.id, input: [] });
-    expect(injections()).toHaveLength(1);
-    expect((injections()[0][1] as any).items).toHaveLength(2);
-
-    // Turn 2: agent selected q-old via question_context (no delivery, no recentSources, no taskId).
-    qc = {
-      answering: ["q-old"],
-      context: { questions: [{ id: "q-old", summary: "Old question" }] },
-      knownQuestions: [],
-    };
-    await f.store.call("turn/start", { threadId: f.row.id, input: [] });
-    expect(injections()).toHaveLength(1);
-
-    // Turn 3: agent created and selected a brand-new q-new via question_context.
-    qc = {
-      answering: ["q-new"],
-      context: { questions: [{ id: "q-new", summary: "Brand new Q" }] },
-      knownQuestions: [{ id: "q-old", summary: "Old question" }],
-    };
-    await f.store.call("turn/start", { threadId: f.row.id, input: [] });
-    expect(injections()).toHaveLength(1);
-
-    // Turn 4: genuinely new delivery arrives -> MUST inject questionText!
-    qc = {
-      answering: ["q-del"],
-      context: {
-        taskId: "t-del",
-        questions: [{ id: "q-del", summary: "Delegated work" }],
-        deliveries: [{ taskId: "t-del", handoffId: "h-del" }],
-      },
-      knownQuestions: [{ id: "q-old", summary: "Old question" }],
-    };
-    await f.store.call("turn/start", { threadId: f.row.id, input: [] });
-    expect(injections()).toHaveLength(2);
-    expect((injections()[1][1] as any).items).toHaveLength(1);
-    expect((injections()[1][1] as any).items[0].content[0].text).toContain("h-del");
-
-    // Turn 5: ambiguous recentSources -> MUST inject questionText!
-    qc = {
-      answering: [],
-      context: null,
-      knownQuestions: [{ id: "q-old", summary: "Old question" }],
-      recentSources: [
-        { threadId: f.row.id, turnId: "t1", itemId: "i1", excerpt: "First prompt" },
-        { threadId: f.row.id, turnId: "t2", itemId: "i2", excerpt: "Second prompt" },
-      ],
-    };
-    await f.store.call("turn/start", { threadId: f.row.id, input: [] });
-    expect(injections()).toHaveLength(3);
-    expect((injections()[2][1] as any).items).toHaveLength(1);
-    expect((injections()[2][1] as any).items[0].content[0].text).toContain("recentSources");
-  });
-
-  it("still injects carried-over answering context on a rebound/fresh thread, then suppresses echo on Turn 2", async () => {
-    const f = createStoreFixture();
-    let qc: any = {
-      answering: ["q-origin"],
-      context: { questions: [{ id: "q-origin", summary: "In-flight Q before refresh" }] },
-      knownQuestions: [],
-    };
-    f.store.questionContext = () => qc;
-    const injections = () => f.client.call.mock.calls.filter(([method]) => method === "thread/inject_items");
-
-    // Fresh/rebound thread receives originContext.
-    await f.store.call("turn/start", { threadId: f.row.id, input: [] });
-    expect(injections()).toHaveLength(1);
-    expect((injections()[0][1] as any).items.map((i: any) => i.content[0].text).join("\n")).toContain("q-origin");
-
-    // Turn 2 on same thread after agent switches answering -> suppressed as echo.
-    qc = {
-      answering: ["q-next"],
-      context: { questions: [{ id: "q-next", summary: "Agent-created Q" }] },
-      knownQuestions: [{ id: "q-origin", summary: "In-flight Q before refresh" }],
-    };
-    await f.store.call("turn/start", { threadId: f.row.id, input: [] });
-    expect(injections()).toHaveLength(1);
-  });
+    expect(JSON.stringify(packet)).not.toMatch(/q-1|Older Q|questionText|questionSlice/);
+    expect(diffContextSlices({...packet, questionText:"legacy"}, {}, {rebound:true}).texts).not.toContain("legacy");
 });
 
 describe("split contextPacket slices and independent hashing", () => {
@@ -406,7 +296,7 @@ describe("split contextPacket slices and independent hashing", () => {
     });
     const d1 = diffContextSlices(p1, {}, { rebound: true });
     expect(d1.changedSlices.map((s: any) => s.key)).toEqual(["project", "agentState", "tasks"]);
-    expect(d1.sendQuestion).toBe(false);
+    expect(d1).not.toHaveProperty("sendQuestion");
 
     const p2 = f.store.contextPacket(f.row, {
       company: { agentId: f.row.id, title: "Worker" },
@@ -417,7 +307,6 @@ describe("split contextPacket slices and independent hashing", () => {
       sliceHashes: d1.nextSliceHashes,
       contextHash: d1.nextContextHash,
       contextSlicesHash: d1.nextContextHash,
-      questionHash: d1.nextQuestionHash,
     }, { rebound: false });
     expect(d2.changedSlices.map((s: any) => s.key)).toEqual(["tasks"]);
     expect(d2.texts).toHaveLength(1);
@@ -966,7 +855,6 @@ describe("inline hot MCP tool signatures (M1)", () => {
       "todo_submit",
       "todo_get",
       "agent_state_save",
-      "question_context",
       "session_send",
     ]);
     expect(manager.map(s => s.toolName)).toEqual([

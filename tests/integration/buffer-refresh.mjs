@@ -36,6 +36,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
   if(p.clientUserMessageId==='lost-human'){console.log(JSON.stringify({id:f.id,error:{code:-32000,message:'Synthetic EOF/lost ACK'}}));return;}
   const item={id:'user-'+p.clientUserMessageId,type:'userMessage',clientId:p.clientUserMessageId,content:p.input};
   (history[p.threadId]||=[]).push({type:'item',turnId:turn.id,item});event('item/completed',{threadId:p.threadId,turnId:turn.id,item});
+  if(p.clientUserMessageId==='original') event('item/completed',{threadId:p.threadId,turnId:turn.id,item:{type:'agentMessage',id:'fixture-answer',text:'Acknowledged.'}});
   result=f.method==='turn/start'?{turn:{...turn}}:{turnId:turn.id};
  }
  console.log(JSON.stringify({id:f.id,result}));
@@ -57,11 +58,12 @@ const wait = async (read, limit = 4000) => { const from = Date.now(); for (;;) {
 const finish = () => process.kill(Number(fs.readFileSync(pidFile, 'utf8')), 'SIGUSR1');
 const create = async name => (await client.call('session.create', { name, workspace: root, requestId: name })).threadId;
 try {
-  await new Promise((resolve, reject) => { const timer = setTimeout(() => reject(Error('Gateway startup deadline: '+logs)), 8000); child.stdout.on('data', data => { if (String(data).includes('Independent stdio runtime ready')) { clearTimeout(timer); resolve(); } }); child.once('exit', code => { clearTimeout(timer); reject(Error('Gateway exited '+code+': '+logs)); }); });
+  await new Promise((resolve, reject) => { const timer = setTimeout(() => reject(Error('Gateway startup deadline: '+logs)), 8000); child.stdout.on('data', data => { if (String(data).includes('runtime ready')) { clearTimeout(timer); resolve(); } }); child.once('exit', code => { clearTimeout(timer); reject(Error('Gateway exited '+code+': '+logs)); }); });
   evidence.stages.startupMs = Date.now() - began;
   const ordinary = await create('Ordinary'), sender = await create('Sender'), formal = await create('Formal');
   await client.call('session.send', { threadId: ordinary, message: 'Synthetic original topic', requestId: 'original' });
-  const originalQuestion = await client.call('question.context', { actorId: ordinary, questions: [{key:'q',summary:'Synthetic original question'}], answering:['q'], requestId:'q-source' });
+  const readBinding=()=>JSON.parse(fs.readFileSync(path.join(root,'office','reply-context',ordinary+'.json'),'utf8'));
+  const originalId=await wait(()=>readBinding().focus.questionIds[0]);
   await assert.rejects(client.call('session.refresh.from', {actorId:ordinary,startUID:'original',requestId:'uncertain',decision:'uncertain'}), /uncertain/);
   const definition = tools.find(tool => tool.name === 'session_refresh_from');
   assert(definition.inputSchema.required.includes('startUID'));
@@ -72,10 +74,11 @@ try {
   finish();
   const ordinaryDone = await wait(async()=>{const s=await client.call('session.refresh.status',{actorId:ordinary,requestId:'ordinary-refresh'});if(['failed','uncertain'].includes(s.operation?.status))throw Error(JSON.stringify(s.operation));return s.operation?.status==='completed'&&s;});
   assert.equal(ordinaryDone.conversationVersion,2);
-  const afterQuestions = await client.call('question.context',{actorId:ordinary});
-  const preservedQuestion = afterQuestions.knownQuestions.find(q=>q.id===originalQuestion.answering[0]);
+  const preservedQuestion=JSON.parse(fs.readFileSync(path.join(root,'office','questions',originalId+'.json'),'utf8'));
+  assert(readBinding().known.includes(originalId));
+
   assert(preservedQuestion?.sources.some(source=>source.threadId===ordinary && source.excerpt.includes('Synthetic original topic')));
-  assert.equal(afterQuestions.answering.length,0);
+  assert(!readBinding().focus.questionIds.includes(originalId));
   const nativeInputs=rows().filter(row=>['turn/start','turn/steer'].includes(row.method)).map(row=>({id:row.params.clientUserMessageId,text:JSON.stringify(row.params.input)}));
   assert(nativeInputs.findIndex(row=>row.id==='held-human')<nativeInputs.findIndex(row=>row.text.includes('held-agent')));
   assert(rows().some(row=>row.method==='thread/inject_items'&&JSON.stringify(row.params).includes('original')));

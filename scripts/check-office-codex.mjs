@@ -87,7 +87,7 @@ async function until(predicate, label, timeout = 20000) { const end = Date.now()
 function check(name, pass) { if (!pass) throw new Error(name); checks.push(name); console.log(JSON.stringify({ check: name, passed: true })); }
 function checkRules(label, payload) {
   const text = JSON.stringify(payload);
-  check(label, ["Office question workflow:", "Office company workflow:", "Office task workflow:"].every(marker => text.split(marker).length === 2));
+  check(label, !/Office question workflow:|question_context|Current Office question context/.test(text) && ["Office company workflow:", "Office task workflow:"].every(marker => text.split(marker).length === 2));
 }
 class BrowserClient {
   constructor(ws) {
