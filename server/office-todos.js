@@ -716,11 +716,15 @@ class OfficeTodos {
     const scope = this.executionScope(agentId);
     return scope?.phase ? { row: scope.row, phase: scope.phase } : null;
   }
-  context(agentId) {
+  context(agentId, { includePause = false } = {}) {
     const scope = this.executionScope(agentId), row = scope?.row, phase = scope?.phase, entry = row && activeDelegation(row, phase?.id);
     const noticeRevision = (phase ? phase.activity : row?.activity)?.noticeRevision;
     const phaseRunning = Boolean(phase && phase.status === "running" && row?.status !== "paused");
     return { protocol: 6, agentId, todoId: row?.id || null, assigneeId: phase ? phase.assigneeId ?? null : row?.assigneeId || null,
+      ...(includePause && (phase || row)?.status === "paused" ? {
+        ...(phase ? {} : { taskStatus: "paused" }),
+        ...((phase || row).pauseContext?.needsUserDecision ? { needsUserDecision: true } : {}),
+      } : {}),
       ...(row ? { taskCode: row.code, taskTitle: row.title, priority: row.priority ?? null,
         ...(entry ? { handoffState: entry.state, returnedForChanges: entry.state === "working" && entry.review?.accepted === false } : {}) } : {}),
       // This is the received notice's CAS revision, not a per-turn clock nonce.

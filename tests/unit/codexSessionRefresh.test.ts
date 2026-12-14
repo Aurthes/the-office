@@ -39,10 +39,12 @@ it("reports message eligibility separately from manual and formal task eligibili
 describe("identity-preserving session refresh", () => {
   it("records the exact inherited base on the committed replacement", async () => {
     const f = fixture();
+    const packet = f.context.packet();
+    Object.assign(f.context, { packet: () => ({ ...packet, contextHash: "full", sliceHashes: { tasks: "active" } }) });
     Object.assign(f.store, { developerInstructions: (_row: unknown, role: {title: string}) => role?.title === "Worker" ? "worker base" : "manager" });
     expect((await f.refresh.refresh(f.input)).status).toBe("completed");
     expect(f.native.call).toHaveBeenCalledWith("thread/start", expect.objectContaining({ developerInstructions: "worker base" }));
-    expect(f.row).toMatchObject({ developerInstructionsThreadId: "new",
+    expect(f.row).toMatchObject({ contextThreadId: "new", contextSliceHashes: { tasks: "active" }, projectContext: "full", developerInstructionsThreadId: "new",
       developerInstructionsHash: createHash("sha256").update("worker base").digest("hex") });
   });
   it.each(["success", "commit failure", "candidate failure"])("an older employee gets real composer routing only after atomic refresh commit (%s)", async outcome => {

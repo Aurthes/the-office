@@ -6,6 +6,8 @@ import path from "node:path";
 import { createRequire } from "node:module";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { officeTaskSnapshots } from "../fixtures/officeTaskSnapshots";
+
 const require = createRequire(import.meta.url);
 const { AntigravitySessionRuntime } = require("../../server/antigravity-session-runtime");
 
@@ -416,24 +418,37 @@ describe("Antigravity per-turn prompt deduplication", () => {
       client: async () => ({ client, capabilities }),
     });
 
-    await runtime.send(row.id, "Turn 1", "r-1", []);
-    await vi.waitFor(() => expect(runtime.state(row.id).busy).toBe(false), { interval: 5 });
+    const { snapshots, incomingId } = officeTaskSnapshots(directory, row.id);
+    for (const [i, snapshot] of snapshots.entries()) {
+      store.todoContext = () => snapshot;
+      await runtime.send(row.id, "Probe " + i, "probe-" + i, []);
+      await vi.waitFor(() => expect(runtime.state(row.id).busy).toBe(false), { interval: 5 });
+    }
+    expect(prompts.join("")).not.toContain("T316");
+    expect(prompts[0]).not.toContain("Current Office task context");
+    expect(prompts[1]).toContain("T890");
+    expect(prompts[2]).toContain('"tasks":null');
+    expect(prompts[3]).not.toContain("Current Office task context");
+    expect(prompts[4]).toContain(incomingId);
     expect(prompts[0]).toContain("Office company workflow:");
     expect(prompts[0].includes("Delegation: delegationMode")).toBe(title === "Head");
     expect(prompts[0]).toContain("verify routine work directly");
     expect(prompts[0]).toContain("Current Office project context.");
     expect(prompts[0]).toContain("Current Office Agent State");
-    expect(prompts[0]).toContain("Current Office task context");
+    store.todoContext = () => tasks;
+    await runtime.send(row.id, "Turn 1", "r-1", []);
+    await vi.waitFor(() => expect(runtime.state(row.id).busy).toBe(false), { interval: 5 });
+    expect(prompts.at(-1)).toContain("Current Office task context");
 
     // Turn 2: only tasks ticks + answering self-echo -> ONLY tasks slice re-sent!
     tasks = { protocol: 6, agentId: row.id, todoId: "t1", taskCode: "T1", communication: { pending: 1 } };
     qContext = { answering: ["q-2"], context: { questions: [{ id: "q-2", summary: "Echo Q" }] } };
     await runtime.send(row.id, "Turn 2", "r-2", []);
     await vi.waitFor(() => expect(runtime.state(row.id).busy).toBe(false), { interval: 5 });
-    expect(prompts[1]).toContain("Current Office task context");
-    expect(prompts[1]).not.toContain("Current Office project context.");
-    expect(prompts[1]).not.toContain("Current Office Agent State");
-    expect(prompts[1]).not.toContain("Current Office question context");
-    expect(prompts[1]).not.toContain("Office company workflow:");
+    expect(prompts.at(-1)).toContain("Current Office task context");
+    expect(prompts.at(-1)).not.toContain("Current Office project context.");
+    expect(prompts.at(-1)).not.toContain("Current Office Agent State");
+    expect(prompts.at(-1)).not.toContain("Current Office question context");
+    expect(prompts.at(-1)).not.toContain("Office company workflow:");
   });
 });

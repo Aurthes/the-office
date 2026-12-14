@@ -7,6 +7,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { officeTaskSnapshots } from "../fixtures/officeTaskSnapshots";
+
 const require = createRequire(import.meta.url);
 const {
   OfficeCompany,
@@ -204,6 +206,87 @@ describe("split contextPacket slices and independent hashing", () => {
     const parts = packetParts(packet);
     expect(parts.missingReason).toBeUndefined();
     expect(parts.todoBytes + parts.sharedBytes + parts.projectBytes + parts.wrapperBytes).toBe(parts.bytes);
+  });
+
+  it("clears paused fallback once on the same Codex thread and keeps incoming handoffs", async () => {
+    const f = createStoreFixture();
+    const { snapshots, incomingId } = officeTaskSnapshots(f.root, f.row.id);
+    for (const snapshot of snapshots) {
+      f.store.todoContext = () => snapshot;
+      await f.store.call("turn/start", { threadId: f.row.id, input: [] });
+    }
+    const messages = f.client.call.mock.calls.filter(([m]) => m === "thread/inject_items")
+      .map(([,p]) => (p as any).items.map((item: any) => item.content[0].text).join(" "));
+    expect(messages.join("")).not.toContain("T316");
+    expect(messages).toHaveLength(4);
+    expect(messages[0]).not.toContain("Current Office task context");
+    expect(messages[1]).toContain("T890");
+    expect(messages[2]).toContain('"tasks":null');
+    expect(messages[3]).toContain(incomingId);
+  });
+
+  it.each([true, false])("retains decision pauses and explicit resumption without changing bindings (phased=%s)", phased => {
+    const f = createStoreFixture(), actorId = f.row.id;
+    const todos = new OfficeTodos(f.root, {
+      agents: () => [{ id: actorId, name: "Worker", projectId: "p" }],
+      projects: () => [{ id: "p", name: "Office" }],
+    });
+    const task = todos.create({ requestId: "decision", actorId, title: "Decision", assigneeId: actorId,
+      phases: [{ title: "Work", ...(phased ? { assigneeId: actorId } : {}) }],
+      ...(phased ? { executionMode: "phases" } : {}) }).todo;
+    const phaseId = phased ? task.phases[0].id : undefined;
+    const change = (action: string, extra = {}) => todos.change({
+      id: task.id, revision: todos.raw(task.id).revision, actorId, phaseId, ...extra,
+    }, action);
+    const packet = () => f.store.contextPacket(f.row, { tasks: todos.context(actorId, { includePause: true }) });
+    change("start");
+    change("pause", { reason: "Choose scope", needsUserDecision: true });
+    expect(packet().contextText).toContain('"needsUserDecision":true');
+    change("start");
+    change("pause");
+    const before = structuredClone(todos.raw(task.id));
+    expect(packet().contextText).not.toContain(task.id);
+    expect(todos.context(actorId).todoId).toBe(task.id);
+    expect(todos.raw(task.id)).toEqual(before);
+    todos.startForAgent(actorId, task.id, phaseId, "explicit", true);
+    expect(packet().contextText).toContain(task.id);
+    expect(packet().contextText).toContain('"notice":{"revision":');
+  });
+
+  it("keeps review, decision and delivery signals with unambiguous parent IDs", () => {
+    const f = createStoreFixture();
+    const tasks = { todoId: "task", phaseId: "p", phaseStatus: "paused", handoffId: "h", reviewerId: "mgr",
+      handoffState: "review", activityId: "private", priority: null, returnedForChanges: false,
+      delegatedTasks: [{ id: "task", phaseId: "p", handoffId: "h", state: "review", reviewerId: "mgr" },
+        { id: "task", phaseId: "other", handoffId: "other-h", state: "working" }],
+      communication: { pending: 0, queued: 0, uncertain: 0, error: "offline", statusTool: "status" } };
+    const packet = f.store.contextPacket(f.row, { tasks });
+    expect(JSON.parse(packet.slices.at(-1).text.split("\n")[1]).tasks).toEqual({
+      todoId: "task", phaseId: "p", phaseStatus: "paused", handoffId: "h", reviewerId: "mgr", handoffState: "review",
+      delegatedTasks: [{ state: "review" }, { phaseId: "other", handoffId: "other-h", state: "working" }],
+      communication: { error: "offline", statusTool: "status" },
+    });
+    const waits = { waits: [{ sourceUID: "uid", gate: "hold" }], statusTool: "status" };
+    const waiting = f.store.contextPacket(f.row, { tasks: { todoId: "old", taskStatus: "paused", communication: waits } });
+    expect(JSON.parse(waiting.slices.at(-1).text.split("\n")[1]).tasks).toEqual({ communication: waits });
+  });
+
+  it("retries a failed reset and never carries a receipt into another native conversation", async () => {
+    const f = createStoreFixture();
+    const send = () => f.store.call("turn/start", { threadId: f.row.id, input: [] });
+    f.store.todoContext = () => ({ todoId: "previous" });
+    await send();
+    f.store.todoContext = () => ({ todoId: null });
+    const idle = f.store.contextPacket(f.row, { tasks: f.store.todoContext() });
+    expect(diffContextSlices(idle, { contextHash: "old" }).texts.join("")).toContain('"tasks":null');
+    expect(diffContextSlices(idle, { sliceHashes: f.store.get(f.row.id).contextSliceHashes }, { rebound: true }).texts.join("")).not.toContain('"tasks":null');
+    f.client.call.mockRejectedValueOnce(new Error("failed reset"));
+    await expect(send()).rejects.toThrow("failed reset");
+    await send();
+    await send();
+    const resets = f.client.call.mock.calls.filter(([m, p]) => m === "thread/inject_items" &&
+      (p as any).items.some((item: any) => item.content[0].text.includes('"tasks":null')));
+    expect(resets).toHaveLength(2);
   });
 
   it("only re-injects changed slices when tasks/communication tick, agentState changes, or thread rebinds", async () => {

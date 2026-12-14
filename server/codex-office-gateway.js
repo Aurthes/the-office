@@ -553,7 +553,7 @@ const notifications = new OfficeNotifications(directory, {
 });
 const browserIdentity = ws => notifications.identity(ws.pushIdentity, notificationSecret);
 
-store.todoContext = id => ({ ...taskScope(id), communication: delivery?.summary(id), departmentId: store.get(id).projectId ?? null });
+store.todoContext = id => ({ ...todos.context(id, { includePause: true }), communication: delivery?.summary(id), departmentId: store.get(id).projectId ?? null });
 delegation = new OfficeDelegation({ store, todos, company, stopping: () => stopping || reservation.held,
   canRecall: async id => {
     if (store.data.sessions.find(row => row.id === id)?.archived) return true;
