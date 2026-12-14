@@ -1,3 +1,5 @@
-# Background work
+# Owned background jobs
 
-Keep jobs recoverable; estimate shortest evidence-backed time left (D). Obey no-schedule rules; schedule only owned jobs. D<=5m: bounded waits. D>5m: 1 wakeup for same executor at now+D/2 (UTC ms), verify via `schedule_list`. On wakeup, re-estimate D: >5m updates same schedule ID to now+D/2; else disable wakeups & follow directly. Disable on done/fail; delete after turn. Overruns/wait timeouts/missed ETAs never justify restarting/killing healthy jobs. Follow-up!=approval; recurring schedules keep separate semantics.
+Keep the job recoverable. Prefer completion notices. When unavailable, use bounded checks or an authorized one-time wakeup for your own job. Respect no-schedule requests. Verify with `schedule_list`, reuse the same schedule ID and disable it when done. Delete after the active turn ends. Preserve user-requested recurring schedules.
+
+An estimate or timeout alone never justifies restarting or stopping healthy jobs.

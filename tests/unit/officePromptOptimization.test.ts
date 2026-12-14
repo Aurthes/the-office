@@ -74,7 +74,7 @@ describe("static workflow compression and role scoping", () => {
       expect(Buffer.byteLength(body)).toBeLessThan(title === "Head" ? 4200 : 3400);
       expect(body).toContain("todo_get brief:true");
       expect(body).toContain("startFirst:true");
-      expect(body).toContain("Never poll or ping for status");
+      expect(body).toContain("Never wait, poll, ping or schedule checks for teammates");
       expect(body).toContain("Read full evidence for review");
     }
   });
@@ -112,7 +112,7 @@ describe("static workflow compression and role scoping", () => {
     expect(workerPrompt).toContain("Direct user instructions authorize the addressed agent");
     expect(workerPrompt).toContain("todo_submit");
     expect(workerPrompt).not.toContain("todo_recruit");
-    expect(workerPrompt).not.toContain("todo_delegate");
+    expect(workerPrompt).not.toContain("todo_delegate(");
     expect(workerPrompt).not.toContain("todo_review");
     expect(workerPrompt).not.toContain("todo_recall");
     expect(workerPrompt).not.toContain("Heads independently manage recruitment");
@@ -660,11 +660,15 @@ describe("Codex role-scoped workflow instructions and zero duplication", () => {
       expect(buildCodexWorkflowForRole({ title }).replace(CODEX_SKILL_POINTER, "")).toBe(shared);
       expect(shared.match(/session_progress/g)).toHaveLength(1);
       expect(shared).toContain("Only for requested progress, read the card and session_progress once");
-      expect(shared).toContain("Message only to steer or ask for missing input");
+      expect(shared).toMatch(/Steer or raise blockers.*essential questions.*unresolved trade-offs via session_send/);
       expect(shared).not.toMatch(/auto-refresh|fresh conversation|manual refresh/i);
       expect(shared).toContain("Read full evidence for review");
-      expect(shared).toMatch(/Contact the requester early only.*blockers.*questions.*trade-offs/);
-      expect(shared).toMatch(/why it matters.*observable result.*They choose how.*End turn unless doing independent work/);
+      expect(shared).toMatch(/authorized Office employee delegation use todo_delegate once per handoff.*Never duplicate it via subagents or session_send/);
+      expect(shared).toMatch(/Reports arrive automatically.*End the turn unless doing independent work/);
+      expect(shared).toContain("Submit to the assigned manager once via todo_submit");
+      expect(shared).toContain("Never bypass limits via colleagues");
+      expect(shared).toContain("Skip routine updates unless requested");
+      expect(shared).not.toMatch(/wait_agent|spawn_agent|every minute|60 seconds|now\+D\/2/);
     }
 
     // Worker saves >=1,500 chars vs previous Head and >=1,650 chars vs legacy global instructions.
@@ -675,7 +679,7 @@ describe("Codex role-scoped workflow instructions and zero duplication", () => {
     // Worker omits CEO/Head delegation, review, recall, and recruitment rules.
     expect(workerInstructions).toContain("office-collaboration");
     expect(workerInstructions).toContain("Office task workflow:");
-    expect(workerInstructions).not.toContain("todo_delegate");
+    expect(workerInstructions).not.toContain("todo_delegate(");
     expect(workerInstructions).not.toContain("todo_review");
     expect(workerInstructions).not.toContain("todo_recall");
     expect(workerInstructions).not.toContain("todo_recruit");
@@ -726,13 +730,12 @@ describe("Codex role-scoped workflow instructions and zero duplication", () => {
     const skill = readFileSync(new URL("SKILL.md", root), "utf8");
     expect(CODEX_SKILL_POINTER).toContain("only for unresolved");
     expect(skill).not.toMatch(/Heads\/Managers: read|now\+D\/2|unit<=10ms/);
-    expect(skill).toContain("Stop holds delivery");
-    expect(skill).toContain("Never poll");
+    expect(skill).not.toMatch(/session_progress|Reports arrive automatically/);
     for (const [name, rules] of [
       ["test-budgets", ["unit<=10ms", "perf<=100ms", "stress<=1s"]],
-      ["background-work", ["now+D/2", "schedule_list", "healthy jobs"]],
+      ["background-work", ["completion notices", "schedule_list", "healthy jobs", "user-requested recurring schedules"]],
       ["department-head", ["critical assumption", "failure path"]],
-      ["worker-replies", ["todo_submit", "Never poll"]],
+      ["worker-replies", ["todo_submit", "delivery_status", "todo_review"]],
     ] as const) {
       const ref = "references/" + name + ".md";
       expect(skill).toContain(ref);
@@ -930,7 +933,7 @@ describe("inline hot MCP tool signatures (M1)", () => {
 
   it("matches every inline tool name, parameter name, and required field verbatim against server/office-todo-mcp.js", () => {
     expect(TASK_WORKFLOW).toContain(HOT_MCP_SIGNATURES);
-    expect(HOT_MCP_SIGNATURES).toContain("without reading schema files unless a call fails");
+    expect(HOT_MCP_SIGNATURES).toContain("?=optional");
     expect(WORKFLOW).toContain(MANAGER_MCP_SIGNATURES);
 
     const common = parseInlineSignatures(HOT_MCP_SIGNATURES);
