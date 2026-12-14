@@ -363,7 +363,7 @@ describe("Antigravity per-turn prompt deduplication", () => {
     expect(f.readPersisted().contextHash).toBe(sha256(nextContext));
   });
 
-  it("uses split context slices, suppresses answering self-echo, and evaluates role-scoped instructions", async () => {
+  it.each(["Worker", "Head"])("uses split context slices, suppresses answering self-echo, and evaluates %s guidance", async title => {
     const { CodexOfficeStore } = require("../../server/codex-office-store");
     const { buildWorkflowForRole } = require("../../server/office-company");
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "t518-agy-slices-"));
@@ -380,7 +380,7 @@ describe("Antigravity per-turn prompt deduplication", () => {
       status: "idle",
     };
     store.data.sessions = [row];
-    const company = { title: "Worker", canRecruit: false, directReports: [] };
+    const company = { title, canRecruit: false, directReports: [] };
     let tasks = { protocol: 6, agentId: row.id, todoId: "t1", taskCode: "T1", communication: { pending: 0 } };
     const agentState = { status: "available", id: row.id, revision: 1, sections: { focus: "Working" }, updatedAt: "2026-12-09T00:00:00Z" };
     let qContext: Record<string, unknown> = {
@@ -429,7 +429,8 @@ describe("Antigravity per-turn prompt deduplication", () => {
     await runtime.send(row.id, "Turn 1", "r-1", []);
     await vi.waitFor(() => expect(runtime.state(row.id).busy).toBe(false), { interval: 5 });
     expect(prompts[0]).toContain("Office company workflow:");
-    expect(prompts[0]).not.toContain("Delegation: delegationMode"); // Worker role omits manager prose
+    expect(prompts[0].includes("Delegation: delegationMode")).toBe(title === "Head");
+    expect(prompts[0]).toContain("verify routine work directly");
     expect(prompts[0]).toContain("Current Office project context.");
     expect(prompts[0]).toContain("Current Office Agent State");
     expect(prompts[0]).toContain("Current Office task context");

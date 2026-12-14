@@ -1,7 +1,7 @@
 // @vitest-environment node
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { createRequire } from "node:module";
-import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -659,7 +659,9 @@ describe("R2-D compact company & delegatedTasks payloads", () => {
 describe("Codex role-scoped workflow instructions and zero duplication", () => {
   it("scopes Codex Worker vs Head instructions, trims legacy skill pointer, and keeps fixedInventory exact", () => {
     const legacyPointer = "\nUse the native office-collaboration skill for current collaboration and department Head guidance. It supersedes earlier Office collaboration and department Head text in conversation history.";
-    const legacyTotal = (WORKFLOW + legacyPointer + "\n" + TASK_WORKFLOW).length;
+    // Freeze the pre-trim global baseline so shorter Head guidance does not penalize Worker savings.
+    const previousGlobal = 6517 + CODEX_SKILL_POINTER.length + 1;
+    const legacyTotal = 6517 + legacyPointer.length + 1;
 
     const workerInstructions = buildCodexWorkflowForRole({ title: "Worker", directReports: [] });
     const headInstructions = buildCodexWorkflowForRole({ title: "Head", canRecruit: true });
@@ -675,11 +677,12 @@ describe("Codex role-scoped workflow instructions and zero duplication", () => {
       const shared = buildWorkflowForRole({ title }, { includeTaskWorkflow: true });
       expect(buildCodexWorkflowForRole({ title }).replace(CODEX_SKILL_POINTER, "")).toBe(shared);
       expect(shared).toMatch(/Contact the requester early only.*blockers.*questions.*trade-offs/);
-      if (title !== "Worker") expect(shared).toMatch(/why it matters.*Tell me when.*observable result.*They choose how.*End turn unless doing independent work/);
+      expect(shared).toMatch(/why it matters.*observable result.*They choose how.*End turn unless doing independent work/);
     }
 
-    // Worker saves >=1,500 chars vs Head and >=1,650 chars vs legacy global instructions.
-    expect(headInstructions.length - workerInstructions.length).toBeGreaterThanOrEqual(1500);
+    // Worker saves >=1,500 chars vs previous Head and >=1,650 chars vs legacy global instructions.
+    expect(previousGlobal - workerInstructions.length).toBeGreaterThanOrEqual(1500);
+    expect(headInstructions.length).toBeLessThan(previousGlobal);
     expect(legacyTotal - workerInstructions.length).toBeGreaterThanOrEqual(1650);
 
     // Worker omits CEO/Head delegation, review, recall, and recruitment rules.
@@ -713,9 +716,34 @@ describe("Codex role-scoped workflow instructions and zero duplication", () => {
     // Manager delta is empty for Workers and non-empty for Heads/CEO.
     expect(codexManagerWorkflowDeltaForRole({ title: "Worker", directReports: [] })).toBe("");
     const delta = codexManagerWorkflowDeltaForRole({ title: "Head" });
-    expect(delta.length).toBeGreaterThan(1500);
+    expect(delta).toBe(WORKFLOW.slice(WORKER_WORKFLOW.length).trim());
     expect(delta).toContain("todo_delegate");
     expect(delta).not.toContain("Office company workflow:");
+  });
+
+  it.each(["Worker", "Head"])("shares risk and handoff rules across providers for %s", title => {
+    const common = buildWorkflowForRole(title, { includeTaskWorkflow: true });
+    expect(buildCodexWorkflowForRole(title).replace(CODEX_SKILL_POINTER, "")).toBe(common);
+    expect(common).toContain("verify routine work directly");
+    expect(common).toContain("independent verification of the critical assumption and failure path");
+    expect(common).toContain("Reading a report alone is insufficient");
+    expect(common).toContain("Submission and acceptance are separate");
+    expect(common).toContain("Stop holds delivery");
+    expect(common).toContain("exact handoffId");
+    const skill = readFileSync(new URL("../../server/codex-skills/office-collaboration/SKILL.md", import.meta.url), "utf8");
+    expect(common + skill).not.toMatch(/get 1 quick peer review|after 2 rework rounds|invoke quorum/i);
+  });
+
+  it.each(["Worker", "Head"])("preserves an already bound %s conversation without replaying static guidance", async title => {
+    const f = createStoreFixture();
+    Object.assign(f.row, { contextThreadId: "native-1", developerInstructionsThreadId: "native-1" });
+    f.store.companyContext = () => ({ title });
+    f.store.developerInstructions = (_row: unknown, company: unknown) => buildCodexWorkflowForRole(company);
+    f.store.managerWorkflowDelta = (_row: unknown, company: unknown) => codexManagerWorkflowDeltaForRole(company);
+    await f.store.call("turn/start", { threadId: f.row.id, input: [] });
+    expect(f.client.call.mock.calls.map(([method]) => method)).not.toContain("thread/start");
+    expect(f.row.codexThreadId).toBe("native-1");
+    expect(JSON.stringify(f.client.call.mock.calls)).not.toMatch(/Office company workflow:|Delegation: delegationMode/);
   });
 
   it("passes role-scoped developerInstructions on thread/start without duplicating workflow in thread/inject_items", async () => {
@@ -758,7 +786,7 @@ describe("Codex role-scoped workflow instructions and zero duplication", () => {
     expect(headParams).not.toHaveProperty("company");
     expect(workerParams.developerInstructions).toBe(`${nativeWorkerWorkflow}\n${TASK_WORKFLOW}`);
     expect(headParams.developerInstructions).toBe(`${nativeWorkflow}\n${TASK_WORKFLOW}`);
-    expect(headParams.developerInstructions.length - workerParams.developerInstructions.length).toBeGreaterThanOrEqual(1500);
+    expect(headParams.developerInstructions.length).toBeGreaterThan(workerParams.developerInstructions.length);
 
     // Neither Worker nor Head injects duplicate manager workflow delta into thread/inject_items.
     const injections = f.client.call.mock.calls.filter(([method]) => method === "thread/inject_items");
@@ -887,9 +915,9 @@ describe("inline hot MCP tool signatures (M1)", () => {
     const workerAfter = WORKER_WORKFLOW.length + TASK_WORKFLOW.length;
     const headAfter = WORKFLOW.length + TASK_WORKFLOW.length;
 
-    expect(workerAfter - workerBefore).toBeGreaterThan(0);
+    expect(workerAfter).toBeLessThan(4646); // Previous Worker prompt including signatures.
     expect(workerAfter - workerBefore).toBeLessThanOrEqual(500);
-    expect(headAfter - headBefore).toBeGreaterThan(0);
+    expect(headAfter).toBeLessThan(headBefore);
     expect(headAfter - headBefore).toBeLessThanOrEqual(800);
   });
 });

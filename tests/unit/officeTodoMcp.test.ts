@@ -21,6 +21,9 @@ it("guides colleague-style handoffs without changing delegation or submission sc
   const delegate = tools.find((tool: { name: string }) => tool.name === "todo_delegate");
   const submit = tools.find((tool: { name: string }) => tool.name === "todo_submit");
   const review = tools.find((tool: { name: string }) => tool.name === "todo_review");
+  expect(delegate.description).toContain("phaseId for phases");
+  expect(submit.description).toContain("Include active handoffId or submit to acceptance manager");
+  expect(review.description).toContain("exact handoffId");
   expect(review.inputSchema.properties.notes.description).toContain("Verification conclusion");
   expect(review.inputSchema.properties.notes.description).toContain("evidence link");
   expect(delegate.inputSchema.properties.instructions).toMatchObject({ minLength: 1, maxLength: 6000, description: expect.stringContaining("executor chooses implementation") });

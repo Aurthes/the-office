@@ -190,6 +190,11 @@ describe("independent phase execution through actual dispatch callbacks", () => 
     expect(f.phase(f.pb)).toEqual(b);
     expect(() => f.todos.change(stale, "pause")).toThrow(/changed/);
     f.todos.change(f.input(f.pa, f.a), "pause"); expect(f.phase(f.pb)).toEqual(b);
+    const before = structuredClone(f.todos.raw(f.task.id));
+    const legacySubmit = f.input(f.pa, f.a, { report: "Missing active handoff" });
+    Reflect.deleteProperty(legacySubmit, "handoffId");
+    await expect(f.runtime.submit(legacySubmit)).rejects.toThrow(/exact/);
+    expect(f.todos.raw(f.task.id)).toEqual(before);
     await expect(f.runtime.submit(f.input(f.pa, f.a, { handoffId: f.entry(f.pb).id, report: "Wrong scope" }))).rejects.toThrow(/exact/);
     expect(() => f.todos.change(f.input(f.pb, f.b), "complete")).toThrow(/acceptance/);
     expect(() => f.todos.change({ id: f.task.id, revision: f.todos.raw(f.task.id).revision, actorId: f.owner }, "start")).toThrow(/explicit/);
