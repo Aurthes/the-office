@@ -31,7 +31,7 @@ const WORKFLOW = `${WORKER_WORKFLOW}${COMPANY_MANAGER_WORKFLOW}`;
 
 const TASK_WORKFLOW = "Office task workflow: actionable work only. No card for questions, status or lookups. Check delegatedTasks. " + TASK_CARD_GUIDANCE +
   " Start timing before work (startFirst:true on own creation). Pause if blocked or waiting. Use actorId, phaseId and exact handoffId when active. Preserve legacy scope. For verified self-owned work use todo_complete (notes replace phase notes). Submit to a separate acceptance manager if assigned. " + TASK_PROGRESS_GUIDANCE +
-  " Reuse latest receipts or notice.revision. For missing state/conflict use todo_get brief:true with phaseId, check changes before retrying. Read full evidence for review. Never edit board files.\n" + HOT_MCP_SIGNATURES;
+  " Reuse latest receipts or notice.revision. Check returned conflict state before retrying. Use todo_get brief:true with phaseId only for missing state. Read full evidence for review. Never edit board files.\n" + HOT_MCP_SIGNATURES;
 
 function isLeadershipRole(titleOrOptions) {
   if (titleOrOptions == null || titleOrOptions === "") return true;

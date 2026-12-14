@@ -484,10 +484,42 @@ class OfficeTodos {
     const noticeRevision = input.notice ? row.revision + 1 : phase.activity?.agentId === agentId && phase.activity.handoffId === (entry?.id || null) ? phase.activity.noticeRevision : undefined;
     phase.activity = { agentId, role: entry ? entry.state === "review" ? "reviewer" : "worker" : "self", handoffId: entry?.id || null, requestId: input.activityId || uuid(), turnId: null, startedAt: phase.lastStartedAt, ...(noticeRevision === undefined ? {} : { noticeRevision }) };
   }
+  // Only the original pre-write guards can issue this receipt. Never build
+  // one by matching an error message or rereading a task after a failed call.
+  revisionConflict(row, input, action) {
+    const error = new Error("This to-do changed. Refresh it before saving");
+    if (!isPhaseTask(row) || !input.actorId || !Number.isInteger(input.revision) ||
+        !["start", "submit"].includes(action)) return error;
+    const phase = row.phases.find(p => p.id === input.phaseId);
+    if (!phase) return error;
+    const actor = input.actorId, entry = activeDelegation(row, phase.id);
+    const handler = handlingAgentId(row, phase.id);
+    if (input.handoffId !== undefined && input.handoffId !== entry?.id) return error;
+    if (action === "start") {
+      if (actor !== handler && actor !== taskOwnerId(row)) return error;
+    } else if (entry) {
+      if (entry.id !== input.handoffId || actor !== entry.workerId || entry.state !== "working") return error;
+    } else if (actor !== phase.assigneeId || !phase.acceptanceManagerId || phase.acceptanceManagerId === actor) {
+      return error;
+    }
+    const agents = this.agents();
+    if (!agents.some(a => a.id === actor && !a.archived)) return error;
+    if (action === "submit" && !entry && !agents.some(a => a.id === phase.acceptanceManagerId && !a.archived)) return error;
+    return Object.assign(error, { code: "TODO_REVISION_CONFLICT", current: {
+      id: row.id, revision: row.revision, archived: row.archived, phaseId: phase.id,
+      phaseStatus: phase.status, timing: phase.startedAt != null, handlingAgentId: handler,
+      ...(entry ? { managerId: entry.managerId } : { acceptanceManagerId: phase.acceptanceManagerId }),
+      handoffId: entry?.id ?? null, handoffState: entry?.state ?? null,
+    } });
+  }
   changePhase(input, action) {
     const previous = this.raw(input.id);
     if (input.executionMode !== undefined && input.executionMode !== "phases") throw new Error("Choose a supported execution mode");
-    if (input.revision !== previous.revision) throw new Error("This to-do changed. Refresh it before saving");
+    if (input.revision !== previous.revision) {
+      // A submit reaching this point already reserved its operation ID.
+      if (action === "start") throw this.revisionConflict(previous, input, action);
+      throw new Error("This to-do changed. Refresh it before saving");
+    }
     const row = structuredClone(previous), actor = this.actor(input);
     this.materializeOwner(row, true);
     if (!isPhaseTask(row)) {

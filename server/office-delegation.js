@@ -57,12 +57,12 @@ class OfficeDelegation {
       return this.todos.get({ id: result.todo.id });
     });
   }
-  async onceForChange(input, change) {
+  async onceForChange(input, change, action) {
     // Reject stale requests before reserving an ID. Known IDs must reach
     // once() for replay checks. change() rechecks the revision at commit.
-    if (!Object.hasOwn(this.store.data.requests, input.requestId || "") &&
-        this.todos.raw(input.id).revision !== input.revision) {
-      throw new Error("This to-do changed. Refresh it before saving");
+    if (!Object.hasOwn(this.store.data.requests, input.requestId || "")) {
+      const row = this.todos.raw(input.id);
+      if (row.revision !== input.revision) throw this.todos.revisionConflict(row, input, action);
     }
     return this.store.once(input, change);
   }
@@ -72,7 +72,7 @@ class OfficeDelegation {
       // The worker's tool must return even if its manager is still working.
       void this.flush(input.id);
       return result;
-    });
+    }, "submit");
   }
   review(input) {
     return this.onceForChange(input, async () => {

@@ -16,7 +16,7 @@ const {
   isLoopbackAddress,
   parseBearerToken,
 } = require("../../server/office-mcp-http");
-const { createGatewayClient } = require("../../server/office-todo-mcp");
+const { createGatewayClient, handle } = require("../../server/office-todo-mcp");
 const gatewayScript = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../server/codex-office-gateway.js");
 
 const cleanupDirs: string[] = [];
@@ -413,6 +413,24 @@ describe("codex-office-gateway Streamable HTTP /mcp integration", () => {
       const own = await taskCall("todo_create", { actorId: threadId, title: "Self-owned work", startFirst: true,
         requestId: "own-first", phases: [{ title: "Verify" }] });
       const phaseId = own.phases[0].id;
+      // Both in-process HTTP and the Codex WebSocket transport preserve the
+      // same rejection, without calling todo.get or retrying the mutation.
+      const conflict = async (name: string, args: Record<string, unknown>) => {
+        const params = { name, arguments: { ...args, actorId: threadId, revision: 0 } };
+        const response = await mcpPost({ jsonrpc: "2.0", id: 47, method: "tools/call", params });
+        const httpError = (await response.json()).result;
+        const call = vi.fn((method: string, input: object) => client.call(method, input));
+        const wsError = await handle({ method: "tools/call", params }, { call, verify: null });
+        expect(call).toHaveBeenCalledTimes(1);
+        expect(wsError).toEqual(httpError);
+        expect(wsError.isError).toBe(true);
+        const detail = JSON.parse(wsError.content[0].text);
+        expect(detail).toMatchObject({ code: "TODO_REVISION_CONFLICT", attempt: "rejected_before_write" });
+        return detail.current;
+      };
+      expect(await conflict("todo_start", { id: own.id, phaseId })).toMatchObject({
+        id: own.id, revision: own.revision, phaseId, phaseStatus: "running", timing: true,
+      });
       const short = await taskCall("todo_get", { id: own.id, phaseId, brief: true });
       expect(short).toMatchObject({ revision: own.revision, brief: true, phases: [{ timing: true, status: "running" }] });
       const live = await client.call("todo.get", { id: own.id });
@@ -423,6 +441,20 @@ describe("codex-office-gateway Streamable HTTP /mcp integration", () => {
       expect((await client.call("todo.get", { id: own.id })).todo.phases[0].notes).toBe("Result verified");
 
       const peer = await client.call("session.create", { name: "Idle peer", workspace, requestId: "idle-peer" });
+      const assigned = (await client.call("todo.create", {
+        title: "Direct assignment", actorId: peer.threadId, requestId: "direct-assignment", executionMode: "phases",
+        phases: [{ title: "Private notes", assigneeId: threadId, acceptanceManagerId: peer.threadId }],
+      })).todo;
+      const report = { id: assigned.id, phaseId: assigned.phases[0].id, requestId: "stale-report", report: "test" };
+      expect(await conflict("todo_submit", report)).toMatchObject({
+        id: assigned.id, phaseId: report.phaseId, revision: assigned.revision, acceptanceManagerId: peer.threadId,
+      });
+      const outside = await mcpPost({ jsonrpc: "2.0", id: 48, method: "tools/call",
+        params: { name: "todo_start", arguments: { ...report, actorId: peer.threadId, revision: 0 } } });
+      const rejected = (await outside.json()).result;
+      expect(rejected.isError).toBe(true);
+      expect(rejected.content[0].text).toMatch(/outside the active Office tool scope/);
+      expect(rejected.content[0].text).not.toContain(report.phaseId);
       const callsBeforeRead = readAcp().length;
       const progress = await mcpPost({ jsonrpc: "2.0", id: 45, method: "tools/call",
         params: { name: "session_progress", arguments: { actorId: threadId, threadId: peer.threadId } } });

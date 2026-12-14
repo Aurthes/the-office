@@ -222,7 +222,13 @@ function createGatewayClient({ address = process.env.OFFICE_TASK_GATEWAY_URL, to
       if (!request) return;
       current.pending.delete(frame.id); clearTimeout(request.timer);
       if (frame.ok) request.resolve(frame.payload);
-      else request.reject(new Error(frame.error?.message || "Office request failed"));
+      else {
+        const error = new Error(frame.error?.message || "Office request failed");
+        if (frame.error?.code === "TODO_REVISION_CONFLICT") {
+          Object.assign(error, { code: frame.error.code, current: frame.error.current });
+        }
+        request.reject(error);
+      }
     });
     current.ws.on("error", () => retire(current, new Error("Office task service is disconnected")));
     current.ws.on("close", () => retire(current, new Error("Office task connection closed; read the outcome before retrying")));
@@ -704,7 +710,12 @@ async function handle(frame, { call = gateway, verify = call === gateway ? verif
       }
       return finish({ content: [{ type: "text", text: JSON.stringify(visible) }] });
     }
-    catch (error) { return finish({ isError: true, content: [{ type: "text", text: error.message }] }); }
+    catch (error) {
+      const text = error.code === "TODO_REVISION_CONFLICT" && error.current
+        ? JSON.stringify({ code: error.code, attempt: "rejected_before_write", current: error.current })
+        : error.message;
+      return finish({ isError: true, content: [{ type: "text", text }] });
+    }
   }
   throw new Error("Method not found");
 }
