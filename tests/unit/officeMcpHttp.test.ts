@@ -404,6 +404,24 @@ describe("codex-office-gateway Streamable HTTP /mcp integration", () => {
       expect(todoListJson.result.isError).toBeUndefined();
       expect(Array.isArray(JSON.parse(todoListJson.result.content[0].text).todos)).toBe(true);
 
+      const taskCall = async (name: string, args: Record<string, unknown>) => {
+        const res = await mcpPost({ jsonrpc: "2.0", id: 46, method: "tools/call", params: { name, arguments: args } });
+        const { result } = await res.json();
+        expect(result.isError).toBeUndefined();
+        return JSON.parse(result.content[0].text).todo;
+      };
+      const own = await taskCall("todo_create", { actorId: threadId, title: "Self-owned work", startFirst: true,
+        requestId: "own-first", phases: [{ title: "Verify" }] });
+      const phaseId = own.phases[0].id;
+      const short = await taskCall("todo_get", { id: own.id, phaseId, brief: true });
+      expect(short).toMatchObject({ revision: own.revision, brief: true, phases: [{ timing: true, status: "running" }] });
+      const live = await client.call("todo.get", { id: own.id });
+      expect(live.todo.phases[0].activity.turnId).toBeTruthy();
+      const finished = await taskCall("todo_complete", { actorId: threadId, id: own.id, phaseId,
+        revision: short.revision, notes: "Result verified" });
+      expect(finished.status).toBe("done");
+      expect((await client.call("todo.get", { id: own.id })).todo.phases[0].notes).toBe("Result verified");
+
       const peer = await client.call("session.create", { name: "Idle peer", workspace, requestId: "idle-peer" });
       const callsBeforeRead = readAcp().length;
       const progress = await mcpPost({ jsonrpc: "2.0", id: 45, method: "tools/call",

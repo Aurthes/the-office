@@ -525,3 +525,43 @@ describe("todos.context() runningPhaseId and compacted delegatedTasks", () => {
     });
   });
 });
+
+describe("single-write phase bookkeeping", () => {
+  const start = { executionMode: "phases", actorId: "alice", startFirst: true, requestId: "first", phases: [{title: "Ship"}] };
+  it("starts the caller once, preserves time, and saves evidence with completion", () => {
+    const f = fixture(), task = f.create(start), phaseId = task.phases[0].id;
+    expect(task).toMatchObject({revision: 1, status: "running", phases: [{status: "running", assigneeId: "alice", acceptanceManagerId: "alice"}]});
+    const context = f.todos.context("alice");
+    expect(context).toMatchObject({todoId: task.id, runningPhaseId: phaseId, activityRole: "self"});
+    f.todos.recordTurn({...context, taskId: task.id, phaseId, turnId: "turn"});
+    f.advance(300);
+    expect(f.create(start).elapsedMs).toBe(300);
+    expect(f.todos.raw(task.id).phases[0].activity.turnId).toBe("turn");
+    const finish = {actorId: "alice", phaseId, notes: "Verified output"};
+    expect(() => f.change(task.id, "complete", {...finish, notes: "x".repeat(3001)})).toThrow(/3000/);
+    expect(() => f.change(task.id, "complete", {...finish, actorId: "bob"})).toThrow();
+    expect(() => f.change(task.id, "complete", {...finish, revision: 0})).toThrow(/changed/);
+    expect(f.todos.raw(task.id).revision).toBe(1);
+    const done = f.change(task.id, "complete", finish);
+    expect(done).toMatchObject({revision: 2, status: "done", archived: true, elapsedMs: 300, phases: [{notes: finish.notes}]});
+    expect(f.create(start).status).toBe("done");
+    expect(new OfficeTodos(f.directory, f.deps).raw(task.id).phases[0].notes).toBe(finish.notes);
+  });
+  it("never saves a partial task or starts another agent", () => {
+    const f = fixture();
+    for (const change of [{actorId: undefined}, {ownerId: "bob"}, {executionMode: undefined}, {phases: [{title:"Job", assigneeId:"bob"}]}]) {
+      expect(() => f.create({...start, ...change})).toThrow(/startFirst/);
+    }
+    expect(f.todos.list({}).total).toBe(0);
+    const task = f.create(start);
+    expect(() => f.create({...start, requestId:"busy"})).toThrow(/already working/);
+    expect(f.todos.list({}).total).toBe(1);
+    expect(f.todos.context("alice").todoId).toBe(task.id);
+    expect(f.create({...start, requestId:"normal", startFirst:false}).status).toBe("queued");
+  });
+  it("keeps independent acceptance and prevents a worker from self-completing", () => {
+    const f = fixture(), task = f.create({...start, phases:[{title:"Job",acceptanceManagerId:"bob",notes:"Keep"}]});
+    expect(() => f.change(task.id, "complete", {phaseId:task.phases[0].id, actorId:"alice", notes:"Skip"})).toThrow(/responsible manager/);
+    expect(f.todos.raw(task.id).phases[0].notes).toBe("Keep");
+  });
+});

@@ -68,6 +68,17 @@ function createStoreFixture() {
 }
 
 describe("static workflow compression and role scoping", () => {
+  it("keeps routine work concise and directs agents to the cheaper operations", () => {
+    for (const title of ["Head", "Worker"]) {
+      const body = buildCodexWorkflowForRole({ title });
+      expect(Buffer.byteLength(body)).toBeLessThan(title === "Head" ? 4200 : 3400);
+      expect(body).toContain("todo_get brief:true");
+      expect(body).toContain("startFirst:true");
+      expect(body).toContain("Never poll or ping for status");
+      expect(body).toContain("Read full evidence for review");
+    }
+  });
+
   it("reduces WORKFLOW + TASK_WORKFLOW prose by >=50% to <=5,800 chars and keeps M1 signature additions within budget", () => {
     const proseWithoutSignatures =
       WORKFLOW.replace(` ${MANAGER_MCP_SIGNATURES}`, "").length +

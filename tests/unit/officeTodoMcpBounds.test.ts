@@ -321,3 +321,15 @@ describe("office-todo-mcp todo_get payload bounds", () => {
     expect(legacyRaw).toEqual(snapshot);
   });
 });
+
+it("reads phase status and current authority without loading reports or changing normal reads", () => {
+  const todo = {id:"t",title:"Work",revision:7,executionMode:"phases",documentation:"long docs",
+    phases:[{id:"p",title:"Verify",status:"running",assigneeId:"a",acceptanceManagerId:"m",handlingAgentId:"a",handoffId:"h",startedAt:0,notes:"details"},{id:"q",title:"Other"}],
+    delegations:[{id:"h",phaseId:"p",managerId:"m",workerId:"a",state:"working",report:"report",delivery:{state:"sent",body:"long"}},{id:"old",phaseId:"p",state:"accepted"}]};
+  const normal = modelResult("todo_get", {id:"t"}, {todo});
+  const result = modelResult("todo_get", {id:"t",phaseId:"p",brief:true}, {todo});
+  expect(result.todo).toMatchObject({brief:true,revision:7,phaseCount:2,phases:[{id:"p",timing:true,acceptanceManagerId:"m",handoffId:"h"}],delegations:[{id:"h",delivery:{state:"sent"}}]});
+  expect(JSON.stringify(result)).not.toMatch(/long|details|report|Other|old/);
+  expect(modelResult("todo_get",{id:"t"},{todo})).toEqual(normal);
+  expect(modelResult("todo_get",{id:"t",brief:true,includeHistory:true},{todo}).todo.documentation).toBe("long docs");
+});

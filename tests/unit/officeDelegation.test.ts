@@ -502,3 +502,24 @@ it("delivers two separate reports to a busy manager and preserves both original 
   expect(activeDelegation(f.todos.raw(two.id)).state).toBe("working");
   queue.close();
 });
+
+it("rejects stale reports without consuming their ID and delivers a corrected report only once", async () => {
+  const f = await fixture(), task = f.create();
+  await f.delegate(task.id);
+  const current = f.input(task.id, f.worker, {report:"Verified result"});
+  const stale = {...current, revision: 0};
+  const sent = f.send.mock.calls.length;
+  await expect(f.runtime.submit(stale)).rejects.toThrow(/changed/);
+  expect(f.send.mock.calls).toHaveLength(sent);
+  expect(f.store.data.requests[current.requestId]).toBeUndefined();
+  const result = await f.runtime.submit(current);
+  await f.settle();
+  expect(await f.runtime.submit(current)).toEqual(result);
+  await expect(f.runtime.submit({...current,report:"Changed"})).rejects.toThrow(/conflict/);
+  expect(f.send.mock.calls).toHaveLength(sent + 1);
+  const review = f.input(task.id, f.manager, {accept:true, notes:"Checked"});
+  await expect(f.runtime.review({...review, revision:0})).rejects.toThrow(/changed/);
+  expect(f.store.data.requests[review.requestId]).toBeUndefined();
+  await f.runtime.review(review);
+  expect(f.send.mock.calls).toHaveLength(sent + 1);
+});

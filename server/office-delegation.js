@@ -48,7 +48,7 @@ class OfficeDelegation {
       this.company.assertDelegate(manager, input.assigneeId);
       if (this.inflight.has(input.assigneeId) || !await this.canSend(input.assigneeId)) throw new Error("This employee is busy or waiting for input; no work was delegated");
     }
-    return this.store.once(input, async () => {
+    return this.onceForChange(input, async () => {
       if (this.inflight.has(input.assigneeId)) throw new Error("This employee is receiving another task; refresh before delegating");
       // Recheck that both conversations still exist after asynchronous readiness checks.
       this.company.assertDelegate(manager, input.assigneeId);
@@ -57,8 +57,17 @@ class OfficeDelegation {
       return this.todos.get({ id: result.todo.id });
     });
   }
+  async onceForChange(input, change) {
+    // Reject stale requests before reserving an ID. Known IDs must reach
+    // once() for replay checks. change() rechecks the revision at commit.
+    if (!Object.hasOwn(this.store.data.requests, input.requestId || "") &&
+        this.todos.raw(input.id).revision !== input.revision) {
+      throw new Error("This to-do changed. Refresh it before saving");
+    }
+    return this.store.once(input, change);
+  }
   submit(input) {
-    return this.store.once(input, () => {
+    return this.onceForChange(input, () => {
       const result = this.todos.change(input, "submit");
       // The worker's tool must return even if its manager is still working.
       void this.flush(input.id);
@@ -66,14 +75,14 @@ class OfficeDelegation {
     });
   }
   review(input) {
-    return this.store.once(input, async () => {
+    return this.onceForChange(input, async () => {
       const result = this.todos.change(input, "review");
       if (!input.accept) await this.deliver(result.todo.id, isPhaseTask(result.todo) ? input.phaseId : undefined);
       return this.todos.get({ id: result.todo.id });
     });
   }
   recall(input) {
-    return this.store.once(input, async () => {
+    return this.onceForChange(input, async () => {
       const task = this.todos.raw(input.id), entry = activeDelegation(task, isPhaseTask(task) ? input.phaseId : undefined);
       const transfer = canTransferOwnHandoff(task, entry, input.actorId);
       if (!entry || entry.managerId !== input.actorId && !transfer || isPhaseTask(task) && entry.id !== input.handoffId) throw new Error("Only the delegating manager can recall this handoff");

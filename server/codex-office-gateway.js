@@ -690,7 +690,16 @@ const methods = {
   "todo.get": p => todos.get(p),
   "todo.create": p => {
     const result = todos.create(p), turnId = p.actorId && runtime.state(p.actorId).activeTurnId;
-    if (turnId) replyContext.bindTask(p.actorId, result.todo, turnId);
+    if (turnId) {
+      const first = p.startFirst === true ? result.todo.phases[0] : null;
+      if (first?.status === "running" && first.activity?.agentId === p.actorId) {
+        const context = todos.context(p.actorId);
+        if (context.todoId === result.todo.id && context.runningPhaseId === first.id) {
+          todos.recordTurn({ ...context, taskId: result.todo.id, phaseId: first.id, turnId });
+        }
+      }
+      replyContext.bindTask(p.actorId, result.todo, turnId, first?.id);
+    }
     return result;
   },
   ...Object.fromEntries(["edit", "start", "pause", "complete", "reopen", "archive", "restore"].map(action => [`todo.${action}`, p => {

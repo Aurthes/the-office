@@ -382,13 +382,32 @@ class OfficeTodos {
     const documentation = text(input.documentation || "", "Documentation", MAX_DOCUMENTATION_LENGTH, true);
     const references = this.references({ ...input, ownerId: input.ownerId === undefined ? actor.id || null : input.ownerId });
     const phases = this.plan(input.phases, [], input.executionMode === "phases");
+    if (input.startFirst === true) {
+      if (input.executionMode !== "phases" || !actor.id || references.ownerId !== actor.id ||
+          (input.phases[0].assigneeId !== undefined && phases[0].assigneeId !== actor.id)) {
+        throw new Error("startFirst requires your own first phase on your phase task");
+      }
+      phases[0].assigneeId = actor.id;
+      phases[0].assigneeName = actor.name;
+    }
     const row = { ...(input.executionMode ? { executionMode: input.executionMode } : {}), version: 1, id: uuid(), revision: 1, priority, title, documentation, ...references, phases,
       status: "queued", archived: false, completedAt: null, acceptanceManagerId: null, createdAt: this.now(), updatedAt: this.now(), events: [], requestId, requestHash: hash, sourceThreadId: input.sourceThreadId || null };
     if (isPhaseTask(row)) this.assignmentReviewers(row, [], input.phases);
+    // Validate availability before allocating a code or persisting a task.
+    if (input.startFirst === true) {
+      this.beginPhase(row, phases[0], null, {});
+      this.summarizePhases(row);
+      this.validatePhases(row);
+    }
     row.code = this.nextCode();
     const origin = actor.id && this.replyContext(actor.id);
     if (origin) row.replyContext = origin;
-    this.event(row, "To-do created", actor); this.save(row); this.requests.set(requestId, row.id); this.changed(row.id);
+    this.event(row, "To-do created", actor);
+    if (input.startFirst === true) this.event(row, `Started phase: ${phases[0].title}`, actor);
+    this.save(row);
+    this.requests.set(requestId, row.id);
+    if (input.startFirst === true) this.bindings.set(actor.id, { taskId: row.id, phaseId: phases[0].id, activityId: phases[0].activity.requestId });
+    this.changed(row.id);
     return { todo: this.view(row, true), serverTime: this.now() };
   }
   assignmentReviewers(row, previous, requested) {
@@ -454,6 +473,16 @@ class OfficeTodos {
     row.revision++; row.updatedAt = this.now();
     this.event(row, reason, { source: "system", name: "Office" }, phaseId ? { phaseId } : {});
     this.save(row); this.changed(row.id); return true;
+  }
+  beginPhase(row, phase, entry, input) {
+    if (phase.completedAt != null) throw new Error("Reopen this phase before starting");
+    if (!entry && !phase.assigneeId) throw new Error("Assign an agent to this phase before starting");
+    const agentId = handlingAgentId(row, phase.id);
+    if (!agentId) throw new Error("Assign an Owner before starting");
+    this.assertPhaseAvailable(agentId, row.id, phase.id);
+    this.stopClock(row, this.now(), phase.id); phase.startedAt = this.now(); phase.lastStartedAt = this.now(); phase.status = "running"; delete phase.pauseContext;
+    const noticeRevision = input.notice ? row.revision + 1 : phase.activity?.agentId === agentId && phase.activity.handoffId === (entry?.id || null) ? phase.activity.noticeRevision : undefined;
+    phase.activity = { agentId, role: entry ? entry.state === "review" ? "reviewer" : "worker" : "self", handoffId: entry?.id || null, requestId: input.activityId || uuid(), turnId: null, startedAt: phase.lastStartedAt, ...(noticeRevision === undefined ? {} : { noticeRevision }) };
   }
   changePhase(input, action) {
     const previous = this.raw(input.id);
@@ -561,14 +590,7 @@ class OfficeTodos {
         message = `Manager ${input.accept ? "accepted" : "returned"} phase ${phase.title}: ${notes}`;
       }
     } else if (action === "start") {
-      if (phase.completedAt != null) throw new Error("Reopen this phase before starting");
-      if (!entry && !phase.assigneeId) throw new Error("Assign an agent to this phase before starting");
-      const agentId = handlingAgentId(row, phase.id);
-      if (!agentId) throw new Error("Assign an Owner before starting");
-      this.assertPhaseAvailable(agentId, row.id, phase.id);
-      this.stopClock(row, this.now(), phase.id); phase.startedAt = this.now(); phase.lastStartedAt = this.now(); phase.status = "running"; delete phase.pauseContext;
-      const noticeRevision = input.notice ? row.revision + 1 : phase.activity?.agentId === agentId && phase.activity.handoffId === (entry?.id || null) ? phase.activity.noticeRevision : undefined;
-      phase.activity = { agentId, role: entry ? entry.state === "review" ? "reviewer" : "worker" : "self", handoffId: entry?.id || null, requestId: input.activityId || uuid(), turnId: null, startedAt: phase.lastStartedAt, ...(noticeRevision === undefined ? {} : { noticeRevision }) };
+      this.beginPhase(row, phase, entry, input);
       message = `Started phase: ${phase.title}`;
     } else if (action === "pause") {
       if (input.activityId && phase.activity?.requestId !== input.activityId) return this.get(input);
@@ -585,6 +607,10 @@ class OfficeTodos {
         const lastAcceptance = (row.delegations || []).findLast(e => e.phaseId === phase.id && e.managerId === phase.acceptanceManagerId);
         const manager = lastAcceptance?.state === "recalled" ? owner : phase.acceptanceManagerId || owner;
         if (actor.id && actor.id !== manager) throw new Error("Only this phase's responsible manager can complete it");
+        if (input.notes !== undefined) {
+          if (phase.completedAt != null) throw new Error("Cannot replace notes on a completed phase");
+          phase.notes = text(input.notes, "Phase notes", 3000);
+        }
       }
       this.stopClock(row, this.now(), phase.id); delete phase.activity;
       phase.completedAt = action === "complete" ? phase.completedAt ?? this.now() : null; phase.status = action === "complete" ? "done" : "queued";
@@ -711,6 +737,7 @@ class OfficeTodos {
       return this.get({ id: row.id });
     }
     if (isPhaseTask(previous) || input.executionMode === "phases") return this.changePhase(input, action);
+    if (action === "complete" && input.notes !== undefined) throw new Error("Completion notes require a phase-mode task");
     if (action === "complete" && previous.phases.find(p => p.id === input.phaseId)?.completedAt != null) return this.get(input);
     if (input.revision !== previous.revision) throw new Error("This to-do changed. Refresh it before saving");
     const row = structuredClone(previous), actor = this.actor(input), delegation = activeDelegation(row); let message, followup;
