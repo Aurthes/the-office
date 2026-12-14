@@ -1,3 +1,4 @@
+import { liftPose } from "./crewLift";
 import type { OfficeAgent, RenderAgent } from "@/features/retro-office/core/types";
 import { CANVAS_W, CANVAS_H, SCALE } from "@/features/retro-office/core/constants";
 import { SHIP_WORKSTATION } from "./geometry";
@@ -11,7 +12,7 @@ import { HIBERNATION_CAPACITY, HIBERNATION_IDLE_MS, hibernationPod } from "./hib
 import { insideHibernation, sleepPose, type HibernationState, type SleepPose } from "./hibernationMotion";
 
 export type KirbyCrewPose = ShipPoint & { y: number; scale: number; tilt: number; hidden: boolean };
-export type MovingAgent = RenderAgent & OfficeAgent & { deck: DeckIndex; homeDeck?: DeckIndex; deckY?: number; fieldwork?: FieldworkState; worksite?: ShipCabin; route: ShipPoint[]; routeIndex: number; pauseUntil: number; home: ShipPoint; visiting: boolean; kirbyPose?: KirbyCrewPose; recovery?: CharacterRecovery; breakVisit?: BreakVisit; departingSeat?: { key: string; point: ShipPoint }; outings?: number; idleSince?: number; idleActivityAt?: number; hibernation?: HibernationState; sleepPose?: SleepPose };
+export type MovingAgent = RenderAgent & OfficeAgent & { deck: DeckIndex; homeDeck?: DeckIndex; fieldwork?: FieldworkState; worksite?: ShipCabin; route: ShipPoint[]; routeIndex: number; pauseUntil: number; home: ShipPoint; visiting: boolean; kirbyPose?: KirbyCrewPose; recovery?: CharacterRecovery; breakVisit?: BreakVisit; departingSeat?: { key: string; point: ShipPoint }; outings?: number; idleSince?: number; idleActivityAt?: number; hibernation?: HibernationState; sleepPose?: SleepPose };
 export function canvasPoint(point: ShipPoint) { return { x: point.x / SCALE + CANVAS_W / 2, y: point.z / SCALE + CANVAS_H / 2 }; }
 export function worldPoint(agent: RenderAgent): ShipPoint { return { x: (agent.x - CANVAS_W / 2) * SCALE, z: (agent.y - CANVAS_H / 2) * SCALE }; }
 export function hash(value: string) { let result = 0; for (const char of value) result = (result * 31 + char.charCodeAt(0)) >>> 0; return result; }
@@ -41,7 +42,7 @@ export function syncCrew(agents: OfficeAgent[], layout: ShipLayout, previousById
       homeDeck: seat.deck,
       // undefined means no confirmed snapshot yet, not a confirmed unknown goal.
       worksite: agent.constructionWorker ? agent.siteTask === undefined ? unchanged ? previous.worksite : undefined : resolveWorksite(agent.siteTask, layout, seat.deck) : undefined,
-      deck: unchanged ? previous.deck ?? seat.deck : seat.deck, deckY: unchanged ? previous.deckY : undefined, fieldwork: unchanged ? previous.fieldwork : undefined,
+      deck: unchanged ? previous.deck ?? seat.deck : seat.deck, fieldwork: unchanged ? previous.fieldwork : undefined,
       kirbyPose: unchanged ? previous.kirbyPose : undefined, breakVisit: unchanged ? previous.breakVisit : undefined,
       idleSince: previous?.idleSince, idleActivityAt: previous?.idleActivityAt,
       hibernation: unchanged ? previous.hibernation : undefined, sleepPose: unchanged ? previous.sleepPose : undefined,
@@ -139,12 +140,12 @@ function advanceHibernation(a: MovingAgent, crew: MovingAgent[], layout: ShipLay
   return true;
 }
 
-function advanceFieldwork(a: MovingAgent, layout: ShipLayout, now: number, dt: number, body: CharacterBody, others: readonly CharacterBody[]): boolean {
+function advanceFieldwork(a: MovingAgent, crew: MovingAgent[], layout: ShipLayout, now: number, dt: number, body: CharacterBody, others: readonly CharacterBody[]): boolean {
   const seat = layout.seats[a.id];
   const desired = a.constructionWorker && a.status === "working" ? a.worksite : undefined;
   if (!a.fieldwork && !desired) return false;
   const seed = hash(a.id);
-  if (!a.fieldwork) a.fieldwork = { cabinId: "", nextId: desired!.id, camp: a.home, phase: "travelling", time: 0, cycle: 0, geared: false, legs: [], afterTravel: "changing", liftFrom: a.deck };
+  if (!a.fieldwork) a.fieldwork = { cabinId: "", nextId: desired!.id, camp: a.home, phase: "travelling", time: 0, cycle: 0, geared: false, legs: [], afterTravel: "changing" };
   const field = a.fieldwork;
   const plan = (id: string | null) => {
     const destination = layout.cabins.find(c => c.id === (id || seat.cabinId));
@@ -169,15 +170,18 @@ function advanceFieldwork(a: MovingAgent, layout: ShipLayout, now: number, dt: n
   }
   if (field.phase !== "lift" && field.phase !== "packing" && field.cabinId !== (field.nextId || seat.cabinId) && !plan(field.nextId)) return true;
   a.interactionTarget = undefined; field.time += dt;
-  if (field.phase === "lift") {
+  if (field.ride) {
     const next = field.legs[0];
-    const progress = Math.min(1, field.time / 1.8);
-    a.deckY = (field.liftFrom + (next.deck - field.liftFrom) * progress) * 10;
-    a.state = "standing";
-    if (progress >= 1) {
-      a.deck = next.deck; a.deckY = undefined;
+    const ride = field.ride = liftPose(field.ride.angle, worldPoint(a), a.deck, next.deck, field.time);
+    a.state = ride.walking ? "walking" : "standing";
+    a.facing = ride.angle + (ride.entering ? Math.PI : 0);
+    if (ride.done) {
+      a.deck = next.deck;
+      field.ride = undefined;
+      field.phase = field.afterTravel === "home" ? "returning" : "travelling";
+      field.time = 0;
+      a.route = field.legs.shift()!.points; a.routeIndex = 0;
       if ((field.nextId || seat.cabinId) !== field.cabinId) plan(field.nextId);
-      else { a.route = field.legs.shift()!.points; a.routeIndex = 0; field.phase = field.afterTravel === "home" ? "returning" : "travelling"; field.time = 0; }
     }
     return true;
   }
@@ -197,12 +201,25 @@ function advanceFieldwork(a: MovingAgent, layout: ShipLayout, now: number, dt: n
     const following = a.route[a.routeIndex + 1];
     const nearOccupied = distance < body.radius * 2 + .2 && occupiedWaypoint(body, target, others)
       && (!following || walkableSegment(next, following, layout, footingRadius(body.radius), a.deck));
-    if (Math.hypot(next.x - target.x, next.z - target.z) < 1e-5 || nearOccupied) a.routeIndex++;
-    if (a.routeIndex < a.route.length) return true;
-    a.route = []; a.routeIndex = 0; field.time = 0;
-    if (field.legs.length) { field.phase = "lift"; field.liftFrom = a.deck; return true; }
+    if (Math.hypot(next.x - target.x, next.z - target.z) >= 1e-5 && !nearOccupied) return true;
+    if (following) { a.routeIndex++; return true; }
+    field.time = 0;
+    if (field.legs.length) {
+      // One shaft per spoke, shared by both directions. Wait on the last
+      // waypoint so the crew member still participates in floor collisions.
+      const angle = layout.spokes.reduce((best, v) =>
+        target.x * Math.sin(v) + target.z * Math.cos(v) > target.x * Math.sin(best) + target.z * Math.cos(best) ? v : best);
+      if (crew.some(other => other.fieldwork?.ride?.angle === angle)) {
+        a.state = "standing"; return true;
+      }
+      field.phase = "lift";
+      field.ride = liftPose(angle, next, a.deck, field.legs[0].deck, 0);
+      a.facing = angle + Math.PI;
+    }
+    a.route = []; a.routeIndex = 0;
+    if (field.ride) return true;
     if (field.afterTravel === "home") {
-      a.fieldwork = undefined; a.deckY = undefined; a.state = "standing"; a.pauseUntil = now + 6000;
+      a.fieldwork = undefined; a.state = "standing"; a.pauseUntil = now + 6000;
       return false;
     }
     const cabin = layout.cabins.find(c => c.id === field.cabinId)!;
@@ -240,7 +257,7 @@ export function advanceCrew(crew: MovingAgent[], layout: ShipLayout, now: number
     a.deck ??= seat.deck;
     const body = byId.get(a.id) || { id: a.id, position: worldPoint(a), radius: crewRadius(a), deck: a.deck };
     if (advanceHibernation(a, crew, layout, now, wallNow, dt, body, others)) continue;
-    if (advanceFieldwork(a, layout, now, dt, body, others)) continue;
+    if (advanceFieldwork(a, crew, layout, now, dt, body, others)) continue;
     const amenities = allAmenities.filter(c => c.deck === a.deck);
     body.position = moveCharacter(body, body.position, 0, others, true, layout);
     Object.assign(a, canvasPoint(body.position));

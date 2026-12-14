@@ -1,3 +1,4 @@
+import { liftVisible } from "./crewLift";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { useFrame } from "@react-three/fiber";
 import * as THREE from "three";
@@ -34,7 +35,8 @@ export const DuckCrewModel = memo(function DuckCrewModel({
     const moving = agent as MovingAgent | undefined, field = moving?.fieldwork;
     const sleep = moving?.sleepPose;
     const prank = moving?.kirbyPose, deck = moving?.deck ?? homeDeck;
-    group.current.visible = !!agent && !prank?.hidden && (visibleDeck === undefined || deck === visibleDeck || (field?.phase === "lift" && field.legs[0]?.deck === visibleDeck));
+    const ride = field?.ride;
+    group.current.visible = !!agent && !prank?.hidden && (ride ? liftVisible(ride, visibleDeck) : visibleDeck === undefined || deck === visibleDeck);
     if (!agent || prank?.hidden) return;
     const equipped = !!field && (field.geared || field.phase === "changing" && field.time > .65);
     animation.current.root.visible = !equipped || !construction;
@@ -44,7 +46,7 @@ export const DuckCrewModel = memo(function DuckCrewModel({
     const [x, , z] = toWorld(agent.x, agent.y), rate = 1 - Math.exp(-Math.min(delta, 0.1) * 12);
     // Motion already advances continuously; a second positional lerp could cut
     // across the collision-safe route and visually pass through another actor.
-    target.set(prank?.x ?? sleep?.x ?? x, (moving?.deckY ?? deck * DECK_STEP) + (prank?.y ?? sleep?.y ?? .08), prank?.z ?? sleep?.z ?? z); group.current.position.copy(target);
+    target.set(prank?.x ?? sleep?.x ?? ride?.x ?? x, (ride?.y ?? deck * DECK_STEP) + (prank?.y ?? sleep?.y ?? .08), prank?.z ?? sleep?.z ?? ride?.z ?? z); group.current.position.copy(target);
     group.current.userData.hibernation = moving?.hibernation;
     group.current.rotation.order = "YXZ"; group.current.rotation.x = sleep?.tilt ?? 0;
     group.current.scale.setScalar(AGENT_SCALE * (prank?.scale ?? 1)); group.current.rotation.z = prank?.tilt ?? 0;

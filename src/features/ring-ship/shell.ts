@@ -78,15 +78,19 @@ export function buildShell(layout: ShipLayout) {
     // The transit arms also have a rounded lower shell and transparent roof.
     b.add(corridor(angle,SHIP_CORRIDOR_START,layout.radius,Math.PI,TAU),'#d6e2e1');
     upper.push(corridor(angle,SHIP_CORRIDOR_START,layout.radius,0,Math.PI).toNonIndexed());
-    for (let r=4;r<layout.radius;r+=3) {
+    for (let r=SHIP_CORRIDOR_START + .35;r<layout.radius;r+=3) {
       const points=Array.from({length:17},(_,j)=>{
         const phi=j*Math.PI/16,x=(CORRIDOR_HALF_WIDTH+.04)*Math.cos(phi);
         return new THREE.Vector3(Math.cos(angle)*x+Math.sin(angle)*r,.12+1.22*Math.sin(phi),-Math.sin(angle)*x+Math.cos(angle)*r);
       });
       frames.push(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(points),16,.035,4,false).toNonIndexed());
     }
-    const inner = shipPoint(layout.rings[0].radius - 1, angle), hub=shipPoint(2.2,angle);
-    beam(b,new THREE.Vector3(hub.x,-4,hub.z),new THREE.Vector3(inner.x,-1.7,inner.z),.14,'#9eb3ba');
+    const inner = shipPoint(layout.rings[0].radius - 1, angle), hub=shipPoint(1.5,angle);
+    // Keep the lift shaft clear all the way down to the next deck.
+    for (const side of [-1, 1]) {
+      const dx = side * 1.48 * Math.cos(angle), dz = -side * 1.48 * Math.sin(angle);
+      beam(b,new THREE.Vector3(hub.x+dx,-4,hub.z+dz),new THREE.Vector3(inner.x+dx,-1.7,inner.z+dz),.1,'#9eb3ba');
+    }
   }
   // A real central spindle extends below the habitat deck.
   b.cylinder(2.25,7.4,[0,-3.1,0],'#ccd9da',32);

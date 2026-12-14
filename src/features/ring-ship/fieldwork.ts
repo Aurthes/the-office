@@ -1,4 +1,5 @@
-import { cabinAngle, routeBetweenCabins, shipPoint, SHARED_PROJECT_ID, type DeckIndex, type ShipCabin, type ShipLayout, type ShipPoint } from "./layout";
+import type { LiftPose } from "./crewLift";
+import { SHIP_CORRIDOR_START, cabinAngle, routeBetweenCabins, shipPoint, SHARED_PROJECT_ID, type DeckIndex, type ShipCabin, type ShipLayout, type ShipPoint } from "./layout";
 import { isWalkable, nearestWalkablePoint } from "./walkableSurface";
 import { workTargetText, type SiteTask } from "@/lib/office/fieldworkTask";
 import type { CollisionActor } from "./furnitureCollisions";
@@ -6,7 +7,7 @@ import type { CollisionActor } from "./furnitureCollisions";
 export type SiteAction = "travelling" | "changing" | "survey" | "blueprint" | "notes" | "measure" | "patrol" | "packing" | "returning" | "lift";
 export type FieldworkState = {
   cabinId: string; nextId: string | null; camp: ShipPoint; phase: SiteAction; time: number; cycle: number; geared: boolean;
-  legs: Array<{ deck: DeckIndex; points: ShipPoint[] }>; afterTravel: "changing" | "home"; liftFrom: DeckIndex;
+  legs: Array<{ deck: DeckIndex; points: ShipPoint[] }>; afterTravel: "changing" | "home"; ride?: LiftPose;
 };
 const ALIASES: Partial<Record<ShipCabin["kind"], string[]>> = {
   garden: ["rainforest", "rainforest habitat", "rainforesthabitat", "雨林", "热带雨林"],
@@ -72,7 +73,7 @@ export function siteJourney(layout: ShipLayout, position: ShipPoint, deck: DeckI
   const safe = (points: ShipPoint[], level: DeckIndex) => points.map(p => nearestWalkablePoint(p, layout, .4, level, undefined, actor));
   if (deck === destination.deck) return [{ deck, points: safe([...routeBetweenCabins(layout, { ring: ring.index, angle }, destination), target], deck) }];
   const spoke = [...layout.spokes].sort((a, b) => Math.abs(Math.atan2(Math.sin(a - angle), Math.cos(a - angle))) - Math.abs(Math.atan2(Math.sin(b - angle), Math.cos(b - angle))))[0];
-  const inner = shipPoint(layout.rings[0].radius, spoke), lift = shipPoint(3.8, spoke);
+  const inner = shipPoint(layout.rings[0].radius, spoke), lift = shipPoint(SHIP_CORRIDOR_START + .75, spoke);
   const entry = { ...destination, ring: 0 as const, deck };
   return [
     { deck, points: safe([...routeBetweenCabins(layout, { ring: ring.index, angle }, entry, spoke), inner, lift], deck) },

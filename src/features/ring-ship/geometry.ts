@@ -15,7 +15,7 @@ import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import type { GLTF } from "three/addons/loaders/GLTFLoader.js";
 import workstationModels from "@/features/retro-office/core/workstation-models.json";
 import { CHAIR_SEAT, DESK_SURFACE_HEIGHT, WORKSTATION_SCALE } from "@/features/retro-office/core/geometry";
-import { cabinAngle, CLONING_LAB_WIDTH, seatPosition, shipPoint, SHIP_AISLE_WIDTH, SHIP_CORRIDOR_START, SHIP_CORRIDOR_WIDTH, type ShipCabin, type ShipLayout, type ShipPoint } from "./layout";
+import { DECK_STEP, cabinAngle, CLONING_LAB_WIDTH, seatPosition, shipPoint, SHIP_AISLE_WIDTH, SHIP_CORRIDOR_START, SHIP_CORRIDOR_WIDTH, type ShipCabin, type ShipLayout, type ShipPoint } from "./layout";
 import { type ShipObject, type ShipObjectKind, type ShipObjectRange } from "./shipObjects";
 
 export const FURNITURE_MODELS = ["desk", "chairDesk", "pottedPlant", "plantSmall1", "loungeSofa", "tableRound", "kitchenCoffeeMachine", "kitchenCabinet", "bookcaseClosed", "lampRoundFloor", "kitchenFridgeSmall", "chairModernCushion", "tableCoffee", "table", "loungeDesignChair"] as const;
@@ -240,14 +240,23 @@ export function buildShipGeometry(layout: ShipLayout, models: ModelTemplates = {
   }
   b.cabin = undefined;
   // A low central reactor leaves inner cabins visible in the overhead view.
-  b.cylinder(3.5, 0.6, [0, -0.2, 0], HULL, 48);
+  b.cylinder(2.56, 0.6, [0, -0.2, 0], HULL, 48);
   b.cylinder(2.45, 1.3, [0, 0.65, 0], HULL, 32);
   b.cylinder(2.52, 0.12, [0, 1.2, 0], ORANGE, 48);
   b.cylinder(1.7, 0.2, [0, 1.45, 0], METAL, 40);
   b.cylinder(0.95, 0.15, [0, 1.59, 0], "#ffd189", 32, true);
-  b.sign(t("Central lift"), "", { x: 0, z: 2.7 }, 0, 2.7, "#e3b775");
+  b.sign(t("Central lift"), "", { x: 0, z: SHIP_CORRIDOR_START + 1.6 }, 0, 2.7, "#e3b775");
   for (const angle of layout.spokes) {
     const start = SHIP_CORRIDOR_START, end = layout.radius, p = shipPoint((start + end) / 2, angle);
+    // Guide rails span half a deck above and below each landing.
+    for (const side of [-1, 1]) {
+      const rail = shipPoint(start - 1.8, angle);
+      const x = rail.x + side * 1.1 * Math.cos(angle), z = rail.z - side * 1.1 * Math.sin(angle);
+      b.box([.14, DECK_STEP, .18], [x, 0, z], METAL, angle);
+      b.box([.06, DECK_STEP, .04], [x + .1 * Math.sin(angle), 0, z + .1 * Math.cos(angle)], ORANGE, angle, true);
+    }
+    const edge = shipPoint(start + .09, angle);
+    b.box([2.5, .03, .16], [edge.x, .045, edge.z], ORANGE, angle, true);
     b.box([SHIP_CORRIDOR_WIDTH, 0.22, end - start], [p.x, -0.08, p.z], HULL, angle);
     for (const side of [-1, 1]) {
       const offset = side * (SHIP_CORRIDOR_WIDTH / 2 - .035);

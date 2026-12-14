@@ -31,6 +31,7 @@ import { DEFAULT_ORBIT_SPEED } from "@/lib/studio/experience";
 import { shipCameraPose } from "./cameraPose";
 import { buildShell } from "./shell";
 import { createShipShadowSchedule } from "./shipShadows";
+import { CrewLift } from "./CrewLiftCar";
 import { LiftEntry, LiftJourney, LiftOverlay, type LiftTrip } from "./ShipLift";
 import { ReturnPodBay, ReturnPodJourney, type ReturnFlight } from "./ReturnPodBay";
 import { CloningLab, type CloneFlight } from "./CloningLab";
@@ -319,7 +320,8 @@ function Crew({ agents, layout, focus, onOpen, lookupRef, chatAgentId, companion
     advanceCrew(crew, layout, performance.now(), delta, chatAgentId, [...companionsRef.current.values()].map(companionBody));
     crew.forEach((a, i) => { if (a.deck !== prior[i]) onDeckChange(a.id, a.deck); });
   }, -1);
-  return <>{agents.map(agent => {
+  return <>{layout.spokes.map(angle => <CrewLift key={angle} angle={angle} crew={agentsRef} visibleDeck={visibleDeck} />)}
+  {agents.map(agent => {
     const seat = layout.seats[agent.id]; if (!seat) return null;
     return <group key={agent.id}>
       <DuckCrewModel agentId={agent.id} appearance={agent.avatarProfile?.duck} constructionWorker={agent.constructionWorker} homeDeck={seat.deck} visibleDeck={visibleDeck}
@@ -353,7 +355,7 @@ function CrewLabel({ agent, lookupRef, placement, expanded, onOpen, deck, visibl
     // Identity is always shown for every placed crew member. Alert state only
     // adds a marker/details; it must never decide whether a name exists.
     const moving = value as MovingAgent | undefined, actualDeck = moving?.deck ?? deck;
-    ref.current.visible = !!value && !moving?.kirbyPose && actualDeck === visibleDeck;
+    ref.current.visible = !!value && !moving?.kirbyPose && !moving?.fieldwork?.ride && actualDeck === visibleDeck;
     if (leaderLine.current) leaderLine.current.visible = ref.current.visible;
     if (!value || !ref.current.visible) return;
     const field = moving?.fieldwork, visit = moving?.breakVisit;
@@ -374,7 +376,7 @@ function CrewLabel({ agent, lookupRef, placement, expanded, onOpen, deck, visibl
     const zoom = state.camera.zoom;
     const seatedLift = value.state === "sitting" ? Math.max(0, (visit ? BREAK_ROOM.seatHeight : value.workstation?.seatHeight ?? .4) - .08 - .065 * AGENT_SCALE) : 0;
     const headY = moving?.sleepPose ? moving.sleepPose.y + 1.2 - Math.abs(Math.sin(moving.sleepPose.tilt)) * .6 : .16 + (moving?.fieldwork?.geared ? .75 : headwear === "none" ? .65 : .72 + Math.max(0, eyeHeight - 1) * .3) * bodyHeight * AGENT_SCALE + seatedLift;
-    vectors.anchor.set(p.x, headY + (moving?.deckY ?? actualDeck * DECK_STEP), p.z);
+    vectors.anchor.set(p.x, headY + actualDeck * DECK_STEP, p.z);
     vectors.projected.copy(vectors.anchor).project(state.camera);
     const x = (vectors.projected.x + 1) * state.size.width / 2 - width / 2;
     const y = (1 - vectors.projected.y) * state.size.height / 2 - height - 6;

@@ -8,7 +8,7 @@ export type RingIndex = 0 | 1 | 2;
 export type DeckIndex = 0 | 1 | 2;
 export const DECKS = [0, 1, 2] as const;
 export const DECK_STEP = 10;
-export const SHIP_CORRIDOR_START = 3.2;
+export const SHIP_CORRIDOR_START = 4.45;
 // Leave room for opposing crew and companions to pass with collision enabled.
 export const SHIP_CORRIDOR_WIDTH = 3.2;
 // Two maximum-size crew members, with room to pass rather than squeeze.
