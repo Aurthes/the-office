@@ -34,4 +34,5 @@ Run the attribution, transcript, native queue and backend prompt tests with
 
 ```sh
 NODE_ENV=test npm test -- --run tests/unit/{officeReplyContext,sessionTranscript,sessionMessageLocation,nativeAgentQueue,codexOfficeRuntime,antigravityPromptDedup,officePromptOptimization}.test.ts
+NODE_ENV=test node scripts/check-office-codex.mjs --codex "$PWD/node_modules/.bin/codex" --attribution-only
 ```

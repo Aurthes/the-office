@@ -146,6 +146,22 @@ try {
     await checkNativeRouting({ client, workspace, restart: async () => { await stop(); return start(); },
       setModelFixture: value => { modelFixture = value; }, check,
       until: async (predicate, label) => { const end=Date.now()+15000; while (!await predicate()) { if (Date.now()>end) throw new Error(label); await pause(10); } } });
+  } else if (process.argv.includes("--attribution-only")) {
+    const { threadId } = await client.call("session.create", { name: "Attribution", workspace, requestId: "new" });
+    const row = () => JSON.parse(fs.readFileSync(path.join(data, "office.json"))).sessions.find(r => r.id === threadId);
+    let nativeId;
+    for (const message of ["First source", "After restart"]) {
+      if (nativeId) { await stop(); client = await start(); }
+      const turn = await client.call("session.send", { threadId, message, requestId: message.replace(" ", "-") });
+      await until(() => row().completionKey === turn.turnId, "Source reply did not finish");
+      const reply = (await client.call("session.history", { threadId })).messages.find(m => m.turnId === turn.turnId && m.role === "assistant");
+      check(message + " automatic attribution", reply.replyContext.questions[0].sources[0].excerpt === message && !reply.replyContext.taskId);
+      if (nativeId) check("native identity survives restart", nativeId === row().codexThreadId);
+      nativeId = row().codexThreadId;
+      check("native identity available", Boolean(nativeId));
+    }
+    check("no Q workflow, catalog entry or injected history", !/Office question workflow|question_context|Current Office question context|knownQuestions/.test(JSON.stringify(payloads)));
+    check("foreign state untouched", JSON.stringify(sourceSnapshot()) === sourceBefore);
   } else if (process.argv.includes("--delegation-only")) {
     client = await checkOfficeDelegation({ client, restart: async () => { await stop(); return start(); }, workspace, stateDirectory: path.join(root, "studio"), data, fs, path, setModelFixture: value => { modelFixture = value; }, payloads, check });
     check("foreign state untouched", JSON.stringify(sourceSnapshot()) === sourceBefore);

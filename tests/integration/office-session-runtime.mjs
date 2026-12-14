@@ -14,7 +14,7 @@ import { WebSocket } from "ws";
 const require = createRequire(import.meta.url);
 const allCapabilities = { send: true, queue: true, stop: true, approvals: true, schedules: true };
 
-function fixture({ publish, taskScope, provider }) {
+function fixture({ publish, taskScope, provider, replyContext }) {
   const sessions = new Map(), receipts = new Map();
   const read = id => {
     if (!sessions.has(id)) sessions.set(id, { items: [], version: 1, activeTurnId: null, historyEpoch: "initial", turnKnown: true, stopped: false });
@@ -22,6 +22,7 @@ function fixture({ publish, taskScope, provider }) {
   };
   const add = (id, item) => {
     const state = read(id);
+    replyContext.record(id, item);
     state.items.push({ ...item, version: ++state.version, status: "completed" });
     publish({ type: "sessionChanged", threadId: id });
   };

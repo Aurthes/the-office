@@ -67,7 +67,7 @@ try {
   await assert.rejects(client.call('session.refresh.from', {actorId:ordinary,startUID:'original',requestId:'uncertain',decision:'uncertain'}), /uncertain/);
   const definition = tools.find(tool => tool.name === 'session_refresh_from');
   assert(definition.inputSchema.required.includes('startUID'));
-  const toolResult = await handle({method:'tools/call',params:{name:'session_refresh_from',arguments:{actorId:ordinary,startUID:'original',requestId:'ordinary-refresh',decision:'new-topic'}}},{call:client.call});
+  const toolResult = await handle({method:'tools/call',params:{name:'session_refresh_from',arguments:{actorId:ordinary,startUID:'original',requestId:'ordinary-refresh',decision:'new-topic'}}},{call:client.call,meter:{enabled:false}});
   assert.equal(toolResult.isError,undefined);assert.equal(JSON.parse(toolResult.content[0].text).status,'waiting');
   assert.equal((await client.call('session.send',{threadId:ordinary,message:'Synthetic later fragment',requestId:'held-human'})).status,'queued');
   await client.call('session.send',{actorId:sender,threadId:ordinary,message:'Synthetic Agent fragment',requestId:'held-agent'});

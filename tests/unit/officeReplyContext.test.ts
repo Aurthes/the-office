@@ -352,7 +352,7 @@ it("keeps historical records out of dispatch bindings", async () => {
   context.record("head", user("u-next", "What is next?", "t-next"));
 
   expect(context.dispatchBinding("head")).not.toHaveProperty("knownQuestions");
-  expect(context.state("head").knownQuestions.map((q:any)=>q.id)).toEqual(expect.arrayContaining([...opened,dupId]));
+  expect(context.state("head").knownQuestions.map((q: { id: string }) => q.id)).toEqual(expect.arrayContaining([...opened,dupId]));
   // Explicit discovery state still retains up to 12 known Qs.
   expect(context.state("head").knownQuestions.length).toBeGreaterThan(3);
 });

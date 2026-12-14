@@ -234,7 +234,7 @@ function publishRuntimeFact(fact) {
 // The adapter samples task identity at dispatch, before awaiting its reply.
 const taskScope = id => todos.context(id);
 function openSelectedRuntime(provider) {
-  if (createRuntime) return createRuntime({ publish: publishRuntimeFact, taskScope, provider });
+  if (createRuntime) return createRuntime({ publish: publishRuntimeFact, taskScope, provider, replyContext });
   if (provider === "antigravity") {
     const { AntigravitySessionRuntime } = require("./antigravity-session-runtime");
     return new AntigravitySessionRuntime({ command: process.env.CLAW3D_OFFICE_AGY_BIN, directory, store,
