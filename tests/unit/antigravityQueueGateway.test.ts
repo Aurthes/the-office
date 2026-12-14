@@ -74,13 +74,19 @@ rl.on("line", line => {
   }
   if (frame.method === "session/prompt") {
     pending.push({ id: frame.id });
+    if (JSON.stringify(frame.params.prompt).includes("Confirm delegated work")) {
+      console.log(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: {
+        sessionId: frame.params.sessionId,
+        update: { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Working" } },
+      } }));
+    }
     return;
   }
   console.log(JSON.stringify({ jsonrpc: "2.0", id: frame.id, result: {} }));
 });
 `;
 
-it("wires Antigravity queueMode settings and busy Queue vs Steer through codex-office-gateway RPC", async () => {
+it.each(["queue and steer", "phase timing"])("wires Antigravity %s through the Gateway", async scenario => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "t384-agy-gw-"));
   dirs.push(root);
   const agyBin = path.join(root, "fake-agy");
@@ -129,6 +135,23 @@ it("wires Antigravity queueMode settings and busy Queue vs Steer through codex-o
     const created = await client.call("session.create", { name: "AGY Worker", workspace: root, requestId: "create-agy" });
     const threadId = created.threadId;
 
+    if (scenario === "phase timing") {
+      const actorId = head.threadId;
+      const { todo } = await client.call("todo.create", { actorId, ownerId: actorId, requestId: "task",
+        title: "Automatic timer", executionMode: "phases", phases: [{ title: "Verify", assigneeId: actorId }] });
+      const id = todo.id, phaseId = todo.phases[0].id;
+      await client.call("todo.delegate", { id, phaseId, actorId, revision: todo.revision, assigneeId: threadId,
+        instructions: "Confirm delegated work", requestId: "delegate" });
+      const read = async () => (await client.call("todo.get", { id })).todo;
+      await vi.waitFor(async () => expect((await read()).phases[0].execution?.agentId).toBe(threadId), { timeout: 3000 });
+      const running = await read();
+      const handoffId = running.delegations[0].id;
+      expect(running.phases[0]).toMatchObject({ status: "running", startedAt: expect.any(Number), handoffId });
+      await client.call("todo.submit", { actorId: threadId, id, phaseId, handoffId, revision: running.revision,
+        report: "Verified", requestId: "report" });
+      expect((await read()).phases[0]).toMatchObject({ status: "review", startedAt: null });
+      return;
+    }
     const provider = "antigravity";
     const leadership = { model: "gemini-4-neon", effort: "high" };
     const others = { model: "gemini-4-neon", effort: "medium" };

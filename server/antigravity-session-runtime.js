@@ -1331,7 +1331,7 @@ class AntigravitySessionRuntime {
     // queue ID, original-message ID or reconnect receipt is invented.
     return { status: "accepted", turnId: turn.id };
   }
-  confirm(row, turn, operation) {
+  confirm(row, turn, operation, live = false) {
     if (!operation || operation.confirmed || !operation.binding) return;
     operation.confirmed = true;
     operation.runtimeDispatch?.onAccepted?.({ turnId: turn.id });
@@ -1342,7 +1342,7 @@ class AntigravitySessionRuntime {
       operation.input.version = ++state.version;
       try { this.save(state); } catch {}
       this.publish({ type: "sessionChanged", threadId: row.id });
-      this.publish({ type: "deliveryObserved", threadId: row.id, requestId: operation.requestId, startsTurn: operation.order === 1 && !turn.stopped, receipt: { turnId: turn.id } });
+      this.publish({ type: "deliveryObserved", threadId: row.id, requestId: operation.requestId, startsTurn: live && operation.order === 1 && !turn.stopped, receipt: { turnId: turn.id } });
     } else {
       delete operation.input.delivery;
       operation.input.version = ++state.version;
@@ -1360,7 +1360,7 @@ class AntigravitySessionRuntime {
     operation.confirm?.({ status: "started", turnId: turn.id });
   }
   confirmSingle(row, turn) {
-    if (turn.sequence === 1) this.confirm(row, turn, turn.pending.values().next().value);
+    if (turn.sequence === 1) this.confirm(row, turn, turn.pending.values().next().value, true);
   }
   finish(row, state, turn) {
     const reason = turn.latest?.reason;

@@ -15,7 +15,7 @@ afterEach(() => {
 });
 
 describe("Antigravity inbox message deduplication", () => {
-  it("hides unconfirmed inbox items until the first live ACP frame, then publishes clientId + deliveryObserved immediately while the turn is still running", async () => {
+  it.each(["live", "cancelled", "end_turn"])("confirms inbox delivery once and distinguishes work from terminal-only receipts (%s)", async outcome => {
     const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "agy-inbox-dedup-")));
     cleanups.push(() => fs.rmSync(dir, { recursive: true, force: true }));
 
@@ -77,6 +77,15 @@ describe("Antigravity inbox message deduplication", () => {
     expect(runtime.snapshot(row.id, 0).items).toHaveLength(0);
     expect(runtime.history(row.id).messages).toHaveLength(0);
     expect(published.some(fact => fact.type === "deliveryObserved")).toBe(false);
+
+    if (outcome !== "live") {
+      resolvePrompt({ stopReason: outcome });
+      await promptPromise;
+      expect(published.filter(fact => fact.type === "deliveryObserved")).toEqual([
+        expect.objectContaining({ startsTurn: false, requestId: batchId }),
+      ]);
+      return;
+    }
 
     // First live ACP frame arrives (e.g. agent starts thinking/working while turn is still running).
     runtime.frame({

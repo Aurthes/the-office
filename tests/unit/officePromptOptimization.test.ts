@@ -74,6 +74,7 @@ describe("static workflow compression and role scoping", () => {
       expect(Buffer.byteLength(body)).toBeLessThan(title === "Head" ? 4200 : 3400);
       expect(body).toContain("todo_get brief:true");
       expect(body).toContain("startFirst:true");
+      expect(body).toContain("Start only if untimed");
       expect(body).toContain("Never wait, poll, ping or schedule checks for teammates");
       expect(body).toContain("Read full evidence for review");
     }

@@ -526,7 +526,7 @@ class OfficeTodos {
     // confirmed turn in the same write so a late terminal event cannot
     // stop a different clock. Never trust a turn ID in an MCP argument.
     return this.changePhase({ id: taskId, phaseId, handoffId, revision: context.notice.revision,
-      actorId: recipient, activityId: member.id, notice: true }, "start", turnId);
+      source: "system", activityId: member.id, notice: true }, "start", turnId);
   }
   changePhase(input, action, confirmedTurnId) {
     const previous = this.raw(input.id);

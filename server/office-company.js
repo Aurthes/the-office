@@ -23,7 +23,7 @@ const COMPANY_MANAGER_WORKFLOW = " Delegation: delegationMode is a default (self
 const WORKFLOW = `${WORKER_WORKFLOW}${COMPANY_MANAGER_WORKFLOW}`;
 
 const TASK_WORKFLOW = "Office task workflow: actionable work only. No card for questions, status or lookups. Check delegatedTasks. " + TASK_CARD_GUIDANCE +
-  " Start timing before work (startFirst:true on own creation). Pause if blocked or waiting. Use actorId, phaseId and exact handoffId when active. Preserve legacy scope. Use todo_complete only for verified self-owned work without a separate acceptance manager. " + TASK_PROGRESS_GUIDANCE +
+  " Use startFirst:true on creation. Delegated phases can auto-start on confirmed turns. Start only if untimed. Pause if blocked or waiting. Use actorId, phaseId and exact handoffId when active. Preserve legacy scope. Use todo_complete only for verified self-owned work without a separate acceptance manager. " + TASK_PROGRESS_GUIDANCE +
   " Reuse latest receipts or notice.revision. Check returned conflict state before retrying. Use todo_get brief:true with phaseId for missing state. Read full evidence for review and verify before acceptance. Never edit board files.\n" + HOT_MCP_SIGNATURES;
 
 function isLeadershipRole(titleOrOptions) {

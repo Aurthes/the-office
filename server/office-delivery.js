@@ -285,16 +285,16 @@ class OfficeDelivery {
         continue;
       }
       if (member.taskId) {
-        this.update(member, batch.state, batch.error);
         // Only a fresh, unambiguous native start can open a clock. Recovery
         // and receipt reconciliation settle transport without replaying work.
-        if (liveTurnId && acceptedNotice && batch.members.length === 1 && current.hash === member.hash &&
-            ["sending", "queued"].includes(current.state) && !this.closed && !this.stopping()) {
+        const liveStart = liveTurnId && acceptedNotice && batch.members.length === 1 &&
+          current.hash === member.hash && ["sending", "queued"].includes(current.state);
+        this.update(member, batch.state, batch.error);
+        if (liveStart && !this.closed && !this.stopping()) {
           try { this.onWorkTurn?.(member, liveTurnId); }
           catch (error) { console.warn("Phase timer did not start:", error.message); }
         }
-      }
-      else Object.assign(current, { state: batch.state, batchId: batch.id, result: batch.result, error: batch.error });
+      } else Object.assign(current, { state: batch.state, batchId: batch.id, result: batch.result, error: batch.error });
     }
     if (["queued", "sent"].includes(batch.state)) this.data.waits = (this.data.waits || []).filter(wait => !batch.members.some(member => member.id === wait.sourceUID));
     batch.appliedState = batch.state;
