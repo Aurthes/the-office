@@ -192,3 +192,19 @@ it("makes space for the new L1 room when the saved main deck is full", () => {
   expect(upgraded.allocation.monitorRoom).toEqual(legacy.monitorRoom);
   expect(upgraded.allocation.cloningRoom).toEqual(legacy.cloningRoom);
 });
+
+it("uses an existing main bay for Infra and keeps multi-bay overflow on other decks", () => {
+  const small = roster([7]);
+  small.projects[0].name = "Infra";
+  const saved = buildShipLayout(small).allocation;
+  saved.projects.p0.deck = 2;
+  const moved = buildShipLayout(small, saved);
+  expect(moved.allocation.sectors).toBe(saved.sectors);
+  expect(moved.allocation.projects.p0.deck).toBe(0);
+  const crowded = roster([17]);
+  crowded.projects[0].name = "Infra";
+  const overflow = buildShipLayout(crowded, moved.allocation);
+  expect(overflow.allocation.projects.p0).toMatchObject({ deck: 1, span: 3 });
+  checkSeats(overflow, 17);
+  expect(buildShipLayout(crowded, overflow.allocation).allocation).toEqual(overflow.allocation);
+});

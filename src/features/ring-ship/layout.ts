@@ -155,8 +155,26 @@ export function buildShipLayout(roster: CompanyRoster, previous?: ShipAllocation
       }
       if (!assigned) { complete = false; break; }
     }
-    if (complete) break;
-    sectors += 1;
+    if (!complete) { sectors += 1; continue; }
+
+    // Place Infra after everyone else so a saved upper-deck office cannot
+    // displace a main-deck tenant. Multi-bay teams keep normal deck overflow.
+    const infra = groups.find(group => group.name === "Infra" && group.agentIds.length > 0);
+    if (infra && assignments[infra.id].deck !== 0 && assignments[infra.id].span === 1) {
+      const firstRing = desiredRing(infra.agentIds.length);
+      for (const ring of [0, 1, 2] as const) {
+        if (ring < firstRing) continue;
+        // Only extend the outer ring's search by one bay. The bar tracks the
+        // last inner bay, so the new outer slot is always available.
+        const limit = ring === 2 ? sectors + 1 : sectors;
+        const slot = Array.from({ length: limit }, (_, i) => i).find(i => !occupied[0][ring].has(i));
+        if (slot === undefined) continue;
+        assignments[infra.id] = { deck: 0, ring, slot, span: 1 };
+        if (slot === sectors) sectors += 1;
+        break;
+      }
+    }
+    break;
   }
   const allocation: ShipAllocation = { version: 1, sectors, projects: assignments!, serverRoom, breakRoom };
   const rings: ShipRing[] = RING_RADII.map((r, index) => ({ index: index as RingIndex, radius: r * sectors / BASE_SECTORS, depth: RING_DEPTHS[index], capacity: RING_CAPACITIES[index] }));
