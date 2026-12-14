@@ -30,7 +30,7 @@ remains outside the selected product scope unless that decision is explicitly
 revisited. Test uncertain behavior on disposable data; never repair App databases
 or caches to make an experiment pass.
 
-Do not modify the OpenClaw source code. When the user asks for changes, they are asking for changes to this app. Your solutions should be applied to this app but to understand the full context of implementing your solution, you will need to search through OpenClaw's source code.
+Do not modify the OpenClaw source code. When the user asks for changes, they are asking for changes to this app. Consult OpenClaw source only when a change depends on OpenClaw behavior or interfaces.
 
 If you use local private overlay instructions, keep them outside the repository and do not commit them here.
 
