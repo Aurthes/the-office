@@ -316,7 +316,7 @@ it.each([false, true])("rechecks Stop at the real Store native boundary after co
   const f = fixture(), h = nativeHarness(f), gate = deferred(), entered = deferred(), original = h.client.call.getMockImplementation()!;
   h.client.call.mockImplementation(async (method, params) => { if (method === "thread/inject_items") { entered.resolve(); await gate.promise; } return original(method, params); });
   const store = new CodexOfficeStore(f.root, h.client); store.data.sessions = [f.row];
-  store.sessionFolders = () => ["/work"]; store.contextPacket = () => ({ contextText: "fixture context", questionText: "fixture Q", contextHash: "context", questionHash: "q" });
+  store.sessionFolders = () => ["/work"]; store.project = () => ({ name: "Test project" });
   store.refreshFence = () => f.refresh.held(f.row.id); store.refreshDispatchAllowed = (id: string, requestId: string) => f.refresh.sendAllowed(id, requestId);
   h.real.client = store; h.real.options.usageMetadata = true;
   await f.buffer.request(f.input); if (heldHuman) await f.buffer.queueUser(f.row.id, "held body", "held-before-stop", [], { userSend: {} });
@@ -367,7 +367,7 @@ it.each(["prepare", "store"])("keeps selected inbox definitely pending and origi
     const original = h.client.call.getMockImplementation()!;
     h.client.call.mockImplementation(async (method, params) => { if (method === "thread/inject_items") { entered.resolve(); await gate.promise; } return original(method, params); });
     const store = new CodexOfficeStore(f.root, h.client); store.data.sessions = [f.row]; store.sessionFolders = () => ["/work"];
-    store.contextPacket = () => ({ contextText: "fixture", questionText: "Q", contextHash: "context", questionHash: "q" });
+    store.project = () => ({ name: "Test project" });
     store.refreshFence = () => f.refresh.held(f.row.id); store.refreshDispatchAllowed = (id: string, requestId: string) => f.refresh.sendAllowed(id, requestId);
     h.real.client = store; h.real.options.usageMetadata = true;
   }

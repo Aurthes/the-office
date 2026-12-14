@@ -37,7 +37,7 @@ function clipPhaseNote(notes, maxChars = DEFAULT_MAX_PHASE_NOTE_CHARS) {
 }
 function isUrgentContinuationTask(task) {
   if (Array.isArray(task?.waitingFor) && task.waitingFor.length > 0) return true;
-  return Array.isArray(task?.phases) && task.phases.some(p => p?.status === "running");
+  return Array.isArray(task?.phases) && task.phases.some(p => p?.status === "running" || p?.status === "review");
 }
 function compactContinuation(value, { isTaskActive, maxPhaseNoteChars = DEFAULT_MAX_PHASE_NOTE_CHARS, maxTasks = DEFAULT_MAX_CONTINUATION_TASKS } = {}) {
   if (!value) return value;
@@ -47,9 +47,12 @@ function compactContinuation(value, { isTaskActive, maxPhaseNoteChars = DEFAULT_
     catch { return true; }
   };
   const filtered = filterTasks ? value.tasks.filter(t => safeIsTaskActive(t.taskId)) : value.tasks;
-  const capped = Number.isFinite(maxTasks) && maxTasks > 0 && filtered.length > maxTasks
-    ? [...filtered.filter(isUrgentContinuationTask), ...filtered.filter(t => !isUrgentContinuationTask(t))].slice(0, maxTasks)
-    : filtered;
+  // A refresh must not drop live handoffs to meet the background task budget.
+  let capped = filtered;
+  if (Number.isFinite(maxTasks) && maxTasks > 0 && filtered.length > maxTasks) {
+    const urgent = filtered.filter(isUrgentContinuationTask);
+    capped = urgent.concat(filtered.filter(t => !isUrgentContinuationTask(t)).slice(0, Math.max(0, maxTasks - urgent.length)));
+  }
   const omittedTasks = filtered.length - capped.length;
   const tasks = capped.map(t => ({
     taskId: t.taskId,
@@ -126,15 +129,16 @@ class AgentStates {
     catch (error) { fail(error.status === 409 ? 409 : 503, "Task continuation was not saved. The original conversation is retained."); }
     return this.read(id);
   }
+  // Refresh uses its guarded snapshot. A normal turn projects the latest read.
+  modelContext(state) {
+    const compacted = compactContinuation(state.continuation, { isTaskActive: this.isTaskActive });
+    const out = { status: "available", ...state };
+    if (compacted) out.continuation = compacted;
+    else delete out.continuation;
+    return out;
+  }
   context(id) {
-    try {
-      const state = this.read(id);
-      const compacted = state.continuation ? compactContinuation(state.continuation, { isTaskActive: this.isTaskActive }) : null;
-      const out = { status: "available", ...state };
-      if (compacted) out.continuation = compacted;
-      else delete out.continuation;
-      return out;
-    }
+    try { return this.modelContext(this.read(id)); }
     catch { return { id, status: "unavailable", message: "Agent State could not be read. Do not assume a saved memory exists." }; }
   }
 }
