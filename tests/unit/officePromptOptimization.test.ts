@@ -734,6 +734,27 @@ describe("Codex role-scoped workflow instructions and zero duplication", () => {
     expect(common + skill).not.toMatch(/get 1 quick peer review|after 2 rework rounds|invoke quorum/i);
   });
 
+  it("keeps detailed job and test rules available without loading them for every handoff", () => {
+    const root = new URL("../../server/codex-skills/office-collaboration/", import.meta.url);
+    const skill = readFileSync(new URL("SKILL.md", root), "utf8");
+    expect(CODEX_SKILL_POINTER).toContain("only for unresolved");
+    expect(skill).not.toMatch(/Heads\/Managers: read|now\+D\/2|unit<=10ms/);
+    expect(skill).toContain("Stop holds delivery");
+    expect(skill).toContain("Never poll");
+    for (const [name, rules] of [
+      ["test-budgets", ["unit<=10ms", "perf<=100ms", "stress<=1s"]],
+      ["background-work", ["now+D/2", "schedule_list", "healthy jobs"]],
+      ["department-head", ["critical assumption", "failure path"]],
+      ["worker-replies", ["todo_submit", "Never poll"]],
+    ] as const) {
+      const ref = "references/" + name + ".md";
+      expect(skill).toContain(ref);
+      const guide = readFileSync(new URL(ref, root), "utf8");
+      expect(guide.trim().length).toBeGreaterThan(0);
+      for (const rule of rules) expect(guide).toContain(rule);
+    }
+  });
+
   it.each(["Worker", "Head"])("preserves an already bound %s conversation without replaying static guidance", async title => {
     const f = createStoreFixture();
     Object.assign(f.row, { contextThreadId: "native-1", developerInstructionsThreadId: "native-1" });
