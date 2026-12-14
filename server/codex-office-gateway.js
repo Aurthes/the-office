@@ -1088,9 +1088,10 @@ wss.on("connection", (ws, req) => {
       // not sent. Unknown replies and the durable saved-send path stay as-is.
       const unsent = frame.method === "session.send" && !Object.hasOwn(frame.params || {}, "actorId") &&
         error.nativeDispatchPrevented === true;
-      const code = unsent ? "SESSION_SEND_NOT_DISPATCHED" :
+      const conflict = error.code === "TODO_REVISION_CONFLICT" && error.current;
+      const code = conflict ? error.code : unsent ? "SESSION_SEND_NOT_DISPATCHED" :
         ["SESSION_REFRESHING", "SESSION_REFRESH_CANCELLED", "SESSION_REFRESH_INVALID", "SESSION_VERSION_CHANGED", "RUNTIME_FEATURE_UNAVAILABLE", "AI_USAGE_TARGET_CHANGED", "INVALID_PARAMS", "USER_SEND_CONFLICT", "USER_INPUT_UNCONFIRMED", "USER_SEND_NOT_SAVED"].includes(error.code) ? error.code : "UNAVAILABLE";
-      send({ type: "res", id: frame.id, ok: false, error: { code, message: error.message } });
+      send({ type: "res", id: frame.id, ok: false, error: { code, message: error.message, ...(conflict ? { current: conflict } : {}) } });
     }
   });
   ws.on("close", () => { clients.delete(ws); voice.disconnected(ws); stream.disconnected(ws); terminal.disconnected(ws); }); ws.on("error", () => { clients.delete(ws); voice.disconnected(ws); stream.disconnected(ws); terminal.disconnected(ws); });

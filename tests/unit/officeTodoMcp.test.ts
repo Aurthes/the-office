@@ -173,7 +173,12 @@ describe("compact model-facing Office information", () => {
     expect(todos.get({ id }).todo.phases[0].assigneeId).toBe("bob");
     await expect(call("todo_edit", { id, revision: 1, actorId: "alice", documentation: "Stale" })).rejects.toThrow(/changed/);
     const history = await call("todo_get", { id, includeHistory: true });
-    expect(history).toEqual(todos.get({ id }));
+    const stored = todos.get({ id });
+    expect(stored.todo.delegations[0].replyContext).toMatchObject({ taskId: id, phaseId: phaseIds[0] });
+    const expected = structuredClone(stored);
+    delete expected.todo.replyContext;
+    for (const handoff of expected.todo.delegations) delete handoff.replyContext;
+    expect(history).toEqual(expected);
     expect(history.todo.delegations[0].report).toBe("Nested result verified");
     expect(history.todo.delegations[1].report).toBe("Behavior verified; artifact: result.json");
     expect(history.todo.events.length).toBeGreaterThan(5);

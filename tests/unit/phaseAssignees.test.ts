@@ -780,3 +780,88 @@ it("records the Owner when previously unassigned work gains an executor, and a d
   f.advance(500); await f.runtime.submit(f.input(f.pa, f.a, { report: "A independently delivered" })); await f.settle();
   expect(f.phase(f.pb)).toEqual(other);
 });
+
+describe("phase conflicts returned through MCP", () => {
+  const { handle } = require("../../server/office-todo-mcp");
+  function bridge(f: Awaited<ReturnType<typeof fixture>>) {
+    const call = vi.fn((method: string, input: Record<string, unknown>) => {
+      if (method === "todo.start") return f.todos.change(input, "start");
+      if (method === "todo.submit") return f.runtime.submit(input);
+      throw new Error("Unexpected extra call " + method);
+    });
+    const run = async (name: string, args: object) => {
+      const result = await handle({ method: "tools/call", params: { name, arguments: args } }, { call, verify: null });
+      expect(result.isError).toBe(true);
+      return result.content[0].text;
+    };
+    return { run, call };
+  }
+
+  it("returns only the requested phase on a preflight rejection, then accepts an explicit correction once", async () => {
+    const f = await fixture();
+    await f.delegate(f.pa, f.a);
+    const { run, call } = bridge(f);
+    const handoffId = f.entry(f.pa).id;
+    const stale = f.input(f.pa, f.a, { handoffId, report: "Private report", revision: 0 });
+    const snapshot = structuredClone(f.todos.raw(f.task.id));
+    const error = JSON.parse(await run("todo_submit", stale));
+    expect(call).toHaveBeenCalledTimes(1);
+    expect(error).toEqual({ code: "TODO_REVISION_CONFLICT", attempt: "rejected_before_write", current: {
+      id: f.task.id, revision: snapshot.revision, archived: false, phaseId: f.pa, phaseStatus: "running",
+      timing: true, handlingAgentId: f.a, managerId: f.owner, handoffId, handoffState: "working",
+    } });
+    expect(f.todos.raw(f.task.id)).toEqual(snapshot);
+    expect(f.store.data.requests[stale.requestId]).toBeUndefined();
+    expect(f.send).toHaveBeenCalledTimes(1);
+    const corrected = { ...stale, revision: error.current.revision };
+    const receipt = await f.runtime.submit(corrected);
+    await f.settle();
+    expect(await f.runtime.submit(corrected)).toEqual(receipt);
+    expect(f.send).toHaveBeenCalledTimes(2);
+    expect(await run("todo_submit", stale)).toMatch(/^Operation ID conflict$/);
+  });
+
+  it("withholds phase details from outsiders, missing and superseded handoffs", async () => {
+    const f = await fixture();
+    const { run } = bridge(f);
+    const old = f.input(f.pa, f.a, { revision: 0, report: "test" });
+    expect(JSON.parse(await run("todo_submit", old)).current).toMatchObject({ phaseId: f.pa, handoffId: null });
+    await f.delegate(f.pa, f.a);
+    const prior = f.entry(f.pa).id;
+    await f.runtime.recall(f.input(f.pa, f.owner, { handoffId: prior, reason: "new assignment" }));
+    await f.delegate(f.pa, f.a);
+    const snapshot = structuredClone(f.todos.raw(f.task.id));
+    const handoffId = f.entry(f.pa).id;
+    for (const fields of [{}, { handoffId: prior }, { handoffId, actorId: f.b }, { handoffId, phaseId: f.pb }]) {
+      expect(await run("todo_submit", { ...old, ...fields })).toBe("This to-do changed. Refresh it before saving");
+    }
+    for (const fields of [{ actorId: f.b }, { actorId: "" }, { phaseId: f.pb }, { handoffId: prior }]) {
+      expect(await run("todo_start", { ...old, ...fields })).toBe("This to-do changed. Refresh it before saving");
+    }
+    expect(f.todos.raw(f.task.id)).toEqual(snapshot);
+    expect(f.send).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps a post-reservation race and an uncertain delivery out of the preflight channel", async () => {
+    const f = await fixture();
+    await f.delegate(f.pa, f.a);
+    const { run, call } = bridge(f);
+    const report = f.input(f.pa, f.a, { handoffId: f.entry(f.pa).id, report: "ready" });
+    const pending = run("todo_submit", report);
+    f.todos.change(f.input(f.pb, f.owner, { documentation: "concurrent edit" }), "edit");
+    expect(await pending).toBe("This to-do changed. Refresh it before saving");
+    expect(f.store.data.requests[report.requestId]).toBeDefined();
+    expect(f.entry(f.pa).state).toBe("working");
+    expect(f.send).toHaveBeenCalledTimes(1);
+    call.mockImplementationOnce(async (_method, args) => {
+      await f.runtime.submit(args);
+      throw new Error("Connection closed before acknowledgement");
+    });
+    expect(await run("todo_submit", f.input(f.pa, f.a, { handoffId: f.entry(f.pa).id, report: "ready" })))
+      .toBe("Connection closed before acknowledgement");
+    await f.settle();
+    expect(f.entry(f.pa).state).toBe("review");
+    expect(f.send).toHaveBeenCalledTimes(2);
+    expect(call).toHaveBeenCalledTimes(2);
+  });
+});
