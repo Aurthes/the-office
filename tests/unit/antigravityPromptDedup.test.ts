@@ -434,6 +434,9 @@ describe("Antigravity per-turn prompt deduplication", () => {
     expect(prompts[0].includes("Delegation: delegationMode")).toBe(title === "Head");
     expect(prompts[0]).toContain("verify routine work directly");
     expect(prompts[0]).toContain("Current Office project context.");
+    expect(prompts[0].match(/session_progress/g)).toHaveLength(1);
+    expect(prompts[0]).toContain("File access follows the active permission policy.");
+    expect(prompts[0]).not.toContain("fresh conversation");
     expect(prompts[0]).toContain("Current Office Agent State");
     store.todoContext = () => tasks;
     await runtime.send(row.id, "Turn 1", "r-1", []);
