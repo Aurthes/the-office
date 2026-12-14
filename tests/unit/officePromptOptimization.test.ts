@@ -16,7 +16,6 @@ const {
   TASK_WORKFLOW,
   HOT_MCP_SIGNATURES,
   MANAGER_MCP_SIGNATURES,
-  TOPIC_REFRESH_RULE,
   buildWorkflowForRole,
 } = require("../../server/office-company");
 const { tools: MCP_TOOLS } = require("../../server/office-todo-mcp");
@@ -92,8 +91,7 @@ describe("static workflow compression and role scoping", () => {
     expect(WORKFLOW).toContain("Direct user instructions authorize the addressed agent");
     expect(WORKFLOW).toContain("no extra Head approval");
     expect(WORKFLOW).not.toMatch(/question_context|Office question workflow|parentQuestionId/);
-    expect(WORKFLOW).toContain(TOPIC_REFRESH_RULE);
-    expect(WORKFLOW).toContain("\nOffice company workflow:");
+    expect(WORKFLOW).toMatch(/^Office company workflow:/);
     expect(TASK_WORKFLOW).toContain(TASK_CARD_GUIDANCE);
     expect(TASK_WORKFLOW).toContain(TASK_PROGRESS_GUIDANCE);
     expect(TASK_WORKFLOW).toContain("phaseId");
@@ -577,6 +575,11 @@ describe("Codex role-scoped workflow instructions and zero duplication", () => {
     for (const title of ["Worker", "Head", "CEO"]) {
       const shared = buildWorkflowForRole({ title }, { includeTaskWorkflow: true });
       expect(buildCodexWorkflowForRole({ title }).replace(CODEX_SKILL_POINTER, "")).toBe(shared);
+      expect(shared.match(/session_progress/g)).toHaveLength(1);
+      expect(shared).toContain("Only for requested progress, read the card and session_progress once");
+      expect(shared).toContain("Message only to steer or ask for missing input");
+      expect(shared).not.toMatch(/auto-refresh|fresh conversation|manual refresh/i);
+      expect(shared).toContain("Read full evidence for review");
       expect(shared).toMatch(/Contact the requester early only.*blockers.*questions.*trade-offs/);
       expect(shared).toMatch(/why it matters.*observable result.*They choose how.*End turn unless doing independent work/);
     }

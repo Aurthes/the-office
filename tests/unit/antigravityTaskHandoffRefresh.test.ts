@@ -14,7 +14,6 @@ const { OfficeDelegation } = require("../../server/office-delegation");
 const { CodexSessionRefresh } = require("../../server/codex-session-refresh");
 const { OfficeGuidedRefresh } = require("../../server/office-guided-refresh");
 const { refreshFacts } = require("../../server/codex-session-refresh-facts");
-const { TOPIC_REFRESH_RULE } = require("../../server/office-company");
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -613,11 +612,13 @@ describe("OfficeDelivery beforeSubmit + taskHandoffRefresh integration", () => {
   });
 });
 
-describe("TOPIC_REFRESH_RULE & ExistingSessionPanel refresh capability", () => {
+describe("On-demand help and ExistingSessionPanel refresh capability", () => {
   it("documents idle new-task automatic refresh alongside explicit manual/batch controls", () => {
-    expect(TOPIC_REFRESH_RULE).toContain("Ordinary messages keep the current conversation");
-    expect(TOPIC_REFRESH_RULE).toMatch(/idle.*new delegated task.*fresh conversation/i);
-    expect(TOPIC_REFRESH_RULE).toContain("Manual and batch refresh remain available");
+    const help = fs.readFileSync(require.resolve("../../server/codex-skills/office-collaboration/SKILL.md"), "utf8");
+    expect(help).toContain("Routine delegation needs no manual refresh");
+    expect(help).toContain("Ordinary messages keep the current conversation");
+    expect(help).toMatch(/idle.*new delegated task.*fresh conversation/i);
+    expect(help).toContain("Manual and batch refresh remain available");
   });
 
   it("shows the Refresh session action when capabilities.refresh is true even if nativeConversationTools is false", async () => {
