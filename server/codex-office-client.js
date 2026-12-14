@@ -8,6 +8,7 @@ const { spawn } = require("node:child_process");
 const { supportedNativeRetryVersion } = require("./codex-native-retry");
 const { runtimeIdentity } = require("./codex-backend-state");
 const { SCOPE_LOG_FILTER, nativeScopeLogReader } = require("./codex-scope-metadata");
+const { MEMORY_OVERRIDE, officeThreadParams, hasRecordedSummary } = require("./codex-office-memory");
 const { prepareOfficeProfile, sourceHome } = require("./codex-office-profile");
 
 function canonical(value) {
@@ -36,6 +37,7 @@ class CodexOfficeClient {
     const isolated = officeEnvironment(home, env);
     this.scopeGeneration = randomUUID();
     this.home = isolated.home; this.ready = false; this.pending = new Map(); this.serial = 0;
+    this.recordedSummaries = new Map();
     this.profile = prepareOfficeProfile(this.home, env, additionalInstructions);
     const devOverride = this.profile.overrides.find(value => value.startsWith("developer_instructions="));
     let mergedDev = "";
@@ -59,7 +61,8 @@ class CodexOfficeClient {
     const scopeLogs = env.CLAW3D_CODEX_SCOPE_LOGS === "1";
     const jsonLogs = scopeLogs || typeof onNativeRetry === "function";
     if (jsonLogs) { isolated.env.RUST_LOG = scopeLogs ? SCOPE_LOG_FILTER : "warn"; isolated.env.LOG_FORMAT = "json"; }
-    this.child = spawn(command || process.execPath, [...launcher, ...this.profile.overrides, ...configOverrides.flatMap(value => ["-c", value]), "-c", `sqlite_home=${JSON.stringify(this.home)}`, "-c", 'cli_auth_credentials_store="file"', "app-server", "--listen", "stdio://"], {
+    this.child = spawn(command || process.execPath, [...launcher, ...this.profile.overrides, ...configOverrides.flatMap(value => ["-c", value]),
+      "-c", MEMORY_OVERRIDE, "-c", `sqlite_home=${JSON.stringify(this.home)}`, "-c", 'cli_auth_credentials_store="file"', "app-server", "--listen", "stdio://"], {
       cwd: this.home, env: isolated.env, stdio: ["pipe", "pipe", jsonLogs ? "pipe" : "inherit"],
     });
     if (jsonLogs) {
@@ -97,11 +100,20 @@ class CodexOfficeClient {
   call(method, params = {}, timeoutMs = 15000) {
     try { this.reservation?.assertCall(method); } catch (error) { return Promise.reject(error); }
     if (this.stopping || this.child.stdin.destroyed) return Promise.reject(new Error("Office Codex is disconnected"));
-    return new Promise((resolve, reject) => {
+    params = officeThreadParams(method, params);
+    const response = new Promise((resolve, reject) => {
       const id = ++this.serial;
       const timer = timeoutMs ? setTimeout(() => { this.pending.delete(id); reject(new Error("Codex request timed out; check its outcome before retrying")); }, timeoutMs) : null;
       this.pending.set(id, { resolve, reject, timer });
       this.child.stdin.write(JSON.stringify({ id, method, params }) + "\n");
+    });
+    if (!["thread/resume", "thread/fork"].includes(method)) return response;
+    return response.then(async result => {
+      const thread = result.thread;
+      if (thread?.path && !this.recordedSummaries.has(thread.id)) {
+        this.recordedSummaries.set(thread.id, await hasRecordedSummary(this.home, thread));
+      }
+      return result;
     });
   }
   respond(id, result) { if (!this.ready) throw new Error("Office Codex is disconnected"); this.child.stdin.write(JSON.stringify({ id, result }) + "\n"); }

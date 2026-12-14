@@ -2,6 +2,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
+const { LEGACY_NOTICE } = require("./codex-office-memory");
 const { QUEUE_MODES, normalizeQueueMode, fastModels, modelChoices, sessionChoices, settingsPatch } = require("./codex-session-settings");
 const { sessionStatus } = require("./office-session-recovery");
 const { loadSessionHistoryPage } = require("./codex-session-history");
@@ -799,7 +800,8 @@ class CodexOfficeStore {
           contextSlicesHash: row.contextSlicesHash,
         }, { rebound });
         const update = this.workflowUpdate(row, dispatchCompany);
-        const changed = [update?.text, ...diff.texts, runtimeDispatch?.handoffContext].filter(Boolean);
+        const warn = row.memoryNoticeThreadId !== mapped.threadId && client.recordedSummaries?.get(mapped.threadId);
+        const changed = [update?.text, warn && LEGACY_NOTICE, ...diff.texts, runtimeDispatch?.handoffContext].filter(Boolean);
         measure(() => meter.context(packet, measurement, changed, !!rebound, "decision"));
         if (changed.length) {
           try {
@@ -813,6 +815,7 @@ class CodexOfficeStore {
           row.contextSlicesHash = diff.nextContextHash;
           row.projectContext = diff.nextContextHash;
           row.contextThreadId = row.codexThreadId;
+          if (warn) row.memoryNoticeThreadId = mapped.threadId;
           if (update) {
             row.developerInstructionsThreadId = mapped.threadId;
             row.developerInstructionsHash = update.hash;
