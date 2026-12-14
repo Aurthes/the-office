@@ -513,10 +513,27 @@ class CodexOfficeStore {
         dynamicTools: OFFICE_CHAT_TOOLS,
       });
       row.codexThreadId = result.thread.id; row.codexRuntimeVersion = this.runtimeVersion?.(); row.composerToolsVersion = 1;
-      if (hasDeveloperInstructions) row.developerInstructionsThreadId = result.thread.id;
+      if (hasDeveloperInstructions) {
+        row.developerInstructionsThreadId = result.thread.id;
+        row.developerInstructionsHash = sha256(developerInstructions);
+      }
       this.settingsApplied(row.codexThreadId, { ...result, effort: result.reasoningEffort, sandboxPolicy: result.sandbox }); this.save();
     })().finally(() => this.inflight.delete(row.id)));
     await this.inflight.get(row.id);
+  }
+  // Only the trusted role template belongs here. Project, task and conversation
+  // data have separate receipts and never become workflow instructions.
+  workflowUpdate(row, company) {
+    const text = this.developerInstructions?.(row, company);
+    if (!text) return null;
+    const hash = sha256(text);
+    const previous = row.developerInstructionsThreadId === row.codexThreadId ? row.developerInstructionsHash : null;
+    if (previous === hash) return null;
+    // A fresh refresh inherits the current Worker instructions. A promotion
+    // from that exact baseline only needs the additional manager rules.
+    const delta = previous && this.managerWorkflowDelta?.(row, company);
+    if (delta && previous === sha256(this.developerInstructions(row, { title: "Worker" }))) return { text: delta, hash };
+    return { text: "Current Office role and workflow instructions. These replace earlier Office role, delegation and skill guidance.\n" + text, hash };
   }
   contextPacket(row, { tasks, questionContext, company, agentState, rebound } = {}) {
     const projectPayload = {
@@ -792,10 +809,8 @@ class CodexOfficeStore {
           contextSlicesHash: row.contextSlicesHash,
           questionHash: row.questionContextHash,
         }, { rebound });
-        const managerDelta = rebound && row.developerInstructionsThreadId !== row.codexThreadId && typeof this.managerWorkflowDelta === "function"
-          ? this.managerWorkflowDelta(row, dispatchCompany)
-          : "";
-        const changed = [...(managerDelta ? [managerDelta] : []), ...diff.texts, runtimeDispatch?.handoffContext].filter(Boolean);
+        const update = this.workflowUpdate(row, dispatchCompany);
+        const changed = [update?.text, ...diff.texts, runtimeDispatch?.handoffContext].filter(Boolean);
         measure(() => meter.context(packet, measurement, changed, !!rebound, "decision"));
         if (changed.length) {
           try {
@@ -810,7 +825,10 @@ class CodexOfficeStore {
           row.projectContext = diff.nextContextHash;
           row.questionContextHash = diff.nextQuestionHash;
           row.contextThreadId = row.codexThreadId;
-          if (managerDelta) row.developerInstructionsThreadId = row.codexThreadId;
+          if (update) {
+            row.developerInstructionsThreadId = mapped.threadId;
+            row.developerInstructionsHash = update.hash;
+          }
           this.save();
         }
         if (voiceStarting) {
@@ -877,7 +895,7 @@ class CodexOfficeStore {
       catch (error) {
         if (conversationVersion(row) !== readVersion || readNative && row.codexThreadId !== readNative) throw versionChanged("Conversation changed while this operation was in flight. The previous result was not applied.");
         if (["thread/resume", "thread/turns/list", "thread/timeline/list"].includes(method) && !row.attemptedTurn && !row.hasTurns && missingRollout(error)) {
-          row.codexThreadId = null; row.projectContext = null; row.contextSliceHashes = null; row.contextSlicesHash = null; row.contextThreadId = null; row.developerInstructionsThreadId = null; this.save(); return method === "thread/resume" ? this.emptyContext(row) : { data: [], nextCursor: null };
+          row.codexThreadId = null; row.projectContext = null; row.contextSliceHashes = null; row.contextSlicesHash = null; row.contextThreadId = null; row.developerInstructionsThreadId = null; row.developerInstructionsHash = null; this.save(); return method === "thread/resume" ? this.emptyContext(row) : { data: [], nextCursor: null };
         }
         if (starting && error.code !== undefined && !row.hasTurns) { row.attemptedTurn = false; this.save(); }
         throw error;
@@ -893,6 +911,7 @@ class CodexOfficeStore {
 
   reverted(id) {
     const row = this.get(id);
+    row.developerInstructionsHash = null;
     row.projectContext = null; row.contextSliceHashes = null; row.contextSlicesHash = null; row.contextThreadId = null; row.pendingQuestions = []; row.status = "idle"; row.turnStatus = null;
     row.lastTurnId = null; row.completionKey = null; this.save(); this.changed();
   }

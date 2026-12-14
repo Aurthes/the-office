@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -36,6 +37,14 @@ it("reports message eligibility separately from manual and formal task eligibili
   expect(status.blockers).toEqual([]); expect(status.automaticBlockers).toEqual([]);
 });
 describe("identity-preserving session refresh", () => {
+  it("records the exact inherited base on the committed replacement", async () => {
+    const f = fixture();
+    Object.assign(f.store, { developerInstructions: (_row: unknown, role: {title: string}) => role?.title === "Worker" ? "worker base" : "manager" });
+    expect((await f.refresh.refresh(f.input)).status).toBe("completed");
+    expect(f.native.call).toHaveBeenCalledWith("thread/start", expect.objectContaining({ developerInstructions: "worker base" }));
+    expect(f.row).toMatchObject({ developerInstructionsThreadId: "new",
+      developerInstructionsHash: createHash("sha256").update("worker base").digest("hex") });
+  });
   it.each(["success", "commit failure", "candidate failure"])("an older employee gets real composer routing only after atomic refresh commit (%s)", async outcome => {
     const f = fixture(), { CodexSessionComposer, OFFICE_CHAT_TOOLS } = require("../../server/codex-session-composer.js");
     const target = { ...f.row, id: "target", codexThreadId: "target-old" }; f.store.data.sessions.push(target);

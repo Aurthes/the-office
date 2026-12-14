@@ -328,7 +328,10 @@ class CodexSessionRefresh {
         || !(effective.reasoningEffort === null || typeof effective.reasoningEffort === "string")) throw error("Actual model/provider/effort could not be verified; no defaults were guessed");
       const access = ACCESS[snap.settings.accessMode];
       op.phase = "creating"; this.put(row, op);
-      const created = await this.native.call("thread/start", { cwd: snap.workspace, sandbox: access.sandbox, approvalPolicy: access.approvalPolicy,
+      // Pin the same base used by the app server. Bind its receipt only when
+      // this candidate commits. Resolve the current role on its first turn.
+      const base = this.store.developerInstructions?.(row, { title: "Worker" });
+      const created = await this.native.call("thread/start", { ...(base ? { developerInstructions: base } : {}), cwd: snap.workspace, sandbox: access.sandbox, approvalPolicy: access.approvalPolicy,
         model: effective.model, modelProvider: effective.modelProvider,
         config: { ...(effective.reasoningEffort === null ? {} : { model_reasoning_effort: effective.reasoningEffort }),
           ...(access.policy === "workspaceWrite" ? { sandbox_workspace_write: { writable_roots: snap.folders, network_access: false } } : {}) }, dynamicTools: this.context.tools });
@@ -345,7 +348,10 @@ class CodexSessionRefresh {
       const before = { ...row };
       const epoch = crypto.randomUUID(), nextVersion = snap.version + 1;
       const done = { ...op, status: continuation ? "committed" : "completed", finishedAt: this.now(), conversationVersion: nextVersion, nativeThreadId: created.thread.id, historyEpoch: epoch, oldConversationUsable: false, oldHistoryReadable: true };
-      Object.assign(row, { codexThreadId: created.thread.id, composerToolsVersion: 1, conversationVersion: nextVersion, historyEpoch: epoch,
+      Object.assign(row, {
+        developerInstructionsThreadId: base ? created.thread.id : null,
+        developerInstructionsHash: base ? crypto.createHash("sha256").update(base).digest("hex") : null,
+        codexThreadId: created.thread.id, composerToolsVersion: 1, conversationVersion: nextVersion, historyEpoch: epoch,
         previousConversations: [...(row.previousConversations || []), { version: snap.version, nativeThreadId: snap.nativeThreadId, historyEpoch: row.historyEpoch || "0", retiredAt: this.now(), turnIds: [...new Set(turnIds)] }],
         recovery: { ...row.recovery, attempts: 0, modelIssue: null }, hasTurns: false, attemptedTurn: false, status: "idle", turnStatus: null, lastTurnId: null, completionKey: null, pendingQuestions: [],
         projectContext: null, questionContextHash: null, contextThreadId: null, questionConversationVersion: snap.version,

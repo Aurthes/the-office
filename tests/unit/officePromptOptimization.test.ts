@@ -1,5 +1,6 @@
 // @vitest-environment node
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -757,7 +758,8 @@ describe("Codex role-scoped workflow instructions and zero duplication", () => {
 
   it.each(["Worker", "Head"])("preserves an already bound %s conversation without replaying static guidance", async title => {
     const f = createStoreFixture();
-    Object.assign(f.row, { contextThreadId: "native-1", developerInstructionsThreadId: "native-1" });
+    Object.assign(f.row, { contextThreadId: "native-1", developerInstructionsThreadId: "native-1",
+      developerInstructionsHash: createHash("sha256").update(buildCodexWorkflowForRole({ title })).digest("hex") });
     f.store.companyContext = () => ({ title });
     f.store.developerInstructions = (_row: unknown, company: unknown) => buildCodexWorkflowForRole(company);
     f.store.managerWorkflowDelta = (_row: unknown, company: unknown) => codexManagerWorkflowDeltaForRole(company);
@@ -765,6 +767,69 @@ describe("Codex role-scoped workflow instructions and zero duplication", () => {
     expect(f.client.call.mock.calls.map(([method]) => method)).not.toContain("thread/start");
     expect(f.row.codexThreadId).toBe("native-1");
     expect(JSON.stringify(f.client.call.mock.calls)).not.toMatch(/Office company workflow:|Delegation: delegationMode/);
+  });
+
+  it.each(["Worker", "Head"])("upgrades a legacy %s once on the same conversation, including after restart", async title => {
+    const f = createStoreFixture();
+    const configure = (store: any) => {
+      store.companyContext = () => ({ title });
+      store.developerInstructions = (_row: unknown, company: unknown) => buildCodexWorkflowForRole(company);
+      store.managerWorkflowDelta = (_row: unknown, company: unknown) => codexManagerWorkflowDeltaForRole(company);
+    };
+    Object.assign(f.row, { contextThreadId: "native-1", developerInstructionsThreadId: "native-1", hasTurns: true });
+    configure(f.store);
+    const params = { threadId: f.row.id, input: [{ type: "text", text: "original" }] };
+    await f.store.call("turn/start", params);
+    const restored = new CodexOfficeStore(path.join(f.root, "office"), f.client);
+    configure(restored);
+    await restored.call("turn/start", params);
+    const methods = f.client.call.mock.calls.map(([method]) => method);
+    expect(methods).not.toContain("thread/start");
+    expect(methods.indexOf("thread/inject_items")).toBeLessThan(methods.indexOf("turn/start"));
+    const deliveries = f.client.call.mock.calls.filter(([method]) => method === "thread/inject_items");
+    expect(deliveries).toHaveLength(1);
+    const packet = deliveries[0][1] as any;
+    expect(packet.threadId).toBe("native-1");
+    expect(packet.items[0].role).toBe("developer");
+    const text = packet.items[0].content[0].text;
+    expect(text).toContain(buildCodexWorkflowForRole({ title }));
+    expect(text.includes("Manager MCP signatures")).toBe(title === "Head");
+    expect(restored.get(f.row.id).codexThreadId).toBe("native-1");
+    expect(f.client.call.mock.calls.filter(([m]) => m === "turn/start")).toHaveLength(2);
+  });
+
+  it("retries unacknowledged workflow updates without sending the user input on failure", async () => {
+    const f = createStoreFixture();
+    let instructions = "first revision";
+    f.store.developerInstructions = () => instructions;
+    const send = () => f.store.call("turn/start", { threadId: f.row.id, input: [] });
+    await send();
+    f.client.call.mockClear();
+    instructions = "changed revision";
+    f.client.call.mockRejectedValueOnce(new Error("no receipt"));
+    await expect(send()).rejects.toThrow("no receipt");
+    expect(f.client.call.mock.calls.map(([m]) => m)).toEqual(["thread/inject_items"]);
+    await send();
+    await send();
+    expect(f.client.call.mock.calls.map(([m]) => m)).toEqual(["thread/inject_items", "thread/inject_items", "turn/start", "turn/start"]);
+    expect(JSON.stringify(f.client.call.mock.calls[1])).toContain("changed revision");
+    f.store.reverted(f.row.id);
+    await send();
+    expect(JSON.stringify(f.client.call.mock.calls.at(-2))).toContain("changed revision");
+  });
+
+  it("does not reuse a receipt on another native thread or inject while steering", async () => {
+    const f = createStoreFixture();
+    f.store.developerInstructions = () => "current revision";
+    const params = { threadId: f.row.id, input: [] };
+    await f.store.call("turn/start", params);
+    f.row.codexThreadId = "new-native";
+    f.client.call.mockClear();
+    await f.store.call("turn/steer", { ...params, expectedTurnId: "active" });
+    expect(f.client.call.mock.calls.map(([m]) => m)).toEqual(["turn/steer"]);
+    await f.store.call("turn/start", params);
+    expect(f.client.call).toHaveBeenCalledWith("thread/inject_items", expect.objectContaining({ threadId: "new-native" }));
+    expect(JSON.stringify(f.client.call.mock.calls[1])).toContain("current revision");
   });
 
   it("passes role-scoped developerInstructions on thread/start without duplicating workflow in thread/inject_items", async () => {
@@ -821,7 +886,7 @@ describe("Codex role-scoped workflow instructions and zero duplication", () => {
 
   it("injects manager workflow delta once for a refreshed Head thread created outside ensureThread, and never for a refreshed Worker", async () => {
     const f = createStoreFixture();
-    // Simulate threads created by codex-session-refresh (codexThreadId present, contextThreadId null, developerInstructionsThreadId unset).
+    // Refresh starts both threads with the current Worker baseline.
     f.row.codexThreadId = "refreshed-worker-thread";
     const headRow: any = {
       id: "head-1",
@@ -832,6 +897,10 @@ describe("Codex role-scoped workflow instructions and zero duplication", () => {
       settings: { accessMode: ":workspace", model: null, effort: null },
       status: "idle",
     };
+    for (const row of [f.row, headRow]) Object.assign(row, {
+      developerInstructionsThreadId: row.codexThreadId,
+      developerInstructionsHash: createHash("sha256").update(buildCodexWorkflowForRole({ title: "Worker" })).digest("hex"),
+    });
     f.store.data.sessions = [f.row, headRow];
     f.store.companyContext = (id: string) =>
       id === "head-1"
