@@ -236,3 +236,40 @@ it("filters inactive tasks in context(), omits empty continuation without histor
  expect(capped.omittedTasks).toBe(4);
  expect(capped.tasks.slice(0,2).map((t:{code:string})=>t.code)).toEqual(["T608","T609"]);
 });
+
+it("refresh and resume send saved State only once per native conversation", () => {
+  const { CodexOfficeStore, diffContextSlices } = require("../../server/codex-office-store");
+  const f = fixture();
+  const states = new AgentStates(f.dir, f.agent, { isTaskActive: (key: string) => key !== "closed" });
+  states.save(id, { revision: 0, sections: content() });
+  const tasks = ["closed", "active"].map(taskId => ({
+    taskId, code: taskId, title: taskId, revision: 2, roles: ["Owner"],
+    phases: [{ id: "p", title: "Phase", status: "running", notes: "" }],
+    waitingFor: [], source: `task://${taskId}`, next: DEFAULT_CONTINUATION_NEXT,
+  }));
+  const historySource = { employeeId: id, conversationVersion: 1, turnId: "previous" };
+  states.saveContinuation(id, { revision: 1, continuation: { version: 1, tasks, historySource } });
+  const snapshot = states.read(id);
+  const packet = (agentState: unknown) => CodexOfficeStore.prototype.contextPacket.call(
+    { sessionFolders: () => ["/work"] }, { workspace: "/work" }, { agentState });
+  const refresh = packet(states.modelContext(snapshot));
+  expect(refresh.contextText).not.toContain("closed");
+  expect(refresh.contextText).toContain("active");
+  expect(states.context(id)).toMatchObject({ sections: content(), continuation: { historySource } });
+  expect(states.read(id).continuation.tasks).toEqual(tasks);
+  const receipt = { sliceHashes: refresh.sliceHashes, contextHash: refresh.contextHash, contextSlicesHash: refresh.contextHash };
+  const normal = packet(states.context(id));
+  expect(diffContextSlices(normal, receipt).texts).toEqual([]);
+  expect(diffContextSlices(normal, receipt, { rebound: true }).texts).toEqual(normal.slices.map((s: { text: string }) => s.text));
+  states.save(id, { revision: 2, sections: { ...content(), focus: "new focus" } });
+  expect(diffContextSlices(packet(states.context(id)), receipt).texts).toEqual([expect.stringContaining("new focus")]);
+});
+
+it("keeps all live handoffs even when they exceed the background budget", () => {
+  const tasks = ["paused", "running", "review", "paused"].map((status, i) => ({
+    taskId: String(i), phases: [{ status }], waitingFor: i === 3 ? [{ employeeId: other }] : [],
+  }));
+  const out = compactContinuation({ version: 1, tasks }, { maxTasks: 2 });
+  expect(out.tasks.map((t: { taskId: string }) => t.taskId)).toEqual(["1", "2", "3"]);
+  expect(out.omittedTasks).toBe(1);
+});

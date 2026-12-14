@@ -203,6 +203,14 @@ class OfficeTodos {
     finally { fs.rmSync(temporary, { force: true }); }
     this.rows.set(row.id, row);
   }
+  isTaskActive(id) {
+    const row = this.rows.get(id);
+    if (row) return row.status !== "done" && !row.archived;
+    // Only archived or completed cards roll over. An unknown ID alone is
+    // insufficient evidence to discard a saved responsibility.
+    const file = `${id}.json`;
+    return !UUID_JSON_RE.test(file) || !fs.lstatSync(path.join(this.coldDirectory, file), { throwIfNoEntry: false })?.isFile();
+  }
   raw(id) {
     const code = typeof id === "string" ? id.trim().toUpperCase() : "";
     const row = this.rows.get(id) || (/^T[1-9]\d*$/.test(code) && [...this.rows.values()].find(row => row.code === code));

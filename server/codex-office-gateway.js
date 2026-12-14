@@ -516,12 +516,7 @@ store.developerInstructions = (_row, companyContext) => buildCodexWorkflowForRol
 });
 store.managerWorkflowDelta = (_row, companyContext) => codexManagerWorkflowDeltaForRole(companyContext);
 const agentStates = new AgentStates(path.join(directory, "agent-states"), id => store.get(id), {
-  isTaskActive: taskId => {
-    try {
-      const row = todos?.raw?.(taskId);
-      return !row || (row.status !== "done" && !row.archived);
-    } catch { return true; }
-  },
+  isTaskActive: taskId => todos.isTaskActive(taskId),
 });
 store.agentStateContext = id => agentStates.context(id);
 store.initializePosition = (session, title) => company.initializePosition(session, title, async (key, id, position) => {
@@ -599,8 +594,8 @@ refresh = new CodexSessionRefresh({ store, native, controls, runtime, states: ag
     taskRelated: (row, id) => Boolean(row && (row.ownerId === id || row.assigneeId === id || row.phases.some(p => p.assigneeId === id || p.acceptanceManagerId === id) || (row.delegations || []).some(h => h.managerId === id || h.workerId === id))),
     taskIds: id => [...todos.rows.values()].filter(row => row.ownerId === id || row.assigneeId === id || row.phases.some(p => p.assigneeId === id || p.acceptanceManagerId === id) || (row.delegations || []).some(h => h.managerId === id || h.workerId === id)).map(row => row.id),
     packet: (row, saved, company, tasks) => store.contextPacket(row, {
-    tasks, company, agentState: { status: "available", ...saved },
-  }) },
+      tasks, company, agentState: agentStates.modelContext(saved),
+    }) },
   committed: (id, epoch) => { if (runtime.providerOf(id) === "codex") controls.refreshed(id, epoch); runtime.forId(id).refreshed?.(id, epoch); delivery.retireUncertainBatches?.(id); predictions.cache.delete(id); broadcast("session.historyReset", { threadId: id, historyEpoch: epoch }); stream.changed(id); },
   changed: (id, operation) => { runtime.checkDrains(); broadcast("session.refresh", { threadId: id, operation }); changed(); setImmediate(() => delivery.notify(id)); },
 });

@@ -565,3 +565,15 @@ describe("single-write phase bookkeeping", () => {
     expect(f.todos.raw(task.id).phases[0].notes).toBe("Keep");
   });
 });
+
+it("keeps unknown continuation IDs and filters archived cards across rollover", () => {
+  const f = fixture(), task = f.create();
+  expect(f.todos.isTaskActive(task.id)).toBe(true);
+  f.change(task.id, "archive");
+  expect(f.todos.isTaskActive(task.id)).toBe(false);
+  f.todos.maxHotArchived = 0;
+  expect(f.todos.rolloverArchived()).toEqual([task.id]);
+  expect(f.todos.isTaskActive(task.id)).toBe(false);
+  expect(f.todos.isTaskActive(crypto.randomUUID())).toBe(true);
+  expect(f.todos.isTaskActive("../meta")).toBe(true);
+});
