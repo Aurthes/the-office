@@ -373,6 +373,63 @@ function createCodexFixture(busy = true) {
 }
 
 describe("OfficeGuidedRefresh", () => {
+  it.each([
+    "ready", "handoff", "continuation", "tool", "new turn", "different reply", "different prompt", "unreadable",
+    "partial", "state changed", "legacy", "retry", "turn changed during read", "history changed during commit",
+  ])("checks the actual saved prime before repeating a Codex refresh (%s)", async scenario => {
+    const f = createCodexFixture(false);
+    const request = (requestId: string) => f.guided.request({
+      threadId: f.row.id, requestId,
+      ...(scenario === "handoff" && requestId === "second" ? { skipInjection: true, allowBusy: false, triggerRequestId: "next" } : {}),
+    });
+    if (scenario === "continuation") {
+      f.refresh.context.preserveState = () => {
+        f.saved.revision++;
+        return { valid: () => true };
+      };
+    }
+    const first = await request("first");
+    expect(first).toMatchObject({ status: "completed", stateUpdate: { status: "updated" } });
+    expect(first.savedFingerprint).toBeTruthy();
+    if (scenario === "state changed") f.saved.sections.focus = "new content";
+    if (scenario === "legacy") delete first.savedFingerprint;
+    if (scenario === "retry") f.state.retry = {};
+    const turn = {
+      id: first.injection.turnId, status: "completed", itemsView: "full",
+      items: [
+        { type: "userMessage", content: [{ type: "text", text: scenario === "different prompt" ? "work" : PRIME_PROMPT }] },
+        ...(scenario === "tool" ? [{ type: "commandExecution" }] : []),
+        { type: "agentMessage", text: scenario === "different reply" ? "Decision" : "Ready." },
+      ],
+    };
+    const call = f.refresh.native.call;
+    f.refresh.native.call = async (method: string, params: Record<string, unknown>) => {
+      if (method === "thread/start") return { ...(await call(method, params)), thread: { id: "thread-next" } };
+      if (method !== "thread/turns/list" || params.threadId !== "thread-new") return call(method, params);
+      if (params.itemsView === "full") {
+        if (scenario === "unreadable") throw new Error("offline");
+        if (scenario === "turn changed during read") f.state.turnVersion = 55;
+      }
+      const extra = scenario === "new turn" || (scenario === "history changed during commit" && params.itemsView !== "full");
+      return { data: extra ? [turn, { id: "work", status: "completed" }] : [turn], nextCursor: scenario === "partial" && params.itemsView === "full" ? "more" : null };
+    };
+    const second = await request("second");
+    if (scenario === "history changed during commit") {
+      expect(second.status).not.toBe("completed");
+      expect(f.row.codexThreadId).toBe("thread-new");
+      return;
+    }
+    expect(second.status).toBe("completed");
+    const reuse = ["ready", "handoff", "continuation"].includes(scenario);
+    const revision = scenario === "continuation" ? 4 : 3;
+    expect(f.sends.slice(2).map(x => x.requestId)).toEqual(
+      scenario === "handoff" ? [] : reuse ? ["second-inject"] : ["second-state", "second-inject"]);
+    expect(second.stateUpdate).toMatchObject(reuse
+      ? { status: "unchanged", reason: "already_saved_prime", beforeRevision: revision, afterRevision: revision }
+      : { status: "updated", beforeRevision: 3, afterRevision: 4 });
+    expect(second.savedFingerprint).toBeTruthy();
+  });
+
   it("runs idle Antigravity guided refresh without actorId: updates Agent State, commits fresh binding, retires uncertain batches, and primes", async () => {
     const f = createAgyFixture({ busy: false });
     const result = await f.guided.request({ threadId: "agy-worker", requestId: "guided-idle-1" });

@@ -205,12 +205,46 @@ class OfficeGuidedRefresh {
           limit: 1,
           itemsView: "notLoaded",
         });
-        return !Array.isArray(page?.data) || page.data.length === 0;
+        return Array.isArray(page?.data) && page.data.length === 0 && !page.nextCursor;
       } catch {
         return false;
       }
     }
     return false;
+  }
+
+  // Only Office's own readiness exchange can be ignored. A completed task,
+  // a recent save or an idle runtime alone says nothing about unsaved work.
+  async savedPrime(row, state, revision) {
+    const turnVersion = state.turnVersion;
+    if (!revision || !state.turnStateKnown || state.turnStatus !== "completed" || !state.lastTurnId ||
+        state.activeTurnId || state.busy || state.retry || state.retrying || !row.codexThreadId ||
+        this.refresh.store.pendingQuestions?.(row.id)?.length) return null;
+    const prior = Object.values(row.refreshOperations).find(op =>
+      op.guided && op.status === "completed" && op.nativeThreadId === row.codexThreadId &&
+      op.conversationVersion === version(row) && op.historyEpoch === row.historyEpoch &&
+      op.savedFingerprint && op.injection?.mode === "prime" && op.injection.status === "sent" &&
+      op.injection.turnId === state.lastTurnId);
+    if (!prior) return null;
+    try {
+      const page = await this.refresh.native.call("thread/turns/list", {
+        threadId: row.codexThreadId, limit: 2, itemsView: "full", sortDirection: "desc",
+      });
+      const turn = page?.data?.[0];
+      if (page?.nextCursor !== null || !Array.isArray(page.data) || page.data.length !== 1 ||
+          turn?.id !== prior.injection.turnId || turn.status !== "completed" || turn.itemsView !== "full" ||
+          !Array.isArray(turn.items) || turn.items.length !== 2) return null;
+      const [input, reply] = turn.items;
+      if (input.type !== "userMessage" || input.content?.length !== 1 ||
+          input.content[0].type !== "text" || input.content[0].text !== PRIME_PROMPT ||
+          reply.type !== "agentMessage" || reply.text !== "Ready." || reply.questions?.length) return null;
+      const snap = this.refresh.snapshot(row.id);
+      return snap.stateRevision === revision && snap.stateFingerprint === prior.savedFingerprint &&
+        snap.lastTurnId === turn.id && snap.turnVersion === turnVersion &&
+        snap.nativeThreadId === prior.nativeThreadId && snap.version === prior.conversationVersion ? snap : null;
+    } catch {
+      return null;
+    }
   }
 
   async run(row, fence, op, handoffOptions = {}) {
@@ -379,10 +413,13 @@ class OfficeGuidedRefresh {
       const beforeRevision = this.readStateRevision(id);
       const empty = await this.isConversationEmpty(row, isAgy, adapter, readState());
       guard();
-      if (empty) {
+      const prime = !empty && !isAgy && !active && !pendingRetry
+        ? await this.savedPrime(row, readState(), beforeRevision) : null;
+      guard();
+      if (empty || prime) {
         stateUpdate = {
-          status: "skipped",
-          reason: "empty_conversation",
+          status: prime ? "unchanged" : "skipped",
+          reason: prime ? "already_saved_prime" : "empty_conversation",
           beforeRevision,
           afterRevision: beforeRevision,
         };
@@ -505,6 +542,7 @@ class OfficeGuidedRefresh {
       const snap = refresh.snapshot(id);
       const continuationAdapter = {
         refreshPolicy: GUIDED_REFRESH_POLICY,
+        savedPrime: prime,
         operation: {
           ...row.refreshOperations[op.id],
           guided: true,

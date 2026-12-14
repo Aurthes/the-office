@@ -237,6 +237,10 @@ class CodexSessionRefresh {
       const reasons = await this.blockers(row.id, trigger, true, p.mode);
       let snap = this.snapshot(row.id);
       if (snap.version !== p.expectedVersion || snap.stateRevision !== p.stateRevision) reasons.push("Reviewed State or conversation version changed");
+      const prime = continuation?.savedPrime;
+      if (prime && (prime.stateFingerprint !== snap.stateFingerprint || prime.lastTurnId !== snap.lastTurnId ||
+          prime.turnVersion !== snap.turnVersion || prime.nativeThreadId !== snap.nativeThreadId ||
+          prime.version !== snap.version)) reasons.push("Readiness turn or saved State changed before refresh");
       const cp = row.refreshCheckpoint;
       if (p.mode === "automatic") {
         const currentState = this.readState(row.id);
@@ -247,6 +251,10 @@ class CodexSessionRefresh {
       }
       if (fence.cancelled) throw error("Refresh was cancelled before preparation; the original conversation remains current.", "SESSION_REFRESH_CANCELLED");
       if (reasons.length) return this.put(row, { ...op, status: "blocked", reasons: [...new Set(reasons)], finishedAt: this.now(), oldConversationUsable: true });
+      const updated = op.stateUpdate;
+      const saved = prime || (op.guided && updated?.status === "updated" && updated.turnId &&
+        updated.turnId === snap.lastTurnId && updated.afterRevision === snap.stateRevision &&
+        updated.beforeRevision + 1 === updated.afterRevision);
       const preserved = this.context.preserveState?.(row.id, snap.saved, p.mode === "task" ? p.taskId : continuation?.taskId);
       if (preserved) snap = this.snapshot(row.id);
       const guard = () => {
@@ -322,6 +330,9 @@ class CodexSessionRefresh {
         if (turnIds.length > 200000 || page.nextCursor && page.nextCursor === cursor) throw error("Old history exceeds the verified refresh index bound; no history was discarded");
         cursor = page.nextCursor;
       } while (cursor);
+      if (prime && (turnIds.length !== 1 || turnIds[0] !== prime.lastTurnId)) throw error("History changed after readiness check");
+      // Task continuation may advance the revision. Bind proof to the actual committed State.
+      if (saved) op.savedFingerprint = snap.stateFingerprint;
       if (!turnIds.length && !trigger?.refreshPolicy?.replaceEmpty) return this.put(row, { ...op, status: "completed", noChange: true, finishedAt: this.now(), conversationVersion: snap.version });
       const effective = await this.native.call("thread/resume", { threadId: snap.nativeThreadId, excludeTurns: true }); guard();
       if (typeof effective.model !== "string" || !effective.model || typeof effective.modelProvider !== "string" || !effective.modelProvider
