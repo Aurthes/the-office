@@ -914,6 +914,18 @@ describe("confirmed delegated phase timing", () => {
     expect(f.phase(f.pa).status).toBe("done");
   });
 
+  it("permits an explicit start after a skipped receipt and preserves its exact clock on replay", async () => {
+    const f = await delivered();
+    await f.queue.submit(f.a, f.member);
+    f.confirm(false);
+    const manual = f.todos.change(f.input(f.pa, f.a), "start");
+    f.advance(42);
+    f.confirm();
+    expect(f.phase(f.pa).startedAt).toBe(1000);
+    expect(f.todos.raw(f.task.id).revision).toBe(manual.todo.revision);
+    f.queue.close();
+  });
+
   it.each(["started", "steered"])("handles direct Codex %s receipt", async status => {
     const f = await delivered();
     f.queue.send = async () => ({ status, turnId: f.turn });
