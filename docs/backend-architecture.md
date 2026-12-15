@@ -68,17 +68,22 @@ Use this table for the backend **selected and ready** in Office. **Yes** means O
 | Text chat, streaming, Stop and history | Yes | Yes | Yes |
 | Send while busy | Queue or Steer | Queue or Steer | Queue or Steer (default) |
 | Model, effort and role defaults | Yes, subject to model support | Native models and available thinking levels | Flash (default) or V4 Pro, high or max effort, role defaults |
-| Permission settings | Read only, Workspace or Full access | Modes reported and confirmed by ACP | Claude Code Default or Plan |
+| Permission settings | Read only, Workspace or Full access | Modes reported and confirmed by ACP | Default, Plan or explicitly confirmed Accept Edits |
 | One-time tool approval | Yes | Yes | Yes, when the SDK requests permission |
 | Structured question forms | Yes | Supported ACP form schemas | `AskUserQuestion` single or multiple choice and custom answers |
 | Board, employee messages and schedules | Yes | Yes | Yes |
 | Office task tools | Session MCP over stdio | Employee-scoped HTTP MCP | Employee-scoped HTTP MCP |
-| Inspect subagents | List and child history | Parent delegation activity only | Parent activity and current session’s SDK child list and recent text |
+| Inspect subagents | List and child history | Parent delegation activity only | Parent activity and current session’s SDK child list and paged text history |
 | Image input | PNG, JPEG, GIF, WebP | PNG or JPEG if ACP advertises images | PNG or JPEG on Flash only |
 | Other attachments | Uploaded file references | UTF-8 TXT or MD up to 128 KiB each if ACP advertises embedded context | UTF-8 TXT or MD up to 128 KiB each |
 | Clean refresh, batch refresh and previous conversations | Yes | Yes | Yes |
 | Refresh from a buffered message UID (`session.refresh.from`) | Yes, subject to buffer and eligibility checks | No | No |
-| Fork, edit prior input, compact, inspect native MCP servers | Yes | No | No |
+| Fork a conversation | Current or selected turn | No | Latest completed conversation only |
+| Edit prior input | Yes | No | No |
+| Manual compaction | Yes | No | `/compact` on a completed conversation |
+| Inspect MCP servers | Native status | No | `/mcp` shows the last SDK observation of Office MCP |
+| Skills and slash commands | Codex composer | No native menu | Office-managed skills and command menu |
+| Automatic recovery | Office scheduler | Office scheduler | SDK request retries and one local launch retry before input is read |
 | Composer references and native workspace file browser | Yes | No | No |
 | Dictation into the composer | Signed-in Codex dictation | Separate Gemini key and available transcription service | No |
 | Realtime voice conversation | Codex WebRTC | No | No |
@@ -92,7 +97,13 @@ Use this table for the backend **selected and ready** in Office. **Yes** means O
 
 The [profile](../server/office-runtime-profiles.js) supplies endpoint and defaults. Model, effort and permission changes apply on the next new turn. Plan mode does not enforce Office read-only isolation. The subagent model alias stays on Flash. The [DeepSeek API](https://api-docs.deepseek.com/guides/anthropic_api/) accepts images on Flash. Office rejects image uploads on Pro. The [account balance](https://api-docs.deepseek.com/api/get-user-balance/) is separate from token usage and subscription limits.
 
-Office shows the latest 50 user and assistant text messages per verified Claude child, up to 8,000 characters each subject to the Office page limit. Tool payloads and reasoning are omitted.
+**Claude commands.** Type `/` for the menu. Use `/skills` to select `/office-library` or `/office-collaboration`, then add your request. Office packages those skills as a local plugin. It keeps personal settings, project hooks and unrelated MCP servers out of the session. `/mcp` reports the last observed status and available tool count without starting a turn.
+
+Use `/fork` to branch an idle, completed conversation into a new employee in the same workspace. The branch has its own Claude history and Office identity. The two sessions still share files. Automatic edit approval does not transfer. `/compact` asks Claude to summarize context in place and may use model tokens. Office keeps its transcript and reports whether the SDK confirmed compaction. Refresh still starts clean without a model turn.
+
+Office verifies the current parent and child on every page of subagent history. Load earlier messages to read older public text. Each page holds up to 50 entries and 128 KiB of text. Long messages can span pages. Tool payloads and reasoning are omitted.
+
+**Recovery.** Office retries a temporary local resource failure once if the SDK has not read input or produced an event. Stop cancels the wait. Claude handles its own retryable API calls and Office shows SDK retry notices. Office never automatically resubmits the whole Claude turn after an ambiguous failure.
 
 **Local access.** The local terminal requires an authenticated Office browser, a working PTY, Workspace or Full access and explicit shell confirmation. It is separate from the Codex workspace file browser.
 
@@ -105,8 +116,9 @@ For a missing control, check `office.runtime.status` for the selected target and
 | Which backend owns this turn? | [OfficeSessionRuntime](../server/office-session-runtime.js) · `capabilities`, `select`, `dispatch` · [handoff packet](../server/office-runtime-handoff.js) | [Switch, drain and handoff](../tests/unit/officeRuntimeSwitch.test.ts) · [Studio selector](../tests/unit/officeRuntimeSwitchControl.test.ts) |
 | Why is an action unavailable? | [Gateway](../server/codex-office-gateway.js) · `nativeConversationMethods`, `refreshMethods`, `activeFeatures` · [local terminal](../server/office-local-terminal.js) · `available` | [Refresh eligibility](../tests/unit/codexSessionRefreshFacts.test.ts) · [Antigravity refresh](../tests/unit/antigravityRefreshE2E.test.ts) |
 | Can I steer, change permissions or select a model? | [Codex settings](../server/codex-session-settings.js) · [Antigravity](../server/antigravity-session-runtime.js) · `prepareTurn`, `queueModeOf` · [DeepSeek](../server/deepseek-session-runtime.js) · `settingsChoices`, `prepareTurn` · [Claude streaming and permissions](../server/claude-code-client.js) · `prompt`, `permission` | [Codex choices](../tests/unit/codexSessionSettings.test.ts) · [ACP readback](../tests/unit/antigravitySettings.test.ts) · [Queue and Steer](../tests/unit/antigravityQueueGateway.test.ts) |
+| Where are Claude commands, skills, compaction and fork implemented? | [Commands and branch checks](../server/deepseek-session-runtime.js) · [SDK fork](../server/claude-fork.mjs) · [Plugin, retry and MCP status](../server/claude-code-client.js) | [Gateway and SDK](../tests/deepseek-runtime.test.mjs) · [Command menu](../tests/unit/sessionComposer.test.ts) · [Edit consent](../tests/unit/nativeSessionSettings.test.ts) |
 | How does the DeepSeek launcher map to Office? | [Importer](../scripts/import-deepseek-key.mjs) · [profile](../server/office-runtime-profiles.js) · [credential loader](../server/deepseek-credentials.js) · [SDK options](../server/claude-code-client.js) | [Override drift and key privacy](../tests/deepseek-credentials.test.mjs) · [Steer, questions, images, MCP, approvals and reset](../tests/deepseek-runtime.test.mjs) with a local mock model endpoint |
-| Where are subagent history and activity recorded? | [Codex runtime](../server/codex-session-runtime.js) · `subagentHistory` · [ACP runtime](../server/antigravity-session-runtime.js) · `observeDelegation` · [Claude child lookup](../server/claude-subagents.mjs) | [Claude parent validation and recent text](../tests/deepseek-runtime.test.mjs) · [Codex children](../tests/unit/codexSubagents.test.ts) · [Parent activity](../tests/unit/antigravitySubagentActivity.test.ts) |
+| Where are subagent history and activity recorded? | [Codex runtime](../server/codex-session-runtime.js) · `subagentHistory` · [ACP runtime](../server/antigravity-session-runtime.js) · `observeDelegation` · [Claude child lookup](../server/claude-subagents.mjs) | [Claude parent validation and paging](../tests/deepseek-runtime.test.mjs) · [Codex children](../tests/unit/codexSubagents.test.ts) · [Parent activity](../tests/unit/antigravitySubagentActivity.test.ts) |
 | Why does dictation work without a voice call, or usage without quota? | [Google dictation](../server/office-google-dictation.js) · [Codex voice](../server/codex-office-voice.js) · [Gateway](../server/codex-office-gateway.js) · `usageOverview` | [Dictation key and cooldown](../tests/unit/officeGoogleDictation.test.ts) · [Context usage](../tests/unit/antigravityContextUsage.test.ts) · [Quota](../tests/unit/antigravityQuota.test.ts) |
 
 ### Explicit Non-Goals Inside the Google Suite

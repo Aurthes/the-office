@@ -381,3 +381,17 @@ it("uses the Claude profile's selected send mode and exposes effort and plan mod
   await act(async () => { fireEvent.change(screen.getByLabelText("Select send mode"), { target: { value: "queue" } }); });
   expect(call).toHaveBeenCalledWith("session.settings.update", expect.objectContaining({ provider, settings: { queueMode: "queue" } }));
 });
+
+it("requires explicit confirmation before auto-accepting Claude file edits", async () => {
+  const provider = "deepseek";
+  const call = vi.fn(async () => ({ ...choices, provider, current: { ...current, accessMode: "default" },
+    accessModes: [{ id: "default", name: "Default", allowed: true }, { id: "acceptEdits", name: "Auto-accept file edits", allowed: true }] }));
+  render(React.createElement(SessionSettings, { client: { call }, threadId: "worker", target: { provider, ready: true }, disabled: false, active: false }));
+  const select = await screen.findByLabelText("Select access mode");
+  fireEvent.change(select, { target: { value: "acceptEdits" } });
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(call).toHaveBeenCalledTimes(1);
+  fireEvent.change(select, { target: { value: "acceptEdits" } });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Allow automatic edits" })); });
+  expect(call).toHaveBeenCalledWith("session.settings.update", expect.objectContaining({ settings: { accessMode: "acceptEdits", confirmAcceptEdits: true } }));
+});

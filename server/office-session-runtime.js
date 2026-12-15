@@ -206,7 +206,7 @@ class OfficeSessionRuntime {
     const owner = this.forId(id), source = owner.capabilities(id), target = (owner.id === this.backend || this.switched) && this.target()?.capabilities(id);
     return { ...source, send: Boolean(target?.send), queue: Boolean(target?.queue),
       queueWhenIdle: target?.queueWhenIdle, schedules: Boolean(target?.schedules ?? target?.send),
-      ...(owner.id !== this.backend ? { voice: false, dictation: false } : {}) };
+      ...(owner.id !== this.backend ? { voice: false, dictation: false, claudeTools: false } : {}) };
   }
   canAuthenticateInput(id) { return this.readyForInput(id) ? this.target().canAuthenticateInput(id) : false; }
   async requireInputAccount(id) { this.store.get(id); if (!this.ready()) throw unavailable("The target backend"); await this.target().requireInputAccount(id); }

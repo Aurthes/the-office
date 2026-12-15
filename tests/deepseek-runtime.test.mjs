@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { createGatewayClient } from "../server/office-todo-mcp.js";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, existsSync, mkdtempSync, rmSync, readFileSync, writeFileSync } from "node:fs";
+import { readdirSync, mkdirSync, existsSync, mkdtempSync, rmSync, readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import http from "node:http";
@@ -252,6 +252,30 @@ test(
       origin + "/mcp",
     );
     assert.equal((await f.send("first test")).items.at(-1).content, "mock reply");
+    const adapter = f.runtime.active;
+    f.store.name = (name) => name;
+    const source = adapter.data(f.row);
+    const configs = readdirSync(adapter.configRoot);
+    const journals = readdirSync(adapter.directory);
+    const fork = (guard) => adapter.fork({ threadId: f.row.id, name: "rollback" }, guard);
+    await assert.rejects(
+      fork(() => {
+        source.version++;
+      }),
+      /Conversation changed/,
+    );
+    const save = f.store.save;
+    f.store.save = () => {
+      throw Error("disk full");
+    };
+    await assert.rejects(
+      fork(() => {}),
+      /disk full/,
+    );
+    f.store.save = save;
+    assert.equal(f.store.data.sessions.length, 1);
+    assert.deepEqual(readdirSync(adapter.configRoot), configs);
+    assert.deepEqual(readdirSync(adapter.directory), journals);
     assert.equal((await f.send("second test")).items.at(-1).content, "mock reply");
     assert.ok(
       requests.some(
@@ -305,7 +329,12 @@ test(
         if (v === undefined) delete process.env[k];
         else process.env[k] = v;
     }
-    if (process.env.CLAW3D_OFFICE_CLAUDE_BIN) await checkGateway(origin, requests, blockedFile);
+    if (process.env.CLAW3D_OFFICE_CLAUDE_BIN) {
+      await checkGateway(origin, requests, blockedFile);
+      t.diagnostic(
+        "Real CLI + disposable Gateway verified MCP, fork/resume, compaction boundary and managed skill expansion",
+      );
+    }
     assert.ok(requests.every(({ auth, body }) => auth === "Bearer mock-provider" && body.model === "deepseek-flash"));
     await f.runtime.active.settingsUpdate(f.row.id, { model: "deepseek-v4-pro[1m]", effort: "high" }, () => {});
     await f.send("test pro");
@@ -483,6 +512,64 @@ async function checkGateway(origin, requests, blockedFile) {
     assert.match(JSON.stringify(result.content), /todos/);
     assert.ok(!actual.body.tools.some((tool) => tool.name === "mcp__office_tasks__session_refresh_from"));
     assert.ok(actual.body.tools.some((tool) => tool.name === "mcp__office_tasks__todo_get"));
+    const commands = await client.call("session.composer.options", { threadId, kind: "command", query: "" });
+    assert.ok(commands.options.some((c) => c.id === "office-library"));
+    await assert.rejects(client.call("session.composer.options", { threadId, kind: "file", query: "" }));
+    const mcp = await client.call("session.mcp", { threadId });
+    assert.equal(mcp.servers[0].name, "office_tasks");
+    assert.equal(mcp.servers[0].status, "connected");
+    assert.doesNotMatch(JSON.stringify(mcp), /headers|Bearer|http:/);
+    await assert.rejects(client.call("session.fork", { threadId, requestId: "bad-fork", lastTurnId: "foreign" }));
+    await assert.rejects(
+      client.call("session.settings.update", {
+        threadId,
+        provider: "deepseek",
+        settings: { accessMode: "acceptEdits" },
+      }),
+    );
+    await client.call("session.settings.update", {
+      threadId,
+      provider: "deepseek",
+      settings: { accessMode: "acceptEdits", confirmAcceptEdits: true },
+    });
+    const fork = { threadId, requestId: "clone-one", name: "Claude branch" };
+    const branch = await client.call("session.fork", fork);
+    assert.notEqual(branch.threadId, threadId);
+    const branchSettings = await client.call("session.settings.choices", { ...branch, provider: "deepseek" });
+    assert.equal(branchSettings.current.accessMode, "default");
+    await client.call("session.settings.update", {
+      threadId,
+      provider: "deepseek",
+      settings: { accessMode: "default" },
+    });
+    assert.deepEqual(await client.call("session.fork", fork), branch);
+    const branchHistory = await client.call("session.history", branch);
+    assert.match(JSON.stringify(branchHistory), /gateway prompt/);
+    async function settle(id) {
+      for (let i = 0; i < 200; i++) {
+        const snapshot = await client.call("session.attach", { threadId: id });
+        if (!snapshot.activeTurnId) {
+          assert.equal(snapshot.turnStatus, "completed", snapshot.error);
+          return;
+        }
+        await delay(50);
+      }
+      assert.fail("Claude did not settle");
+    }
+    await client.call("session.send", { ...branch, message: "branch alone", requestId: "branch-test" });
+    await settle(branch.threadId);
+    const afterFork = requests.find((r) => JSON.stringify(r.body.messages).includes("branch alone"));
+    assert.ok(afterFork);
+    assert.match(JSON.stringify(afterFork.body.messages), /gateway prompt/);
+    assert.doesNotMatch(JSON.stringify(await client.call("session.history", { threadId })), /branch alone/);
+    await client.call("session.compact", { threadId, requestId: "compact-one" });
+    await settle(threadId);
+    const historyAfter = await client.call("session.history", { threadId });
+    assert.match(JSON.stringify(historyAfter), /Context compacted/);
+    await client.call("session.send", { threadId, message: "/office-library sample", requestId: "skill-one" });
+    await settle(threadId);
+    const skillRequest = JSON.stringify(requests.at(-1).body.messages);
+    assert.ok(skillRequest.includes("library_access") && skillRequest.includes("sample"), "managed skill expanded");
   } finally {
     client.close();
     if (gateway.exitCode === null) gateway.kill("SIGTERM");
@@ -571,6 +658,35 @@ test("Claude delegation activity and history require a verified current parent a
   const page = await read();
   assert.equal(page.messages[0].content, "verified");
   assert.doesNotMatch(JSON.stringify(page), /private/);
+  let parentUuid = null;
+  const records = Array.from({ length: 55 }, (_, i) => {
+    const r = JSON.parse(record);
+    r.parentUuid = parentUuid;
+    r.uuid = randomUUID();
+    parentUuid = r.uuid;
+    r.message.content[1].text = "record " + i;
+    return JSON.stringify(r);
+  });
+  writeFileSync(path.join(dir, "agent-" + child + ".jsonl"), records.join("\n") + "\n");
+  const latest = await read();
+  assert.equal(latest.messages.length, 50);
+  const previous = await read({ cursor: latest.nextCursor });
+  assert.equal(previous.messages.length, 5);
+  assert.equal(previous.nextCursor, null);
+  assert.deepEqual(
+    [...previous.messages, ...latest.messages].map((m) => m.content),
+    records.map((_, i) => "record " + i),
+  );
+  await assert.rejects(read({ cursor: "not-a-cursor" }));
+  const long = JSON.parse(record);
+  const text = "𠮷".repeat(40000) + "fin";
+  long.message.content[1].text = text;
+  writeFileSync(path.join(dir, "agent-" + child + ".jsonl"), JSON.stringify(long) + "\n");
+  const tail = await read();
+  assert.ok(tail.nextCursor);
+  const head = await read({ cursor: tail.nextCursor });
+  assert.equal([...head.messages, ...tail.messages].map((m) => m.content).join(""), text);
+
   await assert.rejects(read({ childThreadId: "unlinked" }));
   await assert.rejects(read({ parentThreadId: randomUUID() }));
   await assert.rejects(read({ childThreadId: "../escape" }));
@@ -642,4 +758,37 @@ test("Claude Queue leaves busy input in the Office inbox", async (t) => {
   assert.equal(queued.length, 1);
   assert.equal(queued[0].message, "later message");
   await f.runtime.stop(f.row.id, first.turnId);
+});
+
+test("retry transient local startup once, never replay consumed input or expose SDK errors", async (t) => {
+  let starts = 0;
+  const f = await harness(t, async function* ({ prompt }) {
+    starts++;
+    if (starts === 1) throw Object.assign(Error("spawn"), { code: "EAGAIN" });
+    await prompt.iterator().next();
+    if (starts > 2) throw Object.assign(Error("mock-provider"), { code: "EAGAIN" });
+    yield { type: "system", subtype: "api_retry", attempt: 1, max_retries: 2, error: "mock-provider" };
+    yield { type: "result", subtype: "success" };
+  });
+  const state = await f.send("start");
+  assert.equal(starts, 2);
+  assert.ok(state.items.some((item) => item.content.includes("Claude API retry 1 of 2")));
+  await f.runtime.send(f.row.id, "consumed", randomUUID(), [], { userSend: {} });
+  for (let i = 0; i < 120 && state.turn; i++) await delay(10);
+  assert.equal(state.turnStatus, "failed");
+  assert.equal(starts, 3);
+  assert.doesNotMatch(readFileSync(state.file, "utf8"), /mock-provider/);
+});
+test("Stop during local startup backoff prevents another launch", async (t) => {
+  let attempts = 0;
+  const f = await harness(t, async function* () {
+    attempts++;
+    throw Object.assign(Error("spawn"), { code: "EMFILE" });
+  });
+  const receipt = await f.runtime.send(f.row.id, "stop retry", randomUUID(), [], { userSend: {} });
+  for (let i = 0; i < 100 && !attempts; i++) await delay(5);
+  await f.runtime.stop(f.row.id, receipt.turnId);
+  await delay(300);
+  assert.equal(attempts, 1);
+  assert.equal(f.runtime.active.data(f.row).turnStatus, "interrupted");
 });

@@ -33,7 +33,7 @@ import type { MessageSearchTarget } from "./MessageSearchResults";
 export type SessionInspection = {
   id: string; name: string; workspace: string; project: string; projectId?: string | null;
   status: "running" | "idle" | "unknown";
-  controlsAvailable?: boolean; settingsTarget?: SettingsTarget; runtimeLabel?: string; capabilities?: { nativeConversationTools?: boolean; refresh?: boolean; queue?: boolean; subagents?: boolean }; model?: string | null; runtime?: string; terminalAvailable?: boolean;
+  controlsAvailable?: boolean; settingsTarget?: SettingsTarget; runtimeLabel?: string; capabilities?: { claudeTools?: boolean; nativeConversationTools?: boolean; refresh?: boolean; queue?: boolean; subagents?: boolean }; model?: string | null; runtime?: string; terminalAvailable?: boolean;
 };
 function CharacterLoading() {
   const t = useUiText();
@@ -444,7 +444,7 @@ export function ExistingSessionPanel({ client, threadId, active = true, onReturn
               <button type="button" disabled={!data?.controlsAvailable} onClick={event => openCharacter(event, "rename")} className="session-action session-action--rename"><span className="session-action-icon"><PencilLine size={16} aria-hidden="true" /></span><span className="session-action-label">{t("Rename session")}</span><ChevronRight className="session-action-chevron" size={14} aria-hidden="true" /></button>
               <button type="button" disabled={!data?.controlsAvailable || !projects.length} onClick={event => openCharacter(event, "reassign")} className="session-action session-action--reassign"><span className="session-action-icon"><ArrowRightLeft size={16} aria-hidden="true" /></span><span className="session-action-label">{t("Reassign")}</span><ChevronRight className="session-action-chevron" size={14} aria-hidden="true" /></button>
             </> : null}
-            {onFork && nativeTools ? <button type="button" disabled={forkDisabled || !data?.controlsAvailable} onClick={() => onFork()} className="session-action"><span className="session-action-icon"><CopyPlus size={16} aria-hidden="true" /></span><span className="session-action-label">{t("Fork agent")}</span><ChevronRight className="session-action-chevron" size={14} aria-hidden="true" /></button> : null}
+            {onFork && (nativeTools || data?.capabilities?.claudeTools) ? <button type="button" disabled={forkDisabled || !data?.controlsAvailable} onClick={() => onFork()} className="session-action"><span className="session-action-icon"><CopyPlus size={16} aria-hidden="true" /></span><span className="session-action-label">{t("Fork agent")}</span><ChevronRight className="session-action-chevron" size={14} aria-hidden="true" /></button> : null}
             {onReturnToEarth ? <button type="button" disabled={returnDisabled || !data?.controlsAvailable} onClick={onReturnToEarth}
               title={returnDisabled ? t("Stop the current task or wait for the previous return journey") : t("Archive this original session and keep its history")}
               className="session-action session-action--return"><span className="session-action-icon"><LogOut size={16} aria-hidden="true" /></span><span className="session-action-label">{t("Return to Earth (archive)")}</span><ChevronRight className="session-action-chevron" size={14} aria-hidden="true" /></button> : null}

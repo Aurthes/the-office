@@ -195,3 +195,17 @@ describe("native composer menu", () => {
     await act(async () => {}); expect(input).not.toHaveFocus();
   });
 });
+
+it("opens Claude slash commands while leaving Codex references off", async () => {
+  const call = fixture("claude-commands", { capabilities: { nativeConversationTools: false, claudeTools: true, send: true }, features: { composer: false } });
+  const input = screen.getByLabelText("Send to session");
+  await waitFor(() => expect(input).toBeEnabled());
+  fireEvent.change(input, { target: { value: "/com" } });
+  fireEvent.click(await screen.findByRole("option", { name: /compact/i }));
+  await waitFor(() => expect(call).toHaveBeenCalledWith("session.compact", expect.objectContaining({ threadId: "claude-commands" })));
+  fireEvent.change(input, { target: { value: "@file" } });
+  expect(screen.queryByLabelText("Codex references")).toBeNull();
+  fireEvent.change(input, { target: { value: "/office-library store this" } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  await waitFor(() => expect(call).toHaveBeenCalledWith("session.send", expect.objectContaining({ message: "/office-library store this" })));
+});

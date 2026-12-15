@@ -125,3 +125,12 @@ it("keeps a single parent activity on update and refuses detail without counting
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(f.call.mock.calls.map(([method]) => method)).toEqual(["session.subagent.list"]);
 });
+
+it("opens a Claude transcript even without a running status", async () => {
+  const child = { ...member("unknown"), historyAvailable: true };
+  const f = fixture([child]);
+  await act(async () => { render(f.view()); });
+  fireEvent.click(screen.getByRole("button", { name: "Subagent history" }));
+  await act(async () => { fireEvent.click(screen.getByRole("menuitem")); });
+  expect(screen.getByRole("dialog")).toHaveTextContent("Child result");
+});

@@ -1,8 +1,9 @@
 "use strict";
 
 const execFile = require("node:util").promisify(require("node:child_process").execFile);
-const { ClaudeCodeClient } = require("./claude-code-client");
+const { ClaudeCodeClient, skillDescriptions } = require("./claude-code-client");
 const { boundHistoryMessages } = require("./codex-session-history");
+const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const { AntigravitySessionRuntime } = require("./antigravity-session-runtime");
@@ -14,6 +15,7 @@ const models = [
 const modes = [
   { id: "default", name: "Default" },
   { id: "plan", name: "Plan" },
+  { id: "acceptEdits", name: "Auto-accept file edits" },
 ];
 
 function deepseekKey(value) {
@@ -81,7 +83,7 @@ class DeepSeekSessionRuntime extends AntigravitySessionRuntime {
   quota() {
     return this.readBalance();
   }
-  async readChildren(threadId, parent, child) {
+  async readChildren(threadId, parent, child, before) {
     const state = this.data(this.store.get(threadId));
     if (typeof parent !== "string" || state.nativeId !== parent || !/^[a-f0-9-]{36}$/i.test(parent))
       throw new Error("Invalid Claude parent");
@@ -89,7 +91,7 @@ class DeepSeekSessionRuntime extends AntigravitySessionRuntime {
     try {
       const { stdout } = await execFile(
         process.execPath,
-        [path.join(__dirname, "claude-subagents.mjs"), parent, ...(child ? [child] : [])],
+        [path.join(__dirname, "claude-subagents.mjs"), parent, ...(child ? [child] : []), ...(before ? [before] : [])],
         {
           env: { CLAUDE_CONFIG_DIR: path.join(this.configRoot, parent) },
           timeout: 10000,
@@ -111,15 +113,34 @@ class DeepSeekSessionRuntime extends AntigravitySessionRuntime {
       result.agents = (await this.readChildren(threadId, parentThreadId)).map((childThreadId) => ({
         parentThreadId,
         childThreadId,
+        historyAvailable: true,
         status: "unknown",
         observedAt: Date.now(),
       }));
     return result;
   }
-  async subagentHistory({ threadId, parentThreadId, childThreadId, proof }) {
+  async subagentHistory({ threadId, parentThreadId, childThreadId, proof, cursor }) {
     if (proof !== "native-parent" || typeof childThreadId !== "string" || !/^[\w-]{1,128}$/.test(childThreadId))
       throw new Error("Invalid Claude child");
-    const messages = await this.readChildren(threadId, parentThreadId, childThreadId);
+    let before;
+    if (cursor != null) {
+      try {
+        if (typeof cursor !== "string" || cursor.length > 1000) throw Error();
+        const saved = JSON.parse(Buffer.from(cursor, "base64url").toString());
+        if (
+          saved.parentThreadId !== parentThreadId ||
+          saved.childThreadId !== childThreadId ||
+          typeof saved.before !== "string" ||
+          !/^[\w-]{1,128}$/.test(saved.before)
+        )
+          throw Error();
+        before = saved.before;
+      } catch {
+        throw Error("Invalid Claude history cursor");
+      }
+    }
+    const page = await this.readChildren(threadId, parentThreadId, childThreadId, before);
+    const messages = page.messages;
     return {
       threadId,
       parentThreadId,
@@ -128,8 +149,134 @@ class DeepSeekSessionRuntime extends AntigravitySessionRuntime {
       status: "unknown",
       observedAt: Date.now(),
       messages: boundHistoryMessages(messages),
-      nextCursor: null,
+      nextCursor: page.before
+        ? Buffer.from(JSON.stringify({ parentThreadId, childThreadId, before: page.before })).toString("base64url")
+        : null,
     };
+  }
+  capabilities() {
+    return { ...super.capabilities(), claudeTools: this.ready() };
+  }
+  idleSource(id) {
+    const row = this.store.get(id),
+      state = this.data(row);
+    if (
+      !state.nativeId ||
+      state.turn ||
+      state.uncertain ||
+      this.scheduler.getRetry(id) ||
+      state.turnStatus !== "completed"
+    )
+      throw Error("Wait for a completed Claude conversation");
+    return { row, state };
+  }
+  commands({ kind, query }) {
+    if (kind !== "command") throw Error("Claude offers slash commands only");
+    const commands = {
+      compact: "Compact Claude context",
+      fork: "Branch this conversation",
+      mcp: "Last Claude MCP status",
+      skills: "List managed skills",
+      model: "Model settings",
+      permissions: "Permission mode",
+      status: "Session status",
+      rename: "Rename this chat",
+      ...skillDescriptions,
+    };
+    return {
+      options: Object.entries(commands)
+        .filter(([name]) => name.startsWith(query || ""))
+        .map(([id, description]) => ({ id, kind, name: "/" + id, description })),
+    };
+  }
+  mcpStatus(id) {
+    const state = this.data(this.store.get(id));
+    const servers = state.wire?.sessions.get(state.nativeId)?.servers;
+    if (!servers) throw Error("No Claude MCP observation yet. Send a message first.");
+    return { servers };
+  }
+  compact(id, requestId) {
+    this.idleSource(id);
+    return this.prompt(id, "/compact", requestId, { onlyIfIdle: true, compact: true });
+  }
+  async fork(input, guard) {
+    if (input.lastTurnId !== undefined) throw Error("Claude forks the current conversation only");
+    const { row, state } = this.idleSource(input.threadId);
+    const name = this.store.name(input.name || row.name.slice(0, 110) + " (fork)");
+    const version = state.version,
+      parent = state.nativeId;
+    if (!/^[a-f0-9-]{36}$/i.test(parent)) throw Error("Invalid Claude parent");
+    let nativeId;
+    try {
+      const { stdout } = await execFile(process.execPath, [path.join(__dirname, "claude-fork.mjs"), parent], {
+        env: { CLAUDE_CONFIG_DIR: path.join(this.configRoot, parent) },
+        timeout: 20000,
+      });
+      if (!/^[a-f0-9-]{36}$/i.test(stdout) || stdout === parent) throw Error();
+      nativeId = stdout;
+    } catch {
+      throw Error("Claude could not create a branch");
+    }
+    const id = crypto.randomUUID();
+    let wroteJournal = false;
+    try {
+      guard();
+      if (this.idleSource(row.id).state !== state || state.version !== version || state.nativeId !== parent)
+        throw Error("Conversation changed during fork");
+      // Never copy delivery receipts, pending work, role or approval state.
+      const branch = {
+        id,
+        name,
+        workspace: row.workspace,
+        projectId: row.projectId,
+        runtimeProvider: this.id,
+        agyBinding: id,
+        settings: { ...row.settings },
+        updatedAt: Date.now(),
+        status: "idle",
+        deepseekModel: row.deepseekModel,
+        deepseekEffort: row.deepseekEffort,
+        deepseekQueueMode: row.deepseekQueueMode,
+        deepseekAccessMode: row.deepseekAccessMode === "plan" ? "plan" : "default",
+      };
+      const items = state.items
+        .filter((m) => !m.inboxPending)
+        .map(({ id, turnId, role, content, timestamp, status, version, phase }) => ({
+          id,
+          turnId,
+          role,
+          content,
+          timestamp,
+          status,
+          version,
+          phase,
+        }));
+      const journal = {
+        nativeId,
+        epoch: crypto.randomUUID(),
+        items,
+        turnStatus: "completed",
+        lastTurnId: state.lastTurnId,
+      };
+      fs.writeFileSync(path.join(this.directory, id + ".json"), JSON.stringify(journal), {
+        flag: "wx",
+        mode: 0o600,
+        flush: true,
+      });
+      wroteJournal = true;
+      this.store.data.sessions.push(branch);
+      try {
+        this.store.save({ durable: true });
+      } catch (error) {
+        this.store.data.sessions.pop();
+        throw error;
+      }
+      return { threadId: id };
+    } catch (error) {
+      if (wroteJournal) fs.rmSync(path.join(this.directory, id + ".json"), { force: true });
+      fs.rmSync(path.join(this.configRoot, nativeId), { recursive: true, force: true });
+      throw error;
+    }
   }
   promptCapabilities(row) {
     const base = super.promptCapabilities(row);
@@ -154,6 +301,12 @@ class DeepSeekSessionRuntime extends AntigravitySessionRuntime {
     const applied = bound && this.sessions.get(id)?.claudeSettings;
     if (applied) Object.assign(choices.effective, applied);
     return choices;
+  }
+  async settingsUpdate(id, input, guard) {
+    const { confirmAcceptEdits, ...patch } = input || {};
+    if (patch.accessMode === "acceptEdits" && confirmAcceptEdits !== true)
+      throw Error("Confirm automatic file edits for this session");
+    return super.settingsUpdate(id, patch, guard);
   }
   modelCatalog() {
     return { models, current: current.model, access: { choices: modes } };

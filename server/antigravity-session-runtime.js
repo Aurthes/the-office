@@ -1120,7 +1120,7 @@ class AntigravitySessionRuntime {
       return this.prompt(id, message, requestId, { ...input, blocks, assets, attachments });
     });
   }
-  prompt(id, message, requestId, { onlyIfIdle, steer = false, guard, inbox, human = false, clientId = requestId, context, originalInputs, background, automaticRetry = null, trigger, continuation, runtimeDispatch, blocks = [], assets, attachments = [] } = {}) {
+  prompt(id, message, requestId, { onlyIfIdle, compact = false, steer = false, guard, inbox, human = false, clientId = requestId, context, originalInputs, background, automaticRetry = null, trigger, continuation, runtimeDispatch, blocks = [], assets, attachments = [] } = {}) {
     if (!this.ready()) throw unavailable(this.label + " on this host");
     this.validatePromptInput(message, requestId, blocks.length > 0);
     const row = this.store.get(id), state = this.data(row);
@@ -1147,6 +1147,8 @@ class AntigravitySessionRuntime {
     const turn = previous || { id: crypto.randomUUID(), startedAt, client: null, stopped: false, disconnected: false, written: false,
       pending: new Set(), sequence: 0, latest: null, chunks: new Map(), tools: new Map(),
       thoughts: [], activeThought: null, activeThoughtKey: null, activeMessage: null, activeMessageKey: null, workMeta: new Map() };
+    if (previous?.compact) throw unavailable("Steering during compaction");
+    if (compact) turn.compact = true;
     if (previous) {
       for (const prior of state.items) {
         if (prior.turnId !== turn.id) continue;
@@ -1156,7 +1158,7 @@ class AntigravitySessionRuntime {
     }
     const input = { id: `${turn.id}:${crypto.randomUUID()}`, turnId: turn.id, ...(!inbox ? { clientId: requestId, delivery: "sending" } : { inboxPending: true }),
       role: "user", content: message, ...(attachments.length ? { attachments, assets } : {}), timestamp: startedAt, status: "inProgress", version: state.version + 1 };
-    const operation = { input, order: ++turn.sequence, requestId, inbox, human, clientId, context, originalInputs, blocks, runtimeDispatch,
+    const operation = { input, compact, order: ++turn.sequence, requestId, inbox, human, clientId, context, originalInputs, blocks, runtimeDispatch,
       confirm: null, reject: null, confirmed: false };
     operation.continuation = continuation || trigger === "schedule";
     const handoff = !inbox && runtimeDispatch?.runtimeHandoff;
@@ -1237,7 +1239,7 @@ class AntigravitySessionRuntime {
         this.replyContext.prepare(row.id, operation.requestId, operation.context, operation.continuation ? "continue" : "handoff");
       }
       const company = this.store.companyContext?.(row.id);
-      const packet = this.store.contextPacket(row, {
+      const packet = operation.compact ? {} : this.store.contextPacket(row, {
         tasks: this.store.todoContext?.(row.id),
         company,
       }) || {};
@@ -1245,7 +1247,7 @@ class AntigravitySessionRuntime {
       const rawInstructions = typeof this.instructions === "function" ? this.instructions(row, company) : this.instructions;
       const instructionsText = typeof rawInstructions === "string" && rawInstructions ? rawInstructions : "";
       const instructionsHash = promptSectionHash(instructionsText);
-      const sendInstructions = Boolean(instructionsHash) && (state.instructionsNativeId !== nativeId || state.instructionsHash !== instructionsHash);
+      const sendInstructions = !operation.compact && Boolean(instructionsHash) && (state.instructionsNativeId !== nativeId || state.instructionsHash !== instructionsHash);
       const useSlices = Array.isArray(packet.slices) && packet.slices.length > 0;
       let contextTexts = [];
       let contextHash = null;
@@ -1282,7 +1284,7 @@ class AntigravitySessionRuntime {
         turn.agyStepBefore = readLatestAgyStepIndex(state.nativeId, { conversationsDir: this.agyConversationsDir });
       }
       const response = await turn.client.call("session/prompt",
-        { sessionId: state.nativeId, prompt: [{ type: "text", text: text.join("\n\n") }, ...operation.blocks] }, 0);
+        { sessionId: state.nativeId, ...(operation.compact ? {compact:true}:{}), prompt: [{ type: "text", text: text.join("\n\n") }, ...operation.blocks] }, 0);
       if (!stopReasons.has(response.stopReason)) throw new Error("Antigravity returned no recognized prompt outcome");
       result = response;
       if (response.usage) this.recordPromptUsage(state, turn, response.usage);

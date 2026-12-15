@@ -66,7 +66,7 @@ export function SessionSettings({ client, threadId, target, revision, disabled, 
     });
     return () => { stopped = true; };
   }, [client, threadId, provider, ready, connected, key, targetRevision, revision, attempt]);
-  const update = async (settings: Partial<ChatSettings> & { confirmFullAccess?: boolean; resetModelDefaults?: true }) => {
+  const update = async (settings: Partial<ChatSettings> & { confirmFullAccess?: boolean; confirmAcceptEdits?: boolean; resetModelDefaults?: true }) => {
     const unavailable = (settings.model !== undefined || settings.effort !== undefined || settings.fastMode !== undefined) && !choices?.modelAvailable
       || settings.resetModelDefaults && (choices?.modelOverride !== true || !connected)
       || settings.accessMode !== undefined && !choices?.accessAvailable
@@ -126,7 +126,8 @@ export function SessionSettings({ client, threadId, target, revision, disabled, 
   const queueModeLabel = queueModeOption ? t(queueModeOption.name) : current.queueMode === "queue" ? t("Queue") : current.queueMode === "steer" ? t("Steer") : t("Send mode");
   const queueModeDescription = queueModeOption?.description ? t(queueModeOption.description) : t("Choose how messages sent while working are handled");
   const changeAccess = (value: string) => {
-    if (value === ":danger-full-access" && current.accessMode !== value) setConfirmKey(key);
+    if (provider === "deepseek" && value === "acceptEdits" && current.accessMode !== value) setConfirmKey(key);
+    else if (value === ":danger-full-access" && current.accessMode !== value) setConfirmKey(key);
     else void update({ accessMode: value });
   };
   const changeQueueMode = (value: string) => {
@@ -178,7 +179,12 @@ export function SessionSettings({ client, threadId, target, revision, disabled, 
       </div> : null}
     </div> : null}
     {permissionsOpen ? <div className="mb-2 rounded-xl border border-white/15 bg-[#172330] p-3"><label className="text-xs text-white/60">{t("Permissions")}<select aria-label={t("Select access mode")} value={current.accessMode} disabled={accessBlocked} onChange={event => changeAccess(event.target.value)} className={selectClass}>{!access ? <option value={current.accessMode}>{accessLabel}</option> : null}{choices?.accessModes.map(mode => <option key={mode.id} value={mode.id} disabled={!mode.allowed}>{t(mode.name)}</option>)}</select></label></div> : null}
-    {confirmKey === key && choices?.accessAvailable ? <section role="dialog" aria-label={t("Confirm full access")} className="mb-2 rounded-xl border border-amber-300/30 bg-amber-900/15 p-3 text-xs text-amber-100">
+    {confirmKey === key && provider === "deepseek" && choices?.accessAvailable ? <section role="dialog" aria-label="Confirm automatic file edits" className="mb-2 rounded-xl border border-amber-300/40 p-3 text-xs">
+      <p>Allow Claude Code to edit files in this workspace without asking for each edit? This setting persists for this chat.</p>
+      <button disabled={accessBlocked} onClick={() => void update({ accessMode: "acceptEdits", confirmAcceptEdits: true })} className="min-h-10 px-3">Allow automatic edits</button>
+      <button onClick={() => setConfirmKey(null)} className="min-h-10 px-3">{t("Cancel")}</button>
+    </section> : null}
+    {confirmKey === key && provider === "codex" && choices?.accessAvailable ? <section role="dialog" aria-label={t("Confirm full access")} className="mb-2 rounded-xl border border-amber-300/30 bg-amber-900/15 p-3 text-xs text-amber-100">
       <p>{t("Full access lets Codex access files outside the workspace, run commands, and use the network without individual approvals. This applies to future tasks in this session.")}</p>
       <div className="mt-2 flex gap-2"><button disabled={accessBlocked} onClick={() => void update({ accessMode: ":danger-full-access", confirmFullAccess: true })} className="min-h-10 rounded-lg border border-amber-300/40 px-3">{t("Enable full access")}</button><button onClick={() => setConfirmKey(null)} className="min-h-10 px-3 text-white/70">{t("Cancel")}</button></div>
     </section> : null}

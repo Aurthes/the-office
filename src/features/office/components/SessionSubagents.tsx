@@ -8,7 +8,7 @@ import { useUiText } from "@/lib/i18n/ui-language";
 export type Collaboration = { parentThreadId: string; itemId: string; tool: string; source?: "activity"; activityKind?: "started" | "interacted" | "interrupted" | "completed"; callStatus?: string; prompt: string; agents: { threadId: string; status: string }[]; truncated?: boolean };
 type Target = { parentThreadId: string; turnId?: string; itemId?: string; proof?: "native-parent"; childThreadId: string; title: string; sourceLabel?: string };
 type Observation = { parentThreadId: string; childThreadId: string; status: string; observedAt: number };
-type Member = Observation & { title?: string };
+type Member = Observation & { title?: string; historyAvailable?: boolean };
 type Activity = { id: string; title?: string; phase: "requested" | "callFinished" | "callFailed" };
 const activityLabels: Record<Activity["phase"], string> = {
   requested: "Delegation observed", callFinished: "Delegation call finished", callFailed: "Delegation call failed",
@@ -137,9 +137,9 @@ export function SubagentMenu() {
   const t = useUiText(), context = useContext(Context);
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null), menu = useRef<HTMLDivElement>(null), trigger = useRef<HTMLButtonElement>(null);
-  const rows = [...(context?.members.values() || [])].filter(row => ["running", "pendingInit"].includes(row.status));
+  const rows = [...(context?.members.values() || [])].filter(row => row.historyAvailable || ["running", "pendingInit"].includes(row.status));
   const activities = [...(context?.activities.values() || [])];
-  const label = t(activities.length ? "Subagent activity" : "Active subagents");
+  const label = t(activities.length ? "Subagent activity" : rows.some(row => row.historyAvailable) ? "Subagent history" : "Active subagents");
   const visible = rows.length > 0 || activities.length > 0;
   const close = () => { setOpen(false); trigger.current?.focus({ preventScroll: true }); };
   useLayoutEffect(() => {

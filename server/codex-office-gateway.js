@@ -655,6 +655,17 @@ const nativeConversationMethods = new Set([
   "session.edit.prepare", "session.edit.commit", "session.composer.options", "session.compact", "session.mcp",
   "session.workspace.list", "session.workspace.read", "session.prediction",
 ]);
+const claudeMethods = new Set(["session.fork","session.composer.options","session.compact","session.mcp"]);
+function claudeTools(id) {
+  if(runtime.providerOf(id)!=="deepseek")return null;
+  if(runtime.backend!=="deepseek")throw unavailable("Select Claude Code first");
+  return runtime.selected(id);
+}
+function blockedNativeMethod(id,method) {
+  if(!nativeConversationMethods.has(method))return false;
+  if(claudeMethods.has(method) && claudeTools(id))return false;
+  return runtime.capabilities(id).nativeConversationTools===false;
+}
 const methods = {
   "session.refresh.maintenance": p => maintenanceRefresh.request(p),
   "session.refresh.guided": p => guidedRefresh.request({ ...p, threadId: p.threadId || p.actorId }),
@@ -786,7 +797,12 @@ const methods = {
   "recruitment.save": p => { requireCodex(); return store.saveRecruitmentTemplate(p); },
   "recruitment.delete": p => { requireCodex(); return store.deleteRecruitmentTemplate(p); },
   "recruitment.default": p => { requireCodex(); return store.setRecruitmentDefault(p); },
-  "session.fork": p => store.forkSession(p),
+  "session.fork": p => {
+    const adapter=claudeTools(p.threadId);
+    if(!adapter)return store.forkSession(p);
+    const guard=()=>{if(claudeTools(p.threadId)!==adapter)throw unavailable("Claude backend changed"); refresh.assertAvailable(p.threadId);};
+    return store.mutation(p.threadId,()=>store.once(p,()=>adapter.fork(p,guard)));
+  },
   "session.new": p => { const row = store.get(p.threadId); return createSession({ name: p.name || "New chat", projectId: row.projectId, workspace: row.workspace, runtimeProvider: p.runtimeProvider, requestId: p.requestId }); },
   "session.firefighter": async () => { const result = await store.firefighter(); runtime.selected(result.threadId); return result; },
   "session.rename": p => { runtime.selected(p.threadId); return store.renameSession(p); },
@@ -877,9 +893,9 @@ const methods = {
     if (!(await account()).loggedIn) throw new Error("Sign in to Codex for Office before sending");
     return store.once(p, () => controls.commitEdit(p.threadId, p));
   },
-  "session.composer.options": p => composer.options(p.threadId, p.kind, p.query),
-  "session.compact": p => { store.get(p.threadId); if (voice.active?.threadId === p.threadId) throw new Error("End the voice call before compacting"); return store.once(p, () => controls.compact(p.threadId)); },
-  "session.mcp": async p => { store.get(p.threadId); const result = await native.call("mcpServerStatus/list", { limit: 50 }); return { servers: result.data.map(server => ({ name: server.name, status: server.runtimeStatus || server.authStatus, tools: Object.keys(server.tools || {}).length })) }; },
+  "session.composer.options": p => claudeTools(p.threadId)?.commands(p) ?? composer.options(p.threadId, p.kind, p.query),
+  "session.compact": p => { store.get(p.threadId); if (voice.active?.threadId === p.threadId) throw new Error("End the voice call before compacting"); return store.once(p, () => claudeTools(p.threadId)?.compact(p.threadId,p.requestId) ?? controls.compact(p.threadId)); },
+  "session.mcp": async p => { store.get(p.threadId); const claude=claudeTools(p.threadId); if(claude)return claude.mcpStatus(p.threadId); const result = await native.call("mcpServerStatus/list", { limit: 50 }); return { servers: result.data.map(server => ({ name: server.name, status: server.runtimeStatus || server.authStatus, tools: Object.keys(server.tools || {}).length })) }; },
   "session.continue": async p => { store.get(p.threadId); requireCapability(p.threadId, "send"); await runtime.requireInputAccount(p.threadId); const pending = store.pendingQuestions(p.threadId).map(q => q.requestId); const result = await runtime.send(p.threadId, "Continue where you left off.", p.requestId, [], { resumeInterrupted: true }); store.clearQuestions(p.threadId, pending); return result; },
   "session.stop": async p => { store.get(p.threadId); requireCapability(p.threadId, "stop"); refresh.cancel(p.threadId); try { return await runtime.stop(p.threadId, p.turnId); } finally { const row = todos.bound(p.threadId); if (row) broadcast("todos.updated", { id: row.id }); } },
   "office.modelDefaults.get": p => modelDefaults(p.provider),
@@ -984,8 +1000,7 @@ const officeMcpHttp = createOfficeMcpHttpHandler({
     }
     const params = { ...input, actorId: actor };
     const sessionId = params.threadId || params.actorId;
-    if (sessionId && nativeConversationMethods.has(method) &&
-      runtime.capabilities(sessionId).nativeConversationTools === false) throw unavailable("This action");
+    if (sessionId && blockedNativeMethod(sessionId,method)) throw unavailable("This action");
     if (sessionId && refreshMethods.has(method) &&
       runtime.capabilities(sessionId).refresh !== true &&
       runtime.capabilities(sessionId).nativeConversationTools === false) throw unavailable("This action");
@@ -1067,8 +1082,7 @@ wss.on("connection", (ws, req) => {
           params = { ...params, actorId: actor };
         }
         const sessionId = params.threadId || params.actorId;
-        if (sessionId && nativeConversationMethods.has(frame.method) &&
-          runtime.capabilities(sessionId).nativeConversationTools === false) throw unavailable("This action");
+        if (sessionId && blockedNativeMethod(sessionId,frame.method)) throw unavailable("This action");
         if (sessionId && refreshMethods.has(frame.method) &&
           runtime.capabilities(sessionId).refresh !== true &&
           runtime.capabilities(sessionId).nativeConversationTools === false) throw unavailable("This action");

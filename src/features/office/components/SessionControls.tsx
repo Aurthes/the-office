@@ -36,7 +36,7 @@ export type SessionClient = {
   onGap?: (handler: (gap: { expected: number; received: number }) => void) => () => void;
 };
 type Approval = { requestId: string; kind: "command" | "file" | "other"; summary: Record<string, unknown>; details?: string; decisions: string[]; supported: boolean; submitted?: boolean };
-type Snapshot = RecoveryState & { capabilities?: { send: boolean; stop: boolean; approvals: boolean; nativeConversationTools?: boolean }; workActivity?: WorkActivity | null; userSends?: UserSendSummary; historyEpoch?: string; connected: boolean; version: number; hasMore?: boolean; activeTurnId: string | null; activeTurnStartedAt?: number | null; turnStatus?: string; stopped?: boolean; error?: string | null; retryAt?: number | null; retrying?: boolean; retryExhausted?: boolean; settingsTarget?: SettingsTarget; settingsRevision?: string | null; queueMode?: QueueMode | null; features?: { dictation: boolean; dictationHTTP?: boolean; dictationReason?: string | null; dictationRetryAt?: number | null; voice: boolean; prediction: boolean; accountVersion?: number; composer?: boolean; chatReferences?: boolean; attachments?: boolean; attachmentTypes?: string[] }; tokenUsage?: { last: { inputTokens: number; outputTokens: number }; modelContextWindow?: number | null }; items: LiveSessionItem[]; approvals: Approval[]; approvalCount?: number; questions?: SessionQuestionRequest[] };
+type Snapshot = RecoveryState & { capabilities?: { claudeTools?: boolean; send: boolean; stop: boolean; approvals: boolean; nativeConversationTools?: boolean }; workActivity?: WorkActivity | null; userSends?: UserSendSummary; historyEpoch?: string; connected: boolean; version: number; hasMore?: boolean; activeTurnId: string | null; activeTurnStartedAt?: number | null; turnStatus?: string; stopped?: boolean; error?: string | null; retryAt?: number | null; retrying?: boolean; retryExhausted?: boolean; settingsTarget?: SettingsTarget; settingsRevision?: string | null; queueMode?: QueueMode | null; features?: { dictation: boolean; dictationHTTP?: boolean; dictationReason?: string | null; dictationRetryAt?: number | null; voice: boolean; prediction: boolean; accountVersion?: number; composer?: boolean; chatReferences?: boolean; attachments?: boolean; attachmentTypes?: string[] }; tokenUsage?: { last: { inputTokens: number; outputTokens: number }; modelContextWindow?: number | null }; items: LiveSessionItem[]; approvals: Approval[]; approvalCount?: number; questions?: SessionQuestionRequest[] };
 type StreamSnapshot = Omit<Snapshot, "items"> & { threadId: string; subscriptionId: string;
   items: (LiveSessionItem | (Omit<LiveSessionItem, "content"> & { append: string; baseVersion: number }))[] };
 type Upload = { id: string; name: string; size: number; ref?: string; error?: string };
@@ -124,7 +124,8 @@ export function SessionControls({ client, threadId, runtimeLabel, settingsTarget
   const input = useRef<HTMLTextAreaElement>(null);
   const setInputRef = useCallback((node: HTMLInputElement | HTMLTextAreaElement | null) => { input.current = node as HTMLTextAreaElement | null; }, []);
   const focusPending = useRef(true);
-  const composer = useSessionComposer({ client, threadId, enabled: Boolean(!edit && state?.connected && state.features?.composer), chatReferences: Boolean(state?.features?.chatReferences), text, setText, input, onOpenThread, onError: setError,
+  const claudeCommands = Boolean(state?.capabilities?.claudeTools);
+  const composer = useSessionComposer({ client, threadId, claudeCommands, enabled: Boolean(!edit && state?.connected && (state.features?.composer || claudeCommands)), chatReferences: Boolean(state?.features?.chatReferences), text, setText, input, onOpenThread, onError: setError,
     onCommand: (command, argument) => { void executeCommand(command, argument).catch(cause => setError(cause instanceof Error ? cause.message : "Command failed")); } });
   const suggestedText = prediction?.threadId === threadId && state?.connected && !state.activeTurnId && state.turnStatus === "completed" && !text && !uploads.length && !composer.references.length ? prediction.text : "";
   useEffect(() => {
@@ -422,6 +423,8 @@ export function SessionControls({ client, threadId, runtimeLabel, settingsTarget
   async function executeCommand(command: string, argument: string) {
     if (busy || settingsBusy || !state?.connected) return;
     setError(""); setNotice("");
+    if (claudeCommands && command === "skills") { setText("/office-"); return; }
+    if (claudeCommands && command.startsWith("office-")) { setText("/" + command + " "); return; }
     if (command === "help") { setText("/"); return; }
     if (command === "model" || command === "permissions") { setText(""); setSettingsPanel({ kind: command, nonce: crypto.randomUUID() }); return; }
     if (["mention", "skills", "apps", "agents", "resume"].includes(command)) {
@@ -440,8 +443,8 @@ export function SessionControls({ client, threadId, runtimeLabel, settingsTarget
       return;
     }
     if (command === "mcp") {
-      const result = await action("session.mcp", {}) as { servers: { name: string; status: string; tools: number }[] } | undefined;
-      if (result) { setCommandResult(result.servers.length ? result.servers.map(server => `${server.name} · ${server.status} · ${server.tools} tools`).join("\n") : t("No MCP servers are configured in Office")); setText(""); }
+      const result = await action("session.mcp", {}) as { servers: { name: string; status: string; tools: number | null }[] } | undefined;
+      if (result) { setCommandResult((claudeCommands ? "Last Claude session observation\n" : "") + (result.servers.length ? result.servers.map(server => `${server.name} · ${server.status} · ${server.tools ?? "?"} tools`).join("\n") : t("No MCP servers are configured in Office"))); setText(""); }
       return;
     }
     setError("Unsupported command. Type / to see available commands.");
