@@ -275,6 +275,30 @@ describe("version-bound reads and dispatch", () => {
     const controls = { state: () => ({ historyEpoch: row.historyEpoch }) }, userSends = { observe: vi.fn() };
     return { row, store, controls, userSends, options: { store, controls, userSends } };
   }
+  it("opens a verified empty timeline and still pages into the archive", async () => {
+    const f = reads();
+    const { loadContinuousHistoryPage } = require("../../server/codex-session-history.js");
+    f.store.client.call.mockRejectedValueOnce(Object.assign(Error("thread/timeline/list is not supported yet"), {code:-32601}))
+      .mockResolvedValueOnce({data:[],nextCursor:null});
+    const page = await loadContinuousHistoryPage(f.options, f.row.id);
+    expect(page.messages).toEqual([]);
+    expect(page.nextCursor).toBeTruthy();
+    expect(f.store.client.call).toHaveBeenLastCalledWith("thread/turns/list", expect.objectContaining({threadId:"new", limit:1}));
+    await loadContinuousHistoryPage(f.options, f.row.id, page.nextCursor);
+    expect(f.store.client.call).toHaveBeenLastCalledWith("thread/timeline/list", expect.objectContaining({threadId:"old"}));
+  });
+  it.each(["attempted","nonempty","archive","other error","changed version"])("does not mask timeline failures for %s", async scenario => {
+    const f = reads();
+    if (scenario === "attempted") Object.assign(f.row,{attemptedTurn:true});
+    f.store.client.call.mockRejectedValueOnce(Object.assign(Error("thread/timeline/list is not supported yet"), {code:scenario === "other error" ? -32600 : -32601}))
+      .mockImplementationOnce(async () => {
+        if (scenario === "changed version") f.row.conversationVersion++;
+        return {data:scenario === "nonempty" ? [{id:"race"}] : [],nextCursor:null};
+      });
+    await expect(f.store.call("thread/timeline/list",{threadId:f.row.id,conversationVersion:scenario === "archive" ? 1 : 2}))
+      .rejects.toThrow(scenario === "changed version" ? /Conversation changed/ : /not supported/);
+    expect(f.store.client.call).toHaveBeenCalledTimes(["nonempty","changed version"].includes(scenario) ? 2 : 1);
+  });
   it("binds opaque history cursors to their version and never observes old history into the current user journal", async () => {
     const f = reads();
     const old = await loadConversationHistoryPage(f.options, f.row.id, undefined, undefined, 1);

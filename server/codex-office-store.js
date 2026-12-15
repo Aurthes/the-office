@@ -868,6 +868,13 @@ class CodexOfficeStore {
       }
       catch (error) {
         if (conversationVersion(row) !== readVersion || readNative && row.codexThreadId !== readNative) throw versionChanged("Conversation changed while this operation was in flight. The previous result was not applied.");
+        // Codex 0.177.3 has no timeline for a fresh thread until its first message.
+        if (method === "thread/timeline/list" && params.cursor === undefined && readNative && !row.attemptedTurn && !row.hasTurns
+          && error.code === -32601 && error.message === "thread/timeline/list is not supported yet") {
+          const page = await this.client.call("thread/turns/list", { threadId: readNative, limit: 1, itemsView: "notLoaded" });
+          if (conversationVersion(row) !== readVersion || row.codexThreadId !== readNative) throw versionChanged("Conversation changed while checking empty history.");
+          if (!row.attemptedTurn && !row.hasTurns && Array.isArray(page.data) && !page.data.length && !page.nextCursor) return { data: [], nextCursor: null };
+        }
         if (["thread/resume", "thread/turns/list", "thread/timeline/list"].includes(method) && !row.attemptedTurn && !row.hasTurns && missingRollout(error)) {
           row.codexThreadId = null; row.projectContext = null; row.contextSliceHashes = null; row.contextSlicesHash = null; row.contextThreadId = null; row.developerInstructionsThreadId = null; row.developerInstructionsHash = null; this.save(); return method === "thread/resume" ? this.emptyContext(row) : { data: [], nextCursor: null };
         }
