@@ -6,13 +6,12 @@ const path = require("node:path");
 const { AntigravitySessionRuntime } = require("./antigravity-session-runtime");
 const { officeToolEffect } = require("./office-tool-permissions");
 
-const { deepseek: current } = require("./office-runtime-profiles");
+const { deepseek: current, deepseekOverrides } = require("./office-runtime-profiles");
 const { model } = current;
-const endpoint = "https://api.deepseek.com/anthropic";
 
 function deepseekKey(value) {
   const key = value?.trim();
-  if (!key) throw new Error("Set DEEPSEEK_API_KEY in the Office gateway environment before selecting DeepSeek.");
+  if (!key) throw new Error("Run node scripts/import-deepseek-key.mjs or set DEEPSEEK_API_KEY for the Office Gateway.");
   const cli = process.env.CLAW3D_OFFICE_CLAUDE_BIN;
   if (cli) {
     if (!path.isAbsolute(cli)) throw new Error("CLAW3D_OFFICE_CLAUDE_BIN must be an absolute path");
@@ -36,15 +35,8 @@ function sdkOptions(session, configRoot, key, abortController, canUseTool) {
     CLAUDE_CONFIG_DIR: config,
     ENABLE_TOOL_SEARCH: "false",
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
-    ANTHROPIC_BASE_URL: endpoint,
+    ...deepseekOverrides,
     ANTHROPIC_AUTH_TOKEN: key,
-    ANTHROPIC_MODEL: model,
-    ANTHROPIC_DEFAULT_OPUS_MODEL: model,
-    ANTHROPIC_DEFAULT_SONNET_MODEL: model,
-    ANTHROPIC_DEFAULT_HAIKU_MODEL: "deepseek-flash",
-    CLAUDE_CODE_SUBAGENT_MODEL: "deepseek-flash",
-    CLAUDE_CODE_EFFORT_LEVEL: "max",
-    API_TIMEOUT_MS: "3000000",
   });
   const headers = Object.fromEntries(bridge.headers.map(({ name, value }) => [name, value]));
   return {

@@ -75,7 +75,8 @@ const mcpAddress = `ws://127.0.0.1:${listenPort}`;
 const mcpActors = new Map();
 const codexToolToken = crypto.randomBytes(32).toString("base64url");
 // Keep the provider key out of terminals, other backends and MCP children.
-const deepseekApiKey = process.env.DEEPSEEK_API_KEY;
+const { officeDataPath, readDeepSeekKey } = require("./deepseek-credentials");
+const deepseekOverride = process.env.DEEPSEEK_API_KEY;
 delete process.env.DEEPSEEK_API_KEY;
 const codexEnvironment = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
   !["CLAW3D_GATEWAY_TOKEN", "CLAW3D_PROXY_TOKEN", "STUDIO_ACCESS_TOKEN"].includes(key)));
@@ -95,7 +96,7 @@ function mcpForSession(id) {
 const { OfficeDelivery } = require("./office-delivery");
 const { OfficeUserSends } = require("./office-user-sends");
 const { resendUserInput } = require("./office-user-send-recovery");
-const officePath = path.resolve(process.env.CLAW3D_OFFICE_DATA_DIR || path.join(process.env.CLAW3D_DATA_DIR || path.join(os.homedir(), ".local/share/claw3d"), "office-runtime"));
+const officePath = officeDataPath();
 function officeDirectory() {
   if (selectedBackend === "codex") return require("./codex-office-client").officeEnvironment(officePath).home;
   mkdirSync(officePath, { recursive: true, mode: 0o700 });
@@ -241,7 +242,7 @@ function openSelectedRuntime(provider) {
     const SessionRuntime = provider === "deepseek" ? require("./deepseek-session-runtime").DeepSeekSessionRuntime
       : require("./antigravity-session-runtime").AntigravitySessionRuntime;
     return new SessionRuntime({ directory, store,
-      ...(provider === "deepseek" ? { apiKey: deepseekApiKey } : { command: process.env.CLAW3D_OFFICE_AGY_BIN }),
+      ...(provider === "deepseek" ? { apiKey: readDeepSeekKey(directory, deepseekOverride) } : { command: process.env.CLAW3D_OFFICE_AGY_BIN }),
       publish: publishRuntimeFact, disconnected: () => runtime.exited(provider), mcpServers: antigravityMcpServers, mcpForSession, replyContext, taskScope, workContext,
       instructions: (_, company) => buildWorkflowForRole(company, { includeTaskWorkflow: true }),
       queueUser: input => delivery.enqueue(input),
@@ -280,7 +281,7 @@ const runtime = new OfficeSessionRuntime(store, selectedBackend, openSelectedRun
   },
   selecting: id => {
     if (stopping || reservation.held) throw new Error("Office maintenance is holding the runtime");
-    if (id === "deepseek") require("./deepseek-session-runtime").deepseekKey(deepseekApiKey);
+    if (id === "deepseek") require("./deepseek-session-runtime").deepseekKey(readDeepSeekKey(directory, deepseekOverride));
   },
   started: (id, adapter) => {
     if (id === "codex" && adapter.native?.identity) {

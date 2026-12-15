@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { createGatewayClient } from "../server/office-todo-mcp.js";
 import test from "node:test";
@@ -274,13 +274,22 @@ async function checkGateway(origin, requests, blockedFile) {
   const port = listener.address().port;
   await new Promise((resolve) => listener.close(resolve));
   const token = randomUUID();
+  // Exercise the same one-time importer used by a Gateway without a key in its environment.
+  const office = path.join(root, "office");
+  const { deepseekOverrides } = await import("../server/office-runtime-profiles.js");
+  const lines = Object.entries({ ...deepseekOverrides, ANTHROPIC_AUTH_TOKEN: "mock-provider" }).map(
+    ([name, value]) => "  " + name + "='" + value + "' \\",
+  );
+  writeFileSync(path.join(root, ".zshrc"), ["_claude_deepseek() {", ...lines, '  command claude "$@"', "}", ""].join("\n"));
+  execFileSync(process.execPath, ["scripts/import-deepseek-key.mjs"], {
+    env: { HOME: root, PATH: process.env.PATH, CLAW3D_OFFICE_DATA_DIR: office },
+  });
   const gateway = spawn(process.execPath, ["server/codex-office-gateway.js"], {
     env: {
       HOME: root,
       PATH: process.env.PATH,
       NODE_ENV: "test",
       CLAW3D_OFFICE_RUNTIME: "deepseek",
-      DEEPSEEK_API_KEY: "mock-provider",
       CLAW3D_OFFICE_CLAUDE_BIN: wrapper,
       CLAW3D_DATA_DIR: root,
       OPENCLAW_STATE_DIR: path.join(root, "studio"),
