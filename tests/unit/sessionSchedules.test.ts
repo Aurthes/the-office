@@ -57,6 +57,11 @@ it("adds the view to Workspace keyboard navigation without loading schedules bef
   render(React.createElement(SessionWorkspace, { client: f.client, threadId: "A", asset: null, assets: [], onSelectAsset: vi.fn(), onClose: vi.fn() }));
   await waitFor(() => expect(f.client.call).toHaveBeenCalledTimes(1));
   const files = screen.getByRole("tab", { name: "Files" }); files.focus(); fireEvent.keyDown(files, { key: "End" });
+  for (const name of ["Library", "Toolbox"]) {
+    const tab = screen.getByRole("tab", { name });
+    expect(tab).toHaveFocus();
+    fireEvent.keyDown(tab, { key: "ArrowLeft" });
+  }
   const schedule = screen.getByRole("tab", { name: "Schedule Task" }); expect(schedule).toHaveFocus(); expect(schedule).toHaveAttribute("aria-selected", "true");
   expect(await screen.findByText("Workspace own")).toBeVisible();
   fireEvent.keyDown(schedule, { key: "Home" }); expect(screen.getByRole("tab", { name: "Files" })).toHaveFocus();

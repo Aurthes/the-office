@@ -2,10 +2,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { useUiText } from "@/lib/i18n/ui-language";
 import type { SessionClient } from "./SessionControls";
-import { computeTotalContextTokens, DEFAULT_HIGH_CONTEXT_TOKENS, type SessionTokenUsage } from "./SessionRefresh";
-
-const IN_PROGRESS_STATUSES = new Set(["preparing", "waiting", "running", "interrupting", "updating_state", "refreshing", "injecting"]);
-const TERMINAL_STATUSES = new Set(["completed", "failed", "blocked", "cancelled", "uncertain"]);
+import { IN_PROGRESS_STATUSES, TERMINAL_STATUSES, computeTotalContextTokens, DEFAULT_HIGH_CONTEXT_TOKENS, type SessionTokenUsage } from "./SessionRefresh";
 
 export function SessionContextUsage({
   usage,
@@ -122,7 +119,7 @@ export function SessionContextUsage({
         <p className="mt-1 text-white/55">{tokens}</p>
         {interactive ? (
           <p className="mt-1 text-cyan-200/80">
-            {isRefreshing ? t("Refreshing conversation…") : t("Click to save state & refresh")}
+            {isRefreshing ? t("Refreshing conversation…") : t("Refresh starts a clean session. Unsaved context is lost.")}
           </p>
         ) : null}
       </div>

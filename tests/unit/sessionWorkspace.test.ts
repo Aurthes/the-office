@@ -11,6 +11,8 @@ describe("session side workspace", () => {
   it("browses native project files and previews full text without changing the chat", async () => {
     const client = { call: vi.fn(async (method: string) => method === "session.workspace.list" ? { path: "", entries: [{ name: "code.ts", directory: false }] } : { path: "code.ts", content: "const nativeFile = 42;" }) };
     render(React.createElement(SessionWorkspace, { client, threadId: "original", asset: null, assets: [], onSelectAsset: vi.fn(), onClose: vi.fn() }));
+    expect(screen.getByRole("tab", { name: "Notes" })).toBeVisible();
+    expect(screen.queryByRole("tab", { name: "Agent State" })).toBeNull();
     fireEvent.click(await screen.findByRole("button", { name: "code.ts" }));
     expect(await screen.findByText("const nativeFile = 42;")).toBeTruthy();
     expect(client.call).toHaveBeenCalledWith("session.workspace.read", { threadId: "original", path: "code.ts" });
