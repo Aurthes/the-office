@@ -326,7 +326,19 @@ class CodexSessionRefresh {
       if (typeof created.thread?.id !== "string" || !created.thread.id || this.store.data.sessions.some(other => sessionConversations(other).some(c => c.nativeThreadId === created.thread.id))) throw error("Candidate native identity is not a new, unowned conversation");
       op.candidateNativeThreadId = created.thread.id; op.phase = "candidateReady"; this.put(row, op); guard();
       if (created.model !== effective.model || created.modelProvider !== effective.modelProvider || created.reasoningEffort !== effective.reasoningEffort) throw error("Candidate model/provider/effort differ from the current conversation");
-      const empty = await this.native.call("thread/turns/list", { threadId: created.thread.id, limit: 1, itemsView: "notLoaded" }); guard();
+      const threadId = created.thread.id;
+      const list = () => this.native.call("thread/turns/list", { threadId, limit: 1, itemsView: "notLoaded" });
+      let empty;
+      try { empty = await list(); }
+      catch (failure) {
+        if (failure.code !== -32600 || failure.message !== `thread ${threadId} is not materialized yet; thread/turns/list is unavailable before first user message`) throw failure;
+        guard();
+        // Codex can defer creating the rollout. A read materializes it without starting a turn.
+        const { thread } = await this.native.call("thread/read", { threadId, includeTurns: true }); guard();
+        if (thread?.id !== threadId || thread.status?.type !== "idle" || !Array.isArray(thread.turns) || thread.turns.length) throw error("Candidate is not a clean conversation");
+        empty = await list();
+      }
+      guard();
       if (!Array.isArray(empty.data) || empty.data.length || empty.nextCursor) throw error("Candidate is not a clean conversation");
       if (continuation) { await continuation.beforeCommit(); guard(); }
       const final = await this.blockers(row.id, trigger, false, p.mode); guard();
