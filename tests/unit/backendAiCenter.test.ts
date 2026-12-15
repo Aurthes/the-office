@@ -96,3 +96,15 @@ it("replaces content and the coupon notice immediately; ignores an older startup
   expect(await screen.findByText("New Codex", { selector: ".ai-provider-name" })).toBeVisible();
   expect(screen.queryByText("AGY fixture")).not.toBeInTheDocument();
 });
+
+it("shows a DeepSeek balance without requesting Codex usage details", async () => {
+  const f = harness(async method => method === "office.runtime.status"
+    ? signal({ provider: "deepseek", ready: true, revision: "ds-1" }) : { status: "available", balances: ["1.25 CNY"] });
+  function Visible() {
+    const usage = useAiCenterTarget(f.client, true);
+    return createElement(BackendAiCenter, { usage, owner: f.client, open: true, connected: true, onClose: () => {} });
+  }
+  render(createElement(Visible));
+  expect(await screen.findByText("DeepSeek · 1.25 CNY")).toBeVisible();
+  expect(f.call.mock.calls.map(([method]) => method)).toEqual(["office.runtime.status", "office.usage"]);
+});

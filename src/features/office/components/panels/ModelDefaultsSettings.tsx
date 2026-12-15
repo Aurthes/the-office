@@ -26,14 +26,9 @@ export function ModelDefaultsSettings({ client, connected, provider }: {
   client: SessionClient;
   connected: boolean;
 }) {
-  if (provider === "deepseek") return <p>Claude Code · DeepSeek uses deepseek-flash[1m] with max effort. The gateway manages this profile.</p>;
-  return <EditableDefaults client={client} connected={connected} provider={provider} />;
-}
-
-function EditableDefaults({client, connected, provider}: {client: SessionClient; connected: boolean; provider: OfficeRuntimeProvider}) {
   const t = useUiText();
-  const agy = provider === "antigravity";
-  const title = t(agy ? "Antigravity defaults" : "Codex defaults");
+  const usesThinkingLevel = provider !== "codex";
+  const title = provider === "deepseek" ? "Claude Code · DeepSeek defaults" : t(usesThinkingLevel ? "Antigravity defaults" : "Codex defaults");
   const [loaded, setLoaded] = useState<ModelDefaultsChoices | null>(null);
   const [draft, setDraft] = useState<ModelDefaults | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -73,7 +68,7 @@ function EditableDefaults({client, connected, provider}: {client: SessionClient;
     setNotice("");
     try {
       const selection = ({ model, effort, fastMode }: ModelPair) => {
-        if (agy) return { model, effort };
+        if (usesThinkingLevel) return { model, effort };
         const supported = models.find(option => option.id === model)?.fastSupported === true;
         return { model, effort, fastMode: supported && fastMode === true };
       };
@@ -108,7 +103,7 @@ function EditableDefaults({client, connected, provider}: {client: SessionClient;
               const modelDefault = next.defaultEffort && next.efforts.includes(next.defaultEffort) ? next.defaultEffort : next.efforts[0];
               const effort = next.efforts.includes(pair.effort) ? pair.effort : modelDefault;
               const selection: ModelPair = { model: next.id, effort };
-              if (!agy && model?.fastSupported === true && next.fastSupported === true && pair.fastMode === true) selection.fastMode = true;
+              if (!usesThinkingLevel && model?.fastSupported === true && next.fastSupported === true && pair.fastMode === true) selection.fastMode = true;
               setDraft({ ...draft, [group]: selection });
               setNotice("");
             }}>
@@ -116,7 +111,7 @@ function EditableDefaults({client, connected, provider}: {client: SessionClient;
               {models.map(option => <option key={option.id} value={option.id} disabled={!option.efforts.length}>{option.name}</option>)}
             </select>
           </label>
-          <label className="min-w-0 text-xs text-white/70">{t(agy ? "Thinking Level" : "Reasoning effort")}
+          <label className="min-w-0 text-xs text-white/70">{t(usesThinkingLevel ? "Thinking Level" : "Reasoning effort")}
             <select className={selectClass} value={pair.effort} disabled={!model?.efforts.length} onChange={event => {
               setDraft({ ...draft, [group]: { ...pair, effort: event.target.value } });
               setNotice("");
@@ -125,7 +120,7 @@ function EditableDefaults({client, connected, provider}: {client: SessionClient;
               {model?.efforts.map(effort => <option key={effort} value={effort}>{model.effortNames?.[effort] ?? t(effort)}</option>)}
             </select>
           </label>
-          {!agy && model?.fastSupported === true ? <FastModeToggle checked={pair.fastMode === true} onChange={fastMode => {
+          {!usesThinkingLevel && model?.fastSupported === true ? <FastModeToggle checked={pair.fastMode === true} onChange={fastMode => {
             setDraft({ ...draft, [group]: { ...pair, fastMode } });
             setNotice("");
           }} /> : null}

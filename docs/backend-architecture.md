@@ -66,15 +66,15 @@ Use this table for the backend **selected and ready** in Office. **Yes** means O
 | Agent runtime | `codex app-server` over stdio | `agy acp` over stdio | Claude Agent SDK starts Claude Code with the DeepSeek Anthropic-compatible endpoint |
 | Sign-in and billing | ChatGPT or OpenAI API key | Google sign-in for the Antigravity CLI | DeepSeek key file or `DEEPSEEK_API_KEY` override |
 | Text chat, streaming, Stop and history | Yes | Yes | Yes |
-| Send while busy | Queue or Steer | Queue or Steer | Queue only |
-| Model, effort and role defaults | Yes, subject to model support | Native models and available thinking levels | Fixed `deepseek-flash[1m]`, max effort |
-| Permission settings | Read only, Workspace or Full access | Modes reported and confirmed by ACP | Fixed Claude Code default mode |
+| Send while busy | Queue or Steer | Queue or Steer | Queue or Steer (default) |
+| Model, effort and role defaults | Yes, subject to model support | Native models and available thinking levels | Flash (default) or V4 Pro, high or max effort, role defaults |
+| Permission settings | Read only, Workspace or Full access | Modes reported and confirmed by ACP | Claude Code Default or Plan |
 | One-time tool approval | Yes | Yes | Yes, when the SDK requests permission |
-| Structured question forms | Yes | Supported ACP form schemas | No Office form bridge |
+| Structured question forms | Yes | Supported ACP form schemas | `AskUserQuestion` single or multiple choice and custom answers |
 | Board, employee messages and schedules | Yes | Yes | Yes |
 | Office task tools | Session MCP over stdio | Employee-scoped HTTP MCP | Employee-scoped HTTP MCP |
-| Inspect subagents | List and child history | Parent delegation activity only | No Office subagent view |
-| Image input | PNG, JPEG, GIF, WebP | PNG or JPEG if ACP advertises images | No |
+| Inspect subagents | List and child history | Parent delegation activity only | Parent activity and current session’s SDK child list and recent text |
+| Image input | PNG, JPEG, GIF, WebP | PNG or JPEG if ACP advertises images | PNG or JPEG on Flash only |
 | Other attachments | Uploaded file references | UTF-8 TXT or MD up to 128 KiB each if ACP advertises embedded context | UTF-8 TXT or MD up to 128 KiB each |
 | Clean refresh, batch refresh and previous conversations | Yes | Yes | Yes |
 | Refresh from a buffered message UID (`session.refresh.from`) | Yes, subject to buffer and eligibility checks | No | No |
@@ -83,12 +83,18 @@ Use this table for the backend **selected and ready** in Office. **Yes** means O
 | Dictation into the composer | Signed-in Codex dictation | Separate Gemini key and available transcription service | No |
 | Realtime voice conversation | Codex WebRTC | No | No |
 | Session context usage | Native token reports | ACP usage updates or prompt response when available | Last SDK assistant usage, with aggregate result as fallback |
-| AI Center quota and detailed usage | Account quota and Office usage detail | `agy usage --json` quota only | No quota or detailed usage page |
+| AI Center quota and detailed usage | Account quota and Office usage detail | `agy usage --json` quota only | DeepSeek API account balance only |
 | Local Mac terminal | Office host and access checks | Same | Same |
 
 **Switching and refreshing.** A switch selects the target for new input. Existing work can finish on its original backend. An idle chat can transfer a bounded excerpt on the next deliberate send. Office blocks handoff of a Codex read-only chat to either target that cannot enforce that restriction. Refresh keeps the same employee and backend, archives the old conversation and starts clean. It sends no save, recap or warm-up turn. Pending real input keeps its own delivery identity.
 
-**Common sources of confusion.** Office delegation and scheduled work can run without a native subagent panel. The [DeepSeek subagent model alias](../server/office-runtime-profiles.js) configures Claude Code. It does not expose child history. The local terminal requires an authenticated Office browser, a working PTY, Workspace or Full access and explicit shell confirmation. It is separate from the Codex workspace file browser.
+**Claude Code and the DeepSeek profile.** The [Claude Code client](../server/claude-code-client.js) streams input to the [Agent SDK](https://code.claude.com/docs/en/agent-sdk/streaming-vs-single-mode). Steer appends to the running session. During a tool call the model can read it after the call finishes. If the response ends first, Claude can handle the message in a following response. Queue waits in Office. A pending question or approval must be resolved before steering.
+
+The [profile](../server/office-runtime-profiles.js) supplies endpoint and defaults. Model, effort and permission changes apply on the next new turn. Plan mode does not enforce Office read-only isolation. The subagent model alias stays on Flash. The [DeepSeek API](https://api-docs.deepseek.com/guides/anthropic_api/) accepts images on Flash. Office rejects image uploads on Pro. The [account balance](https://api-docs.deepseek.com/api/get-user-balance/) is separate from token usage and subscription limits.
+
+Office shows the latest 50 user and assistant text messages per verified Claude child, up to 8,000 characters each subject to the Office page limit. Tool payloads and reasoning are omitted.
+
+**Local access.** The local terminal requires an authenticated Office browser, a working PTY, Workspace or Full access and explicit shell confirmation. It is separate from the Codex workspace file browser.
 
 ### Find the implementation and tests
 
@@ -98,9 +104,9 @@ For a missing control, check `office.runtime.status` for the selected target and
 |---|---|---|
 | Which backend owns this turn? | [OfficeSessionRuntime](../server/office-session-runtime.js) · `capabilities`, `select`, `dispatch` · [handoff packet](../server/office-runtime-handoff.js) | [Switch, drain and handoff](../tests/unit/officeRuntimeSwitch.test.ts) · [Studio selector](../tests/unit/officeRuntimeSwitchControl.test.ts) |
 | Why is an action unavailable? | [Gateway](../server/codex-office-gateway.js) · `nativeConversationMethods`, `refreshMethods`, `activeFeatures` · [local terminal](../server/office-local-terminal.js) · `available` | [Refresh eligibility](../tests/unit/codexSessionRefreshFacts.test.ts) · [Antigravity refresh](../tests/unit/antigravityRefreshE2E.test.ts) |
-| Can I steer, change permissions or select a model? | [Codex settings](../server/codex-session-settings.js) · [Antigravity](../server/antigravity-session-runtime.js) · `prepareTurn`, `queueModeOf` · [DeepSeek](../server/deepseek-session-runtime.js) · `settingsChoices`, `permission` | [Codex choices](../tests/unit/codexSessionSettings.test.ts) · [ACP readback](../tests/unit/antigravitySettings.test.ts) · [Queue and Steer](../tests/unit/antigravityQueueGateway.test.ts) |
-| How does the DeepSeek launcher map to Office? | [Importer](../scripts/import-deepseek-key.mjs) · [profile](../server/office-runtime-profiles.js) · [credential loader](../server/deepseek-credentials.js) · [SDK options](../server/deepseek-session-runtime.js) | [Override drift and key privacy](../tests/deepseek-credentials.test.mjs) · [SDK, MCP, approvals and reset](../tests/deepseek-runtime.test.mjs) with a local mock model endpoint |
-| Where are subagent history and activity recorded? | [Codex runtime](../server/codex-session-runtime.js) · `subagentHistory` · [ACP runtime](../server/antigravity-session-runtime.js) · `observeDelegation` | [Codex children](../tests/unit/codexSubagents.test.ts) · [Parent activity](../tests/unit/antigravitySubagentActivity.test.ts) |
+| Can I steer, change permissions or select a model? | [Codex settings](../server/codex-session-settings.js) · [Antigravity](../server/antigravity-session-runtime.js) · `prepareTurn`, `queueModeOf` · [DeepSeek](../server/deepseek-session-runtime.js) · `settingsChoices`, `prepareTurn` · [Claude streaming and permissions](../server/claude-code-client.js) · `prompt`, `permission` | [Codex choices](../tests/unit/codexSessionSettings.test.ts) · [ACP readback](../tests/unit/antigravitySettings.test.ts) · [Queue and Steer](../tests/unit/antigravityQueueGateway.test.ts) |
+| How does the DeepSeek launcher map to Office? | [Importer](../scripts/import-deepseek-key.mjs) · [profile](../server/office-runtime-profiles.js) · [credential loader](../server/deepseek-credentials.js) · [SDK options](../server/claude-code-client.js) | [Override drift and key privacy](../tests/deepseek-credentials.test.mjs) · [Steer, questions, images, MCP, approvals and reset](../tests/deepseek-runtime.test.mjs) with a local mock model endpoint |
+| Where are subagent history and activity recorded? | [Codex runtime](../server/codex-session-runtime.js) · `subagentHistory` · [ACP runtime](../server/antigravity-session-runtime.js) · `observeDelegation` · [Claude child lookup](../server/claude-subagents.mjs) | [Claude parent validation and recent text](../tests/deepseek-runtime.test.mjs) · [Codex children](../tests/unit/codexSubagents.test.ts) · [Parent activity](../tests/unit/antigravitySubagentActivity.test.ts) |
 | Why does dictation work without a voice call, or usage without quota? | [Google dictation](../server/office-google-dictation.js) · [Codex voice](../server/codex-office-voice.js) · [Gateway](../server/codex-office-gateway.js) · `usageOverview` | [Dictation key and cooldown](../tests/unit/officeGoogleDictation.test.ts) · [Context usage](../tests/unit/antigravityContextUsage.test.ts) · [Quota](../tests/unit/antigravityQuota.test.ts) |
 
 ### Explicit Non-Goals Inside the Google Suite

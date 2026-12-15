@@ -9,27 +9,27 @@ import type { AiUsageClient, useAiCenterTarget } from "./useAiCenterTarget";
 import "./ai-center.css";
 
 type Bucket = { id: string | null; name: string | null; description: string | null; window: string | null; remainingFraction: number | null; resetTime: string | null };
-type AgQuota = { status: "available" | "unavailable" | "sign_in_required" | "failed"; groups?: { name: string | null; description: string | null; buckets: Bucket[] | null }[]; fetchedAt?: string };
+type ProviderUsage = { balances?: string[]; status: "available" | "unavailable" | "sign_in_required" | "failed"; groups?: { name: string | null; description: string | null; buckets: Bucket[] | null }[]; fetchedAt?: string };
 
 function TargetUsagePage({ open, close, client, provider, connected, failed, retry }: {
   open: boolean; close: () => void; client?: AiUsageClient; provider?: "codex" | "antigravity" | "deepseek"; connected: boolean; failed: boolean; retry: () => void;
 }) {
   const t = useUiText(), dialog = useRef<HTMLDialogElement>(null);
-  const [data, setData] = useState<AgQuota | null>(null), [loading, setLoading] = useState(false), [refresh, setRefresh] = useState(0);
+  const [data, setData] = useState<ProviderUsage | null>(null), [loading, setLoading] = useState(false), [refresh, setRefresh] = useState(0);
   useEffect(() => {
     const node = dialog.current;
     if (open && !node?.open) node?.showModal();
     if (!open && node?.open) node.close();
   }, [open]);
   useEffect(() => {
-    if (!open || !client || provider !== "antigravity") return;
+    if (!open || !client || (provider !== "antigravity" && provider !== "deepseek")) return;
     const active = client;
     let stopped = false, pending = false;
     async function load() {
       if (pending || document.visibilityState === "hidden") return;
       pending = true; setLoading(true);
       try {
-        const result = await active.call<AgQuota>("office.usage", {});
+        const result = await active.call<ProviderUsage>("office.usage", {});
         if (!stopped) setData(result);
       } catch { if (!stopped) setData({ status: "failed" }); }
       finally { pending = false; if (!stopped) setLoading(false); }
@@ -43,7 +43,7 @@ function TargetUsagePage({ open, close, client, provider, connected, failed, ret
   const label = provider === "codex" ? "Codex" : provider === "antigravity" ? "Antigravity" : provider === "deepseek" ? "Claude Code · DeepSeek" : t("AI CENTER");
   const status = !connected ? "Connect your AI gateway to view usage." : !client ?
     failed ? "Backend unavailable" : "Waiting for the target backend…" :
-    provider === "deepseek" ? "DeepSeek quota is unavailable." :
+    provider === "deepseek" ? (loading || !data ? "Loading usage…" : data.status === "available" ? "API balance" : "DeepSeek balance unavailable") :
     loading || !data ? "Loading usage…" : data.status === "available" ? "Provider quota" :
       data.status === "sign_in_required" ? "Sign in to Antigravity to view quota." :
         data.status === "unavailable" ? "Antigravity did not provide quota data." : "Could not refresh Antigravity quota.";
@@ -55,12 +55,13 @@ function TargetUsagePage({ open, close, client, provider, connected, failed, ret
         <button type="button" className="ai-icon-button" aria-label={t("Back to ship")} onClick={close}><ArrowLeft size={18} /></button>
         <span className="ai-header-title"><BrainCircuit size={17} />{t("AI CENTER")}</span>
         <span className="ai-connection" role="status">{t(status)}</span>
-        <button type="button" className="ai-icon-button" disabled={loading || !connected || provider === "deepseek"} aria-label={t("Refresh AI usage")}
+        <button type="button" className="ai-icon-button" disabled={loading || !connected} aria-label={t("Refresh AI usage")}
           onClick={() => client ? setRefresh(n => n + 1) : retry()}><RefreshCw size={16} className={loading ? "ai-spinning" : ""} /></button>
         <button type="button" className="ai-icon-button" aria-label={t("Close AI Center")} onClick={close}><X size={19} /></button>
       </header>
       <div className="ai-content">
         <div className="ai-hero"><div><h1 id="ai-center-title">{label}</h1>{provider === "antigravity" ? <p>{t("Quota reported by the Antigravity CLI.")}</p> : null}</div></div>
+        {provider === "deepseek" && data?.balances?.map(value => <section className="ai-card" key={value}>DeepSeek · {value}</section>)}
         {groups?.map((group, i) => <section className="ai-card ai-agy-group" key={i}>
           <div className="ai-card-heading"><span>{group.name || t("Provider group not named")}</span></div>
           {group.description ? <p className="ai-card-caption">{group.description}</p> : null}

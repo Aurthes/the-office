@@ -364,3 +364,20 @@ describe("native chat setting selectors", () => {
     expect(screen.queryByText("Backend default")).toBeNull();
   });
 });
+
+it("uses the Claude profile's selected send mode and exposes effort and plan mode", async () => {
+  const provider = "deepseek";
+  const call = vi.fn(async () => ({ ...choices, provider, queueModeAvailable: true,
+    current: { ...current, accessMode: "default", queueMode: "steer" },
+    accessModes: [{ id: "default", name: "Default", allowed: true }, { id: "plan", name: "Plan", allowed: true }] }));
+  const onQueueModeChange = vi.fn();
+  render(React.createElement(SessionSettings, { client: { call }, threadId: "worker", target: { provider, ready: true },
+    disabled: false, active: false, onQueueModeChange }));
+  expect(await screen.findByLabelText("Select send mode")).toHaveValue("steer");
+  expect(onQueueModeChange).toHaveBeenLastCalledWith("steer");
+  expect(screen.getByLabelText("Select access mode")).toHaveValue("default");
+  fireEvent.click(screen.getByRole("button", { name: "Model settings" }));
+  expect(screen.getByLabelText("Thinking Level")).toHaveValue("high");
+  await act(async () => { fireEvent.change(screen.getByLabelText("Select send mode"), { target: { value: "queue" } }); });
+  expect(call).toHaveBeenCalledWith("session.settings.update", expect.objectContaining({ provider, settings: { queueMode: "queue" } }));
+});

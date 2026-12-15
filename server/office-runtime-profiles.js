@@ -1,5 +1,5 @@
 "use strict";
-const deepseek = Object.freeze({ model: "deepseek-flash[1m]", effort: "max", queueMode: "queue" });
+const deepseek = Object.freeze({ model: "deepseek-flash[1m]", effort: "max", queueMode: "steer", accessMode: "default" });
 
 const deepseekOverrides = Object.freeze({
   ANTHROPIC_BASE_URL: "https://api.deepseek.com/anthropic",

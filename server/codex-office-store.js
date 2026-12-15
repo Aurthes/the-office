@@ -358,6 +358,8 @@ class CodexOfficeStore {
   }
   configureModelDefaults(isLeadership) {
     this.isModelLeadership = isLeadership;
+    const { model, effort } = deepseek;
+    this.data.deepseekDefaults ??= { leadership: { model, effort }, others: { model, effort } };
     if (this.data.codexDefaults && this.data.antigravityDefaults) return;
     this.data.antigravityDefaults ??= initialDefaults("gemini-4-neon");
     // Only run the original Codex migration on stores that have never done it.
@@ -374,13 +376,12 @@ class CodexOfficeStore {
     return this.providerModelSettings("codex", row);
   }
   providerModelSettings(provider, row, leadership) {
-    if (provider === "deepseek") return { current: deepseek, defaults: deepseek, modelOverride: false };
     const groups = this.data[provider + "Defaults"];
     if (!groups) return null;
     const group = groups[(leadership ?? this.isModelLeadership(row.id)) ? "leadership" : "others"];
     const defaults = provider === "codex" ? this.codexSelection(group) : group;
     const { model, effort } = provider === "codex" ? row.settings :
-      { model: row.antigravityModel, effort: row.antigravityEffort };
+      { model: row[provider + "Model"], effort: row[provider + "Effort"] };
     if (!model && !effort) return { current: defaults, defaults, modelOverride: false };
     const current = provider === "codex" ? this.codexSelection(row.settings) : { model: model ?? defaults.model, effort: effort ?? null };
     return { current, defaults, modelOverride: true };

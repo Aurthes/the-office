@@ -1,9 +1,10 @@
 import { spawn, execFileSync } from "node:child_process";
+import { saveUpload } from "../server/codex-session-uploads.js";
 import { once } from "node:events";
 import { createGatewayClient } from "../server/office-todo-mcp.js";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, rmSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, existsSync, mkdtempSync, rmSync, readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import http from "node:http";
@@ -13,7 +14,7 @@ import { OfficeSessionRuntime, selectedOfficeBackend } from "../server/office-se
 import { DeepSeekSessionRuntime, deepseekKey } from "../server/deepseek-session-runtime.js";
 import { CodexSessionRefresh } from "../server/codex-session-refresh.js";
 
-async function harness(t, query, url = "http://127.0.0.1:1/mcp") {
+async function harness(t, query, url = "http://127.0.0.1:1/mcp", overrides = {}) {
   const directory = mkdtempSync(path.join(os.tmpdir(), "office-ds-"));
   const row = {
     id: randomUUID(),
@@ -40,6 +41,7 @@ async function harness(t, query, url = "http://127.0.0.1:1/mcp") {
         directory,
         store,
         query,
+        ...overrides,
         apiKey: "mock-provider",
         publish: () => {},
         taskScope: () => ({}),
@@ -60,8 +62,8 @@ async function harness(t, query, url = "http://127.0.0.1:1/mcp") {
     await runtime.active.close();
     rmSync(directory, { recursive: true, force: true });
   });
-  async function send(message, id = randomUUID()) {
-    const receipt = await runtime.send(row.id, message, id, [], { userSend: {} });
+  async function send(message, id = randomUUID(), attachments = []) {
+    const receipt = await runtime.send(row.id, message, id, attachments, { userSend: {} });
     assert.equal(receipt.status, "submitted");
     for (let i = 0; i < 500 && runtime.active.activeTurn(row.id); i++) await delay(30);
     const state = runtime.active.data(row);
@@ -78,10 +80,14 @@ test("refuses to select an unconfigured provider", () => {
 test("Office sends once, resumes, and refreshes without a query or archive transfer", async (t) => {
   const calls = [];
   const f = await harness(t, async function* (request) {
-    calls.push(request);
+    calls.push({ ...request, prompt: JSON.stringify((await request.prompt.iterator().next()).value) });
     yield { type: "system", subtype: "init" };
     yield { type: "assistant", uuid: randomUUID(), message: { content: [{ type: "text", text: "test reply" }] } };
-    yield { type: "result", subtype: "success", usage: { input_tokens: 8, cache_read_input_tokens: 10, output_tokens: 4 } };
+    yield {
+      type: "result",
+      subtype: "success",
+      usage: { input_tokens: 8, cache_read_input_tokens: 10, output_tokens: 4 },
+    };
   });
   const first = await f.send("first", "unique");
   assert.equal(first.items.at(-1).content, "test reply");
@@ -116,101 +122,200 @@ test("Office sends once, resumes, and refreshes without a query or archive trans
   assert.doesNotMatch(calls[2].prompt, /first|second|test reply/);
 });
 
-test("real Claude Agent SDK uses the local Anthropic-compatible endpoint and resumes", { timeout: 45000 }, async (t) => {
-  const requests = [];
-  const scratch = mkdtempSync(path.join(os.tmpdir(), "office-ds-write-"));
-  const blockedFile = path.join(scratch, "blocked.txt");
-  t.after(() => rmSync(scratch, { recursive: true, force: true }));
-  const server = http.createServer(async (req, res) => {
-    let data = "";
-    for await (const chunk of req) data += chunk;
-    const body = JSON.parse(data || "{}");
-    if (req.url === "/mcp") {
-      res.setHeader("Content-Type", "application/json");
-      const result =
-        body.method === "initialize"
-          ? {
-              protocolVersion: body.params.protocolVersion,
-              capabilities: { tools: {} },
-              serverInfo: { name: "mock", version: "1" },
-            }
-          : { tools: [] };
-      return res.end(JSON.stringify({ jsonrpc: "2.0", id: body.id, result }));
-    }
-    if (!req.url.startsWith("/anthropic/v1/messages")) {
-      res.writeHead(404);
-      return res.end();
-    }
-    requests.push({ body, auth: req.headers.authorization });
-    const message = {
-      id: "msg_test",
-      type: "message",
-      role: "assistant",
-      model: "deepseek-flash",
-      content: [],
-      stop_reason: null,
-      stop_sequence: null,
-      usage: { input_tokens: 5, output_tokens: 0 },
-    };
-    if (!body.stream)
-      return res.end(
-        JSON.stringify({ ...message, content: [{ type: "text", text: "mock reply" }], stop_reason: "end_turn" }),
-      );
-    res.writeHead(200, { "Content-Type": "text/event-stream" });
-    const emit = (type, event) => res.write("event: " + type + "\ndata: " + JSON.stringify({ type, ...event }) + "\n\n");
-    emit("message_start", { message });
-    const messages = JSON.stringify(body.messages);
-    const write =
-      messages.includes("gateway prompt") && messages.includes("toolu_office") && !messages.includes("toolu_write");
-    const call = write || (messages.includes("gateway prompt") && !messages.includes("toolu_office"));
-    const content_block = call
-      ? write
-        ? { type: "tool_use", id: "toolu_write", name: "Write", input: {} }
-        : { type: "tool_use", id: "toolu_office", name: "mcp__office_tasks__todo_list", input: {} }
-      : { type: "text", text: "" };
-    emit("content_block_start", { index: 0, content_block });
-    const delta = call
-      ? {
-          type: "input_json_delta",
-          partial_json: write ? JSON.stringify({ file_path: blockedFile, content: "not approved" }) : "{}",
-        }
-      : { type: "text_delta", text: "mock reply" };
-    emit("content_block_delta", { index: 0, delta });
-    emit("content_block_stop", { index: 0 });
-    emit("message_delta", {
-      delta: { stop_reason: call ? "tool_use" : "end_turn", stop_sequence: null },
-      usage: { output_tokens: 2 },
+test(
+  "real Claude Agent SDK uses the local Anthropic-compatible endpoint and resumes",
+  { timeout: 45000 },
+  async (t) => {
+    const requests = [];
+    let steer,
+      started = 0;
+
+    const scratch = mkdtempSync(path.join(os.tmpdir(), "office-ds-write-"));
+    const blockedFile = path.join(scratch, "blocked.txt");
+    t.after(() => rmSync(scratch, { recursive: true, force: true }));
+    const server = http.createServer(async (req, res) => {
+      let data = "";
+      for await (const chunk of req) data += chunk;
+      const body = JSON.parse(data || "{}");
+      if (req.url === "/mcp") {
+        res.setHeader("Content-Type", "application/json");
+        const result =
+          body.method === "initialize"
+            ? {
+                protocolVersion: body.params.protocolVersion,
+                capabilities: { tools: {} },
+                serverInfo: { name: "mock", version: "1" },
+              }
+            : { tools: [] };
+        return res.end(JSON.stringify({ jsonrpc: "2.0", id: body.id, result }));
+      }
+      if (!req.url.startsWith("/anthropic/v1/messages")) {
+        res.writeHead(404);
+        return res.end();
+      }
+      requests.push({ body, auth: req.headers.authorization });
+      const message = {
+        id: "msg_test",
+        type: "message",
+        role: "assistant",
+        model: "deepseek-flash",
+        content: [],
+        stop_reason: null,
+        stop_sequence: null,
+        usage: { input_tokens: 5, output_tokens: 0 },
+      };
+      if (!body.stream)
+        return res.end(
+          JSON.stringify({ ...message, content: [{ type: "text", text: "mock reply" }], stop_reason: "end_turn" }),
+        );
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      const emit = (type, event) =>
+        res.write("event: " + type + "\ndata: " + JSON.stringify({ type, ...event }) + "\n\n");
+      emit("message_start", { message });
+      const messages = JSON.stringify(body.messages);
+      if (
+        messages.includes("steering test") &&
+        !messages.includes("redirect now") &&
+        !messages.includes("toolu_check")
+      ) {
+        await steer();
+        await delay(150);
+      }
+      if (messages.includes("plain steer") && !messages.includes("new direction")) {
+        await steer();
+        await delay(100);
+      }
+      const check = messages.includes("steering test") && !messages.includes("toolu_check");
+      const write =
+        messages.includes("gateway prompt") && messages.includes("toolu_office") && !messages.includes("toolu_write");
+      const ask = messages.includes("ask me") && !messages.includes("toolu_ask");
+      const call = ask || check || write || (messages.includes("gateway prompt") && !messages.includes("toolu_office"));
+      const content_block = ask
+        ? { type: "tool_use", id: "toolu_ask", name: "AskUserQuestion", input: {} }
+        : call
+          ? write
+            ? { type: "tool_use", id: "toolu_write", name: "Write", input: {} }
+            : {
+                type: "tool_use",
+                id: check ? "toolu_check" : "toolu_office",
+                name: "mcp__office_tasks__todo_list",
+                input: {},
+              }
+          : { type: "text", text: "" };
+      emit("content_block_start", { index: 0, content_block });
+      const delta = call
+        ? {
+            type: "input_json_delta",
+            partial_json: ask
+              ? JSON.stringify({
+                  questions: [
+                    {
+                      question: "Where?",
+                      header: "Place",
+                      multiSelect: false,
+                      options: [
+                        { label: "North", description: "Go north" },
+                        { label: "South", description: "Go south" },
+                      ],
+                    },
+                  ],
+                })
+              : write
+                ? JSON.stringify({ file_path: blockedFile, content: "not approved" })
+                : "{}",
+          }
+        : { type: "text_delta", text: "mock reply" };
+      emit("content_block_delta", { index: 0, delta });
+      emit("content_block_stop", { index: 0 });
+      emit("message_delta", {
+        delta: { stop_reason: call ? "tool_use" : "end_turn", stop_sequence: null },
+        usage: { output_tokens: 2 },
+      });
+      emit("message_stop", {});
+      res.end();
     });
-    emit("message_stop", {});
-    res.end();
-  });
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  t.after(() => {
-    server.closeAllConnections();
-    server.close();
-  });
-  const origin = "http://127.0.0.1:" + server.address().port;
-  const { query } = await import("@anthropic-ai/claude-agent-sdk");
-  const f = await harness(
-    t,
-    ({ prompt, options }) => {
-      options.env.ANTHROPIC_BASE_URL = origin + "/anthropic";
-      options.env.HOME = options.cwd;
-      return query({ prompt, options });
-    },
-    origin + "/mcp",
-  );
-  assert.equal((await f.send("first test")).items.at(-1).content, "mock reply");
-  assert.equal((await f.send("second test")).items.at(-1).content, "mock reply");
-  assert.ok(
-    requests.some(
-      ({ body }) =>
-        JSON.stringify(body.messages).includes("first test") && JSON.stringify(body.messages).includes("second test"),
-    ),
-  );
-  if (process.env.CLAW3D_OFFICE_CLAUDE_BIN) await checkGateway(origin, requests, blockedFile);
-  assert.ok(requests.every(({ auth, body }) => auth === "Bearer mock-provider" && body.model === "deepseek-flash"));
-});
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    t.after(() => {
+      server.closeAllConnections();
+      server.close();
+    });
+    const origin = "http://127.0.0.1:" + server.address().port;
+    const { query } = await import("@anthropic-ai/claude-agent-sdk");
+    const f = await harness(
+      t,
+      ({ prompt, options }) => {
+        started++;
+        options.env.ANTHROPIC_BASE_URL = origin + "/anthropic";
+        options.env.HOME = options.cwd;
+        return query({ prompt, options });
+      },
+      origin + "/mcp",
+    );
+    assert.equal((await f.send("first test")).items.at(-1).content, "mock reply");
+    assert.equal((await f.send("second test")).items.at(-1).content, "mock reply");
+    assert.ok(
+      requests.some(
+        ({ body }) =>
+          JSON.stringify(body.messages).includes("first test") && JSON.stringify(body.messages).includes("second test"),
+      ),
+    );
+    let receipt;
+    steer = async () => {
+      receipt = await f.runtime.send(f.row.id, "redirect now", randomUUID(), [], { userSend: {} });
+    };
+    const steered = await f.send("steering test");
+    assert.equal(receipt.turnId, steered.lastTurnId);
+    assert.equal(started, 3);
+    const redirected = requests.filter(
+      (r) => r.body.stream && JSON.stringify(r.body.messages).includes("redirect now"),
+    );
+    assert.equal(redirected.length, 1);
+    assert.match(JSON.stringify(redirected[0].body.messages), /toolu_check/);
+    steer = async () => {
+      receipt = await f.runtime.send(f.row.id, "new direction", randomUUID(), [], { userSend: {} });
+    };
+    const plain = await f.send("plain steer");
+    assert.equal(plain.lastTurnId, receipt.turnId);
+    assert.equal(started, 4);
+    assert.equal(
+      requests.filter((r) => r.body.stream && JSON.stringify(r.body.messages).includes("new direction")).length,
+      1,
+    );
+    const answer = f.send("ask me");
+    const state = f.runtime.active.data(f.row);
+    for (let i = 0; i < 300 && !state.questions.size && (i < 10 || state.turn); i++) await delay(15);
+    const question = [...state.questions.keys()][0];
+    if (question) f.runtime.active.replyQuestions(f.row.id, question, { q0: "North" });
+    await answer;
+    assert.ok(question, "AskUserQuestion reached the Office form");
+    assert.match(JSON.stringify(requests.at(-1).body.messages.at(-1)), /North/);
+    const { CLAW3D_UPLOAD_DIR, CLAW3D_GATEWAY_TOKEN } = process.env;
+    process.env.CLAW3D_UPLOAD_DIR = scratch;
+    process.env.CLAW3D_GATEWAY_TOKEN = "test-only";
+    try {
+      const png = Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+        "base64",
+      );
+      const upload = await saveUpload(new Request(origin, { method: "POST", body: png }), f.row.id, "example.png");
+      await f.send("describe", randomUUID(), [upload.ref]);
+      assert.ok(requests.some((r) => JSON.stringify(r.body.messages).includes('"media_type":"image/png"')));
+    } finally {
+      for (const [k, v] of Object.entries({ CLAW3D_UPLOAD_DIR, CLAW3D_GATEWAY_TOKEN }))
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+    }
+    if (process.env.CLAW3D_OFFICE_CLAUDE_BIN) await checkGateway(origin, requests, blockedFile);
+    assert.ok(requests.every(({ auth, body }) => auth === "Bearer mock-provider" && body.model === "deepseek-flash"));
+    await f.runtime.active.settingsUpdate(f.row.id, { model: "deepseek-v4-pro[1m]", effort: "high" }, () => {});
+    await f.send("test pro");
+    const pro = requests.find(
+      (r) => r.body.model === "deepseek-v4-pro" && JSON.stringify(r.body.messages).includes("test pro"),
+    );
+    assert.ok(pro);
+    assert.equal(pro.body.output_config?.effort, "high");
+  },
+);
 
 test("the Office approval ID controls one tool call, and Stop cancels a pending decision", async (t) => {
   const decisions = [];
@@ -280,7 +385,10 @@ async function checkGateway(origin, requests, blockedFile) {
   const lines = Object.entries({ ...deepseekOverrides, ANTHROPIC_AUTH_TOKEN: "mock-provider" }).map(
     ([name, value]) => "  " + name + "='" + value + "' \\",
   );
-  writeFileSync(path.join(root, ".zshrc"), ["_claude_deepseek() {", ...lines, '  command claude "$@"', "}", ""].join("\n"));
+  writeFileSync(
+    path.join(root, ".zshrc"),
+    ["_claude_deepseek() {", ...lines, '  command claude "$@"', "}", ""].join("\n"),
+  );
   execFileSync(process.execPath, ["scripts/import-deepseek-key.mjs"], {
     env: { HOME: root, PATH: process.env.PATH, CLAW3D_OFFICE_DATA_DIR: office },
   });
@@ -325,7 +433,23 @@ async function checkGateway(origin, requests, blockedFile) {
     const { threadId } = await client.call("session.create", { name: "Test", workspace: root, requestId: "pilot" });
     const choices = await client.call("session.settings.choices", { threadId, provider: "deepseek" });
     assert.equal(choices.current.model, "deepseek-flash[1m]");
-    const response = await client.call("session.send", { threadId, message: "gateway prompt", requestId: "gateway-send" });
+    assert.equal(choices.current.queueMode, "steer");
+    const defaults = await client.call("office.modelDefaults.get", { provider: "deepseek" });
+    assert.equal(defaults.others.effort, "max");
+    assert.equal(defaults.leadership.effort, "max");
+    await client.call("session.settings.update", {
+      threadId,
+      provider: "deepseek",
+      settings: { queueMode: "queue", effort: "high" },
+    });
+    const saved = await client.call("session.settings.choices", { threadId, provider: "deepseek" });
+    assert.equal(saved.current.queueMode, "queue");
+    assert.equal(saved.current.effort, "high");
+    const response = await client.call("session.send", {
+      threadId,
+      message: "gateway prompt",
+      requestId: "gateway-send",
+    });
     assert.equal(response.status, "submitted");
     let snapshot,
       declined = false;
@@ -365,3 +489,157 @@ async function checkGateway(origin, requests, blockedFile) {
     await exited;
   }
 }
+
+test("Claude profile settings stay isolated, reject permission escalation and roll back on save failure", async (t) => {
+  const calls = [];
+  const f = await harness(t, async function* ({ options }) {
+    calls.push(options);
+    yield { type: "system", subtype: "init" };
+    yield { type: "result", subtype: "success" };
+  });
+  const a = f.runtime.active,
+    id = f.row.id;
+  const change = (patch) => a.settingsUpdate(id, patch, () => {});
+  f.row.antigravityModel = "gemini";
+  f.row.antigravityQueueMode = "queue";
+  assert.equal(a.queueModeOf(f.row), "steer");
+  await assert.rejects(change({ accessMode: "bypassPermissions" }));
+  await assert.rejects(change({ model: "wrong" }));
+  await change({ model: "deepseek-v4-pro[1m]", effort: "high", accessMode: "plan", queueMode: "queue" });
+  assert.equal(f.row.antigravityModel, "gemini");
+  assert.equal(a.attachmentTypes(f.row).includes(".png"), false);
+  await f.send("plan");
+  assert.equal(calls[0].model, "deepseek-v4-pro[1m]");
+  assert.equal(calls[0].env.ANTHROPIC_MODEL, calls[0].model);
+  assert.equal(calls[0].permissionMode, "plan");
+  assert.equal(calls[0].env.CLAUDE_CODE_EFFORT_LEVEL, "high");
+  f.store.save = () => {
+    throw new Error("disk full");
+  };
+  await assert.rejects(change({ queueMode: "steer", accessMode: "default" }), /disk full/);
+  assert.equal(f.row.deepseekAccessMode, "plan");
+  assert.equal(f.row.deepseekQueueMode, "queue");
+  f.store.save = () => {};
+  await change({ resetModelDefaults: true, accessMode: "default" });
+  await f.send("default");
+  assert.equal(calls[1].model, "deepseek-flash[1m]");
+  assert.equal(calls[1].permissionMode, "default");
+});
+
+test("Claude delegation activity and history require a verified current parent and child", async (t) => {
+  const f = await harness(t, async function* () {
+    yield {
+      type: "assistant",
+      message: { content: [{ type: "tool_use", id: "call1", name: "Agent", input: { description: "Verify" } }] },
+    };
+    yield { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "call1" }] } };
+    yield { type: "result", subtype: "success" };
+  });
+  const state = await f.send("delegate");
+  const parent = state.nativeId,
+    child = "a1234567890123456",
+    threadId = f.row.id;
+  const project = path.join(f.row.workspace, "claude-sessions", parent, "projects", "-tmp-demo");
+  const dir = path.join(project, parent, "subagents");
+  mkdirSync(dir, { recursive: true });
+  const record =
+    JSON.stringify({
+      type: "assistant",
+      message: {
+        role: "assistant",
+        content: [
+          { type: "thinking", thinking: "private" },
+          { type: "text", text: "verified" },
+        ],
+      },
+      uuid: randomUUID(),
+      sessionId: parent,
+    }) + "\n";
+  writeFileSync(path.join(project, parent + ".jsonl"), record);
+  writeFileSync(path.join(dir, "agent-" + child + ".jsonl"), record);
+  const list = await f.runtime.listSubagents({ threadId });
+  assert.equal(list.activities[0].phase, "callFinished");
+  assert.equal(list.agents[0].childThreadId, child);
+  const read = (patch) =>
+    f.runtime.subagentHistory({
+      threadId,
+      parentThreadId: parent,
+      childThreadId: child,
+      proof: "native-parent",
+      ...patch,
+    });
+  const page = await read();
+  assert.equal(page.messages[0].content, "verified");
+  assert.doesNotMatch(JSON.stringify(page), /private/);
+  await assert.rejects(read({ childThreadId: "unlinked" }));
+  await assert.rejects(read({ parentThreadId: randomUUID() }));
+  await assert.rejects(read({ childThreadId: "../escape" }));
+});
+test("DeepSeek balance uses only the fixed endpoint and never reflects upstream errors", async (t) => {
+  let fail = false,
+    seen;
+  const f = await harness(t, () => {}, undefined, {
+    fetch: async (url, opts) => {
+      seen = { url, opts };
+      if (fail) throw Error("mock-provider");
+      return Response.json({ balance_infos: [{ currency: "CNY", total_balance: "1.25", extra: "mock-provider" }] });
+    },
+  });
+  assert.deepEqual(await f.runtime.active.quota(), { status: "available", balances: ["1.25 CNY"] });
+  assert.equal(seen.url, "https://api.deepseek.com/user/balance");
+  assert.equal(seen.opts.redirect, "error");
+  assert.equal(seen.opts.headers.Authorization, "Bearer mock-provider");
+  fail = true;
+  assert.deepEqual(await f.runtime.active.quota(), { status: "failed" });
+});
+
+test("duplicate Steer stays on one stream and Stop cannot replay a pending input", async (t) => {
+  const texts = [];
+  let starts = 0;
+  const f = await harness(t, async function* ({ prompt }) {
+    starts++;
+    yield { type: "system", subtype: "init" };
+    for await (const input of prompt) texts.push(JSON.stringify(input.message.content));
+  });
+  const send = (text, requestId) => f.runtime.send(f.row.id, text, requestId, [], { userSend: {} });
+  const first = await send("initial message", "first-id");
+  const steer = await send("second message", "second-id");
+  assert.equal(steer.turnId, first.turnId);
+  const duplicate = await send("second message", "second-id");
+  assert.equal(duplicate.turnId, first.turnId);
+  for (let i = 0; i < 100 && texts.length < 2; i++) await delay(10);
+  assert.equal(texts.length, 2);
+  assert.match(texts[1], /second message/);
+  await f.runtime.stop(f.row.id, first.turnId);
+  const state = f.runtime.active.data(f.row);
+  for (let i = 0; i < 100 && state.turn; i++) await delay(10);
+  assert.equal(state.turnStatus, "interrupted");
+  assert.equal(texts.length, 2);
+  assert.equal(starts, 1);
+});
+
+test("Claude Queue leaves busy input in the Office inbox", async (t) => {
+  const queued = [];
+  const f = await harness(
+    t,
+    async function* ({ prompt }) {
+      yield { type: "system", subtype: "init" };
+      for await (const input of prompt) assert.doesNotMatch(JSON.stringify(input), /later message/);
+    },
+    undefined,
+    {
+      queueUser: (input) => {
+        queued.push(input);
+        return { status: "queued", deliveryId: "delivery" };
+      },
+    },
+  );
+  await f.runtime.active.settingsUpdate(f.row.id, { queueMode: "queue" }, () => {});
+  const send = (text, id) => f.runtime.send(f.row.id, text, id, [], { userSend: {} });
+  const first = await send("start here", "start");
+  const later = await send("later message", "later");
+  assert.equal(later.status, "queued");
+  assert.equal(queued.length, 1);
+  assert.equal(queued[0].message, "later message");
+  await f.runtime.stop(f.row.id, first.turnId);
+});

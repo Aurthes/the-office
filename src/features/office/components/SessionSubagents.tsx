@@ -63,7 +63,7 @@ export function SessionSubagents({ client, threadId, children, enabled = true }:
       }).catch(cause => { if (!cancelled && selected === request) setListError(cause instanceof Error ? cause.message : "Could not load subagents"); });
     };
     const off = client.onEvent?.(event => {
-      const p = event.payload as Member & { threadId: string; historicalCall?: boolean; activity?: Activity };
+      const p = event.payload as Member & { threadId: string; historicalCall?: boolean; reloadChildren?: boolean; activity?: Activity };
       if (p?.threadId !== threadId) return;
       if (event.event === "session.historyReset") { setTarget(null); setObservations(new Map()); setActivities(new Map()); load(); return; }
       if (event.event === "session.subagent.activity" && p.activity?.id && activityLabels[p.activity.phase]) {
@@ -71,6 +71,7 @@ export function SessionSubagents({ client, threadId, children, enabled = true }:
         activityUpdates.set(activity.id, activity);
         if (activityUpdates.size > 20) activityUpdates.delete(activityUpdates.keys().next().value!);
         setActivities(previous => recentActivities(new Map(previous).set(activity.id, activity)));
+        if (p.reloadChildren) load();
         return;
       }
       if (event.event !== "session.subagent.status" || p.historicalCall || !p.parentThreadId || !p.childThreadId || !labels[p.status]) return;

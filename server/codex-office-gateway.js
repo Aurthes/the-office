@@ -216,7 +216,7 @@ controls = new CodexSessionControls(store, id => store.pendingQuestions(id), { s
 function publishRuntimeFact(fact) {
   switch (fact.type) {
     case "sessionChanged": stream?.changed(fact.threadId); break;
-    case "subagentActivity": broadcast("session.subagent.activity", { threadId: fact.threadId, activity: fact.activity }); break;
+    case "subagentActivity": broadcast("session.subagent.activity", { threadId: fact.threadId, activity: fact.activity, ...(fact.reloadChildren ? { reloadChildren: true } : {}) }); break;
     case "rosterChanged": changed(); break;
     case "turnDispatched": todos?.recordTurn(fact.binding, fact.lastTurn); break;
     case "turnEnded":
@@ -582,7 +582,7 @@ delivery = new OfficeDelivery({ directory,
       dispatchGuard: () => { const fence = bufferRefresh.active.get(id); if (!fence) throw new Error("Continuation operation ended before dispatch"); bufferRefresh.dispatchGuard(fence); },
       usage: { purpose: "collaboration_mixed", trigger: "agentMessage", deliveryId: requestId },
     });
-    const steer = runtime.backend !== "deepseek" && company.shouldSteerDelivery(source?.sender, id);
+    const steer = company.shouldSteerDelivery(source?.sender, id);
     return runtime.enqueue(id, message, requestId, context, originalInputs, () => {
       assertOriginal();
       if (refresh?.held(id) || stopping || reservation.held) throw Object.assign(new Error("Explicit refresh or shutdown holds the saved original"), { nativeDispatchPrevented: true });
@@ -627,7 +627,7 @@ delivery.dispatchReady = (id, source) => {
   if (!runtime.readyForInput(id)) return false;
   if (!runtime.capabilities(id).queueWhenIdle) return true;
   const state = runtime.state(id);
-  const steer = runtime.backend !== "deepseek" && company.shouldSteerDelivery(source?.sender, id);
+  const steer = company.shouldSteerDelivery(source?.sender, id);
   // ACP can hold prior prompt receipts until the turn ends. Only queued input
   // needs an idle session with no other delivery in flight.
   return !state.retrying && !state.waitingForInput && (steer || (!state.busy && !delivery.isSending(id)));

@@ -624,12 +624,12 @@ class AntigravitySessionRuntime {
     return probe.result;
   }
   queueModeOf(row) {
-    return isQueueMode(row?.antigravityQueueMode) ? row.antigravityQueueMode : DEFAULT_QUEUE_MODE;
+    return isQueueMode(row?.[this.id + "QueueMode"]) ? row[this.id + "QueueMode"] : DEFAULT_QUEUE_MODE;
   }
   modelSettings(row) {
-    return this.store.providerModelSettings?.("antigravity", row) ?? {
-      current: { model: row.antigravityModel ?? null, effort: row.antigravityEffort ?? null },
-      modelOverride: Boolean(row.antigravityModel || row.antigravityEffort),
+    return this.store.providerModelSettings?.(this.id, row) ?? {
+      current: { model: row[this.id + "Model"] ?? null, effort: row[this.id + "Effort"] ?? null },
+      modelOverride: Boolean(row[this.id + "Model"] || row[this.id + "Effort"]),
     };
   }
   async settingsChoices(id, isBound) {
@@ -644,7 +644,7 @@ class AntigravitySessionRuntime {
       modelAvailable: catalog.models.length > 0, accessAvailable: catalog.access.choices.length > 0,
       queueModeAvailable: true,
       modelOverride,
-      current: { ...current, effort: current.effort ?? supportedDefaultEffort(selected), accessMode: row.antigravityAccessMode ?? null, queueMode },
+      current: { ...current, effort: current.effort ?? supportedDefaultEffort(selected), accessMode: row[this.id + "AccessMode"] ?? null, queueMode },
       effective: { model: native?.model ?? null, effort: native?.thought.selected?.id ?? null, accessMode: native?.access.selected?.id ?? null, queueMode },
       defaults: { ...defaults, accessMode: defaultAccessMode(row, catalog.access.choices) ?? catalog.access.selected?.id ?? null, queueMode: DEFAULT_QUEUE_MODE }, nativeMode: native?.mode ?? null,
     };
@@ -659,32 +659,32 @@ class AntigravitySessionRuntime {
     const reset = input?.resetModelDefaults === true;
     if (reset && (input.model !== undefined || input.effort !== undefined)) throw new Error("Reset or select a model and effort");
     if (!input || !Object.keys(input).length || !Object.entries(input).every(([key, val]) =>
-      (key === "resetModelDefaults" && reset) || ["model", "effort", "accessMode", "queueMode"].includes(key) && typeof val === "string" && val)) throw unavailable("These Antigravity settings");
-    if (input.queueMode !== undefined && !isQueueMode(input.queueMode)) throw new Error("This queue mode is not available on Antigravity");
+      (key === "resetModelDefaults" && reset) || ["model", "effort", "accessMode", "queueMode"].includes(key) && typeof val === "string" && val)) throw unavailable(this.label + " settings");
+    if (input.queueMode !== undefined && !isQueueMode(input.queueMode)) throw new Error("This queue mode is not available on " + this.label);
     const row = this.store.get(id);
     const editingPair = input.model !== undefined || input.effort !== undefined;
     const catalog = editingPair || input.accessMode !== undefined ? await this.modelCatalog() : null;
     guard();
-    if (input.accessMode && !catalog.access.choices.some(choice => choice.id === input.accessMode)) throw new Error("This permission mode is not available on Antigravity");
-    const oldModel = row.antigravityModel, oldEffort = row.antigravityEffort, oldAccess = row.antigravityAccessMode, oldQueueMode = row.antigravityQueueMode;
+    if (input.accessMode && !catalog.access.choices.some(choice => choice.id === input.accessMode)) throw new Error("This permission mode is not available on " + this.label);
+    const oldModel = row[this.id + "Model"], oldEffort = row[this.id + "Effort"], oldAccess = row[this.id + "AccessMode"], oldQueueMode = row[this.id + "QueueMode"];
     let nextModel = reset ? undefined : oldModel, nextEffort = reset ? undefined : oldEffort;
     if (editingPair) {
       nextModel = input.model ?? this.modelSettings(row).current.model ?? catalog.current;
       const option = catalog.models.find(choice => choice.id === nextModel);
-      if (!option) throw new Error("This model is not available on Antigravity");
-      if (input.effort && !option.efforts.includes(input.effort)) throw new Error("This Thinking Level is not available for the selected Antigravity model");
+      if (!option) throw new Error("This model is not available on " + this.label);
+      if (input.effort && !option.efforts.includes(input.effort)) throw new Error("This Thinking Level is not available for the selected model");
       nextEffort = input.effort ?? (nextModel === oldModel ? oldEffort : undefined);
     }
     const nextAccess = input.accessMode ?? oldAccess;
     const nextQueueMode = input.queueMode ?? oldQueueMode;
-    row.antigravityModel = nextModel;
-    row.antigravityEffort = nextEffort;
-    row.antigravityAccessMode = nextAccess;
-    row.antigravityQueueMode = nextQueueMode;
+    row[this.id + "Model"] = nextModel;
+    row[this.id + "Effort"] = nextEffort;
+    row[this.id + "AccessMode"] = nextAccess;
+    row[this.id + "QueueMode"] = nextQueueMode;
     try { this.store.save({ durable: true }); }
     catch (error) {
-      row.antigravityModel = oldModel; row.antigravityEffort = oldEffort;
-      row.antigravityAccessMode = oldAccess; row.antigravityQueueMode = oldQueueMode;
+      row[this.id + "Model"] = oldModel; row[this.id + "Effort"] = oldEffort;
+      row[this.id + "AccessMode"] = oldAccess; row[this.id + "QueueMode"] = oldQueueMode;
       throw error;
     }
     if (reset || editingPair || oldQueueMode !== nextQueueMode) {
@@ -1027,10 +1027,13 @@ class AntigravitySessionRuntime {
         ...this.readDictationStatus(),
         dictationHTTP: true,
         attachments: Boolean(this.agentCapabilities?.promptCapabilities?.image || this.agentCapabilities?.promptCapabilities?.embeddedContext),
-        attachmentTypes: this.attachmentTypes() } };
+        attachmentTypes: this.attachmentTypes(row) } };
   }
-  attachmentTypes() {
-    const capability = this.agentCapabilities?.promptCapabilities || {};
+  promptCapabilities() {
+    return this.agentCapabilities?.promptCapabilities || {};
+  }
+  attachmentTypes(row) {
+    const capability = this.promptCapabilities(row);
     return [...(capability.image ? Object.keys(imageMime) : []), ...(capability.embeddedContext ? Object.keys(textMime) : [])];
   }
   validatePromptInput(message, requestId, hasAttachments) {
@@ -1087,7 +1090,7 @@ class AntigravitySessionRuntime {
       this.validatePromptInput(message, requestId, true);
       if (this.queueModeOf(row) === "queue" && state.turn?.stopped) throw unavailable("sending while " + this.label + " is stopping");
     }
-    return attachmentBlocks(id, attachments, this.agentCapabilities?.promptCapabilities || {}).then(({ blocks, assets }) => {
+    return attachmentBlocks(id, attachments, this.promptCapabilities(this.store.get(id))).then(({ blocks, assets }) => {
       if (state.stopVersion !== stopVersion) throw unavailable("Sending while Antigravity is stopping");
       if (humanQueueable) {
         const queued = this.maybeQueueUser(id, message, requestId, attachments, input);
@@ -1111,7 +1114,7 @@ class AntigravitySessionRuntime {
     if (!this.ready()) throw prevented("Antigravity on this host is unavailable");
     const state = this.data(this.store.get(id)), stopVersion = state.stopVersion;
     if (this.enqueueBlocked(id, state, { steer })) throw prevented("Wait for the conversation to become eligible");
-    return attachmentBlocks(id, attachments, this.agentCapabilities?.promptCapabilities || {}).then(({ blocks, assets }) => {
+    return attachmentBlocks(id, attachments, this.promptCapabilities(this.store.get(id))).then(({ blocks, assets }) => {
       if (state.stopVersion !== stopVersion || this.enqueueBlocked(id, state, { steer })) throw prevented("Wait for the conversation to become eligible");
       guard?.();
       return this.prompt(id, message, requestId, { ...input, blocks, assets, attachments });
@@ -1639,7 +1642,7 @@ class AntigravitySessionRuntime {
     const activity = { id: item.id, title, phase };
     activities.set(item.id, activity);
     if (activities.size > MAX_SUBAGENT_ACTIVITIES) activities.delete(activities.keys().next().value);
-    this.publish({ type: "subagentActivity", threadId: row.id, activity });
+    this.publish({ type: "subagentActivity", threadId: row.id, activity, ...(this.id === "deepseek" && phase !== "requested" ? { reloadChildren: true } : {}) });
   }
   async closeSession(row) {
     this.scheduler.cancelRetry(row.id, { notify: false });

@@ -47,7 +47,7 @@ export function SessionSettings({ client, threadId, target, revision, disabled, 
   const [permissionsOpen, setPermissionsOpen] = useState(initialPanel === "permissions");
   const [attempt, setAttempt] = useState(0);
   const { provider, ready, revision: targetRevision } = target;
-  const agy = provider === "antigravity";
+  const backendChoices = provider === "antigravity" || provider === "deepseek";
   const key = JSON.stringify([threadId, provider, targetRevision, ready]);
   const choices = ready && loaded?.key === key ? loaded.choices : null;
   const loadError = loadErrorState.key === key ? loadErrorState.error : "";
@@ -90,7 +90,7 @@ export function SessionSettings({ client, threadId, target, revision, disabled, 
   };
   const queueModes = choices?.queueModes?.length ? choices.queueModes : defaultQueueModes;
   const queueModeOption = queueModes.find(mode => mode.id === current.queueMode);
-  const activeQueueMode: QueueMode | null = provider === "deepseek" ? "queue" : choices?.queueModeAvailable ? current.queueMode : null;
+  const activeQueueMode: QueueMode | null = choices?.queueModeAvailable ? current.queueMode : null;
   const queueModeSettled = !ready || Boolean(choices) || Boolean(error);
   useEffect(() => {
     if (queueModeSettled) onQueueModeChange?.(activeQueueMode);
@@ -98,13 +98,13 @@ export function SessionSettings({ client, threadId, target, revision, disabled, 
   const model = choices?.models.find(model => model.id === current.model);
   const roleDefaultEffort = choices?.defaults?.effort && model?.efforts.includes(choices.defaults.effort) ? choices.defaults.effort : null;
   const modelDefaultEffort = model?.defaultEffort && model.efforts.includes(model.defaultEffort) ? model.defaultEffort : null;
-  const agyEffort = saved.effort || (choices?.modelOverride
+  const backendEffort = saved.effort || (choices?.modelOverride
     ? modelDefaultEffort
     : roleDefaultEffort || (effective.model === current.model ? effective.effort : null) || modelDefaultEffort);
-  const effort = agy ? (agyEffort && model?.efforts.includes(agyEffort) ? agyEffort : null) : current.effort;
-  const effortName = (value: string) => agy ? model?.effortNames?.[value] ?? value : t(value);
-  const showEffort = agy ? Boolean(model?.efforts.length) : provider === "codex";
-  const effortTitle = agy ? t("Thinking Level") : t("Reasoning effort");
+  const effort = backendChoices ? (backendEffort && model?.efforts.includes(backendEffort) ? backendEffort : null) : current.effort;
+  const effortName = (value: string) => backendChoices ? model?.effortNames?.[value] ?? value : t(value);
+  const showEffort = backendChoices ? Boolean(model?.efforts.length) : provider === "codex";
+  const effortTitle = backendChoices ? t("Thinking Level") : t("Reasoning effort");
   const access = choices?.accessModes.find(mode => mode.id === current.accessMode);
   const modelPending = (saved.model && saved.model !== effective.model) ||
     (saved.effort && saved.effort !== effective.effort);
@@ -115,7 +115,7 @@ export function SessionSettings({ client, threadId, target, revision, disabled, 
   const accessLabel = choices?.accessAvailable
     ? access ? t(access.name) : current.accessMode === "custom" ? t("Custom permissions") : current.accessMode || t("Permissions")
     : t("Permissions");
-  const accessDescription = agy ? t("Select Antigravity permission mode") :
+  const accessDescription = provider === "deepseek" ? "Claude Code permission mode" : backendChoices ? t("Select Antigravity permission mode") :
     accessUnavailable ? t("Agent Access unavailable") : t("Select session access mode");
   const accessPending = choices?.accessAvailable && saved.accessMode && saved.accessMode !== effective.accessMode;
   const settingsNotice = notice && notice !== "Settings saved." ? notice :
@@ -146,7 +146,7 @@ export function SessionSettings({ client, threadId, target, revision, disabled, 
         {!access ? <option value={current.accessMode}>{accessLabel}</option> : null}
         {choices?.accessModes.map(mode => <option key={mode.id} value={mode.id} disabled={!mode.allowed} title={mode.description ? t(mode.description) : undefined}>{t(mode.name)}</option>)}
       </select>
-      </label> : <button className={triggerClass} onClick={() => setPermissionsOpen(false)}>{agy ? accessLabel : t("Permissions")}<ChevronDown size={12} /></button>}
+      </label> : <button className={triggerClass} onClick={() => setPermissionsOpen(false)}>{backendChoices ? accessLabel : t("Permissions")}<ChevronDown size={12} /></button>}
       {choices?.queueModeAvailable ? <label className={triggerClass + (queueModeBlocked ? " opacity-45" : "")}>
       <span className="truncate" aria-hidden="true">{queueModeLabel}</span><ChevronDown size={12} className="shrink-0" aria-hidden="true" />
       <select aria-label={t("Select send mode")} title={queueModeDescription} value={current.queueMode || ""} disabled={queueModeBlocked} onChange={event => changeQueueMode(event.target.value)} className="absolute inset-0 h-full w-full cursor-pointer opacity-0 disabled:cursor-default">
@@ -162,8 +162,8 @@ export function SessionSettings({ client, threadId, target, revision, disabled, 
         {!model ? <option value={current.model}>{current.model || t(modelState || "Backend default")}</option> : null}
         {choices?.models.map(model => <option key={model.id} value={model.id}>{model.name}</option>)}
       </select></label>
-      {showEffort ? <label className="min-w-0 text-xs text-white/60">{effortTitle}<select aria-label={effortTitle} disabled={modelBlocked || !model?.efforts.length} value={effort || ""} onChange={event => void update({ ...(agy ? { model: current.model } : {}), effort: event.target.value })} className={selectClass}>
-        {!effort || !model?.efforts.includes(effort) ? <option value={effort || ""} disabled>{effort ? effortName(effort) : t(agy ? "Backend default" : "Default")}</option> : null}
+      {showEffort ? <label className="min-w-0 text-xs text-white/60">{effortTitle}<select aria-label={effortTitle} disabled={modelBlocked || !model?.efforts.length} value={effort || ""} onChange={event => void update({ ...(backendChoices ? { model: current.model } : {}), effort: event.target.value })} className={selectClass}>
+        {!effort || !model?.efforts.includes(effort) ? <option value={effort || ""} disabled>{effort ? effortName(effort) : t(backendChoices ? "Backend default" : "Default")}</option> : null}
         {model?.efforts.map(value => <option key={value} value={value}>{effortName(value)}</option>)}
       </select></label> : null}
       {provider === "codex" && model?.fastSupported === true ? <FastModeToggle
