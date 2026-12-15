@@ -6,7 +6,6 @@ import type { TerminalCommandRequest } from "./SessionTerminal";
 import type { SessionAsset, SessionClient } from "./SessionControls";
 import { SaveToLibrary } from "./SaveToLibrary";
 import { SessionNotes } from "./SessionNotes";
-import { SessionAgentState } from "./SessionAgentState";
 import type { InterfaceAgent } from "@/lib/office/agent-interface";
 import { SessionSchedules } from "./SessionSchedules";
 import { SessionAssetPreview } from "./SessionMarkdown";
@@ -15,31 +14,29 @@ import { useUiText } from "@/lib/i18n/ui-language";
 const SessionTerminal = dynamic(() => import("./SessionTerminal").then(module => module.SessionTerminal), { ssr: false });
 type Listing = { root?: string; roots?: string[]; path: string; entries: { name: string; directory: boolean }[]; truncated: boolean };
 type FileRead = { path: string; content?: string; asset?: SessionAsset };
-export type WorkspaceTab = "files" | "preview" | "terminal" | "browser" | "schedules" | "progress" | "library" | "toolbox" | "notes" | "agent-state";
+export type WorkspaceTab = "files" | "preview" | "terminal" | "browser" | "schedules" | "progress" | "library" | "toolbox" | "notes";
 
 export function workspaceViews(terminalAvailable = true, hasTaskProgress = false, nativeViews = true) {
-  return ([["files", Files, "Files"], ["notes", NotebookPen, "Notes"], ["agent-state", ListChecks, "Agent State"], ["preview", Image, "Preview"], ["terminal", Terminal, "Terminal"], ["browser", Globe, "Browser"], ["schedules", CalendarClock, "Schedule Task"], ["toolbox", Wrench, "Toolbox"], ["library", BookOpen, "Library"], ["progress", ListChecks, "Task progress"]] as const).filter(([key]) => (nativeViews || !["files", "browser"].includes(key)) && (terminalAvailable || key !== "terminal") && (hasTaskProgress || key !== "progress"));
+  return ([["files", Files, "Files"], ["notes", NotebookPen, "Notes"], ["preview", Image, "Preview"], ["terminal", Terminal, "Terminal"], ["browser", Globe, "Browser"], ["schedules", CalendarClock, "Schedule Task"], ["toolbox", Wrench, "Toolbox"], ["library", BookOpen, "Library"], ["progress", ListChecks, "Task progress"]] as const).filter(([key]) => (nativeViews || !["files", "browser"].includes(key)) && (terminalAvailable || key !== "terminal") && (hasTaskProgress || key !== "progress"));
 }
 export type WorkspaceViewRequest = { tab: WorkspaceTab; sequence: number };
 
-export function SessionWorkspace({ client, threadId, active = true, asset, assets, onSelectAsset, onClose, onRefreshSession, onAgentStateSaved, stateRequest = 0, terminalAvailable = true, nativeViews = true, taskProgress, toolbox, library, libraryRequest = 0, progressRequest = 0, viewRequest, noteAgents, gateway = "", connected = true, commandRequest }: {
+export function SessionWorkspace({ client, threadId, active = true, asset, assets, onSelectAsset, onClose, onRefreshSession, terminalAvailable = true, nativeViews = true, taskProgress, toolbox, library, libraryRequest = 0, progressRequest = 0, viewRequest, noteAgents, gateway = "", connected = true, commandRequest }: {
   commandRequest?: TerminalCommandRequest | null;
   client: SessionClient; threadId: string; asset: SessionAsset | null; assets: SessionAsset[];
   viewRequest?: WorkspaceViewRequest | null;
   active?: boolean; noteAgents?: readonly InterfaceAgent[]; gateway?: string; connected?: boolean; taskProgress?: ReactNode; toolbox?: ReactNode; library?: ReactNode; libraryRequest?: number; progressRequest?: number;
-  onSelectAsset: (asset: SessionAsset | null) => void; onClose: () => void; onRefreshSession?: () => void; onAgentStateSaved?: () => void; stateRequest?: number; terminalAvailable?: boolean; nativeViews?: boolean;
+  onSelectAsset: (asset: SessionAsset | null) => void; onClose: () => void; onRefreshSession?: () => void; terminalAvailable?: boolean; nativeViews?: boolean;
 
 }) {
   const t = useUiText();
   const workspaceId = useId();
   const hasTaskProgress = !!taskProgress;
-  const [selection, setSelection] = useState({ tab: (viewRequest?.tab || (stateRequest ? "agent-state" : libraryRequest ? "library" : asset ? "preview" : hasTaskProgress && progressRequest ? "progress" : "files")) as WorkspaceTab, progressRequest, hasTaskProgress, libraryRequest, selectedAsset: asset, stateRequest, viewRequest });
-  if (selection.viewRequest !== viewRequest || selection.stateRequest !== stateRequest || selection.progressRequest !== progressRequest || selection.hasTaskProgress !== hasTaskProgress || selection.libraryRequest !== libraryRequest || selection.selectedAsset !== asset) {
-    setSelection(previous => ({ progressRequest, hasTaskProgress, libraryRequest, selectedAsset: asset, stateRequest, viewRequest, tab: viewRequest && viewRequest !== previous.viewRequest ? viewRequest.tab : stateRequest !== previous.stateRequest ? "agent-state" : libraryRequest !== previous.libraryRequest ? "library" : asset && asset !== previous.selectedAsset ? "preview" : !hasTaskProgress && previous.tab === "progress" ? "files" : hasTaskProgress && progressRequest !== previous.progressRequest ? "progress" : previous.tab }));
+  const [selection, setSelection] = useState({ tab: (viewRequest?.tab || (libraryRequest ? "library" : asset ? "preview" : hasTaskProgress && progressRequest ? "progress" : "files")) as WorkspaceTab, progressRequest, hasTaskProgress, libraryRequest, selectedAsset: asset, viewRequest });
+  if (selection.viewRequest !== viewRequest || selection.progressRequest !== progressRequest || selection.hasTaskProgress !== hasTaskProgress || selection.libraryRequest !== libraryRequest || selection.selectedAsset !== asset) {
+    setSelection(previous => ({ progressRequest, hasTaskProgress, libraryRequest, selectedAsset: asset, viewRequest, tab: viewRequest && viewRequest !== previous.viewRequest ? viewRequest.tab : libraryRequest !== previous.libraryRequest ? "library" : asset && asset !== previous.selectedAsset ? "preview" : !hasTaskProgress && previous.tab === "progress" ? "files" : hasTaskProgress && progressRequest !== previous.progressRequest ? "progress" : previous.tab }));
   }
   const tab = workspaceViews(terminalAvailable, hasTaskProgress, nativeViews).some(([key]) => key === selection.tab) ? selection.tab : "notes";
-  const [stateOpened, setStateOpened] = useState(false);
-  if (tab === "agent-state" && !stateOpened) setStateOpened(true);
   const [notesOpened, setNotesOpened] = useState(false);
   if (tab === "notes" && !notesOpened) setNotesOpened(true);
   const setTab = (tab: WorkspaceTab) => setSelection(previous => ({ ...previous, tab }));
@@ -84,9 +81,8 @@ export function SessionWorkspace({ client, threadId, active = true, asset, asset
     </div>
     {error ? <p role="alert" className="px-4 py-3 text-xs text-amber-200">{t(error)}</p> : null}
     <div role="tabpanel" id={`${workspaceId}-panel-${tab}`} aria-labelledby={`${workspaceId}-tab-${tab}`} className="flex min-h-0 flex-1 flex-col overflow-hidden">
-      {stateOpened ? <div className={tab === "agent-state" ? "flex min-h-0 flex-1 flex-col" : "hidden"}><SessionAgentState key={threadId} client={client} agentId={threadId} gateway={gateway} connected={connected} onSaved={onAgentStateSaved} /></div> : null}
       {notesOpened ? <div className={tab === "notes" ? "flex min-h-0 flex-1 flex-col" : "hidden"}><SessionNotes client={client} threadId={threadId} gateway={gateway} agents={noteAgents} connected={connected} /></div> : null}
-      {tab === "notes" || tab === "agent-state" ? null : tab === "library" ? library || <p className="p-4 text-sm">{t("No department could be identified for this chat.")}</p> : tab === "toolbox" ? toolbox || <p className="p-4 text-sm">{t("Department tools are unavailable.")}</p> : tab === "progress" ? taskProgress : tab === "files" ? <>
+      {tab === "notes" ? null : tab === "library" ? library || <p className="p-4 text-sm">{t("No department could be identified for this chat.")}</p> : tab === "toolbox" ? toolbox || <p className="p-4 text-sm">{t("Department tools are unavailable.")}</p> : tab === "progress" ? taskProgress : tab === "files" ? <>
         {listing?.roots && listing.roots.length > 1 ? <label className="px-3 pt-2 text-xs text-white/60">{t("Project folder")}<select aria-label={t("Project folder")} className="mt-1 min-h-10 w-full min-w-0 rounded bg-[#152b35] px-2 text-xs" value={root || ""} disabled={busy} onChange={e => { setFile(null); onSelectAsset(null); void list("", e.target.value); }}>
           {listing.roots.map(folder => <option key={folder} value={folder}>{folder}</option>)}
         </select></label> : null}
