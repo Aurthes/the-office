@@ -1,9 +1,10 @@
 "use strict";
+const { usesLocalJournal } = require("./office-runtime-profiles");
 // Office owns identity and a metadata-only native history directory. Content
 // remains in Codex and can only be read through its public APIs.
 function version(row) { const value = row.conversationVersion ?? 1; if (!Number.isSafeInteger(value) || value < 1) throw new Error("Invalid Office conversation version"); return value; }
 function currentConversationId(row) {
-  if (row?.runtimeProvider === "antigravity") return row.agyBinding || null;
+  if (usesLocalJournal(row?.runtimeProvider)) return row.agyBinding || null;
   return row?.codexThreadId || null;
 }
 function conversations(row) {
@@ -14,7 +15,7 @@ function conversations(row) {
     || new Set(previous.map(entry => entry.version)).size !== previous.length || new Set(previous.map(entry => entry.nativeThreadId)).size !== previous.length
     || (currentId && previous.some(entry => entry.nativeThreadId === currentId))) throw new Error("This employee's retained conversation directory is invalid; refresh is disabled");
   return [...(row.previousConversations || []).map(entry => ({ ...entry, current: false })),
-    ...(currentId ? [{ version: version(row), nativeThreadId: currentId, historyEpoch: row.historyEpoch || "0", current: true, ...(row.runtimeProvider === "antigravity" ? { provider: "antigravity" } : {}) }] : [])];
+    ...(currentId ? [{ version: version(row), nativeThreadId: currentId, historyEpoch: row.historyEpoch || "0", current: true, ...(usesLocalJournal(row.runtimeProvider) ? { provider: row.runtimeProvider } : {}) }] : [])];
 }
 function conversation(row, selected) {
   const result = conversations(row).find(entry => entry.version === (selected ?? version(row)));

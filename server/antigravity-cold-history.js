@@ -21,7 +21,7 @@ function withColdAssets(item, baseDir) {
 async function coldAntigravityHistory(directory, id, binding) {
   const key = binding.agyBinding || id;
   if (!/^[a-f0-9-]{36}$/i.test(key)) throw unavailableContext();
-  const file = path.join(directory, "antigravity", key + ".json");
+  const file = path.join(directory, binding.runtimeProvider === "deepseek" ? "deepseek" : "antigravity", key + ".json");
   const resolved = await fs.realpath(file).catch(error => error.code === "ENOENT" ? null : Promise.reject(error));
   if (!resolved) {
     if (binding.attemptedTurn) throw unavailableContext();
@@ -41,7 +41,7 @@ async function coldAntigravityHistory(directory, id, binding) {
 function coldAntigravityState(directory, id, binding) {
   const key = binding.agyBinding || id;
   if (!/^[a-f0-9-]{36}$/i.test(key)) return {};
-  const file = path.join(directory, "antigravity", key + ".json");
+  const file = path.join(directory, binding.runtimeProvider === "deepseek" ? "deepseek" : "antigravity", key + ".json");
   try {
     if (realpathSync(file) !== file) return {};
     const state = JSON.parse(readFileSync(file, "utf8"));

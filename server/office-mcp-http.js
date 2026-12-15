@@ -148,7 +148,7 @@ function createOfficeMcpHttpHandler({
         call: (method, params) => dispatch(actor, credential, method, params),
         verify: null,
         meter: shouldScopeList ? NOOP_METER : meter,
-        backend,
+        backend: typeof backend === "function" ? backend(actor) : backend,
       });
       let result = rawResult;
       if (shouldScopeList && rawResult && Array.isArray(rawResult.tools)) {

@@ -60,8 +60,8 @@ export function SettingsPanel({
   type SettingsTab = "general" | "defaults" | "voice" | "notifications";
   const [tab, setTab] = useState<SettingsTab>("general");
   const tabId = useId();
-  const isAntigravity = runtimeProvider === "antigravity";
-  const showVoice = Boolean(voiceSettings) && !isAntigravity;
+  const isCodex = runtimeProvider === "codex";
+  const showVoice = Boolean(voiceSettings) && isCodex;
   const showNotifications = Boolean(notificationSettings);
   const visibleTabs: SettingsTab[] = [
     "general",
@@ -71,7 +71,7 @@ export function SettingsPanel({
   ];
   const showTabs = visibleTabs.length > 1;
   const activeTab = visibleTabs.includes(tab) ? tab : "general";
-  const tabLabels = { general: "General", defaults: isAntigravity ? "Antigravity" : "Codex", voice: "Voice", notifications: "Notifications" };
+  const tabLabels = { general: "General", defaults: isCodex ? "Codex" : runtimeProvider === "deepseek" ? "DeepSeek" : "Antigravity", voice: "Voice", notifications: "Notifications" };
   const { language, setLanguage } = useUiLanguage();
   const dictationShortcut = useDictationShortcutSetting();
   const normalizedGatewayUrl = gatewayUrl?.trim() ?? "";
@@ -97,7 +97,7 @@ export function SettingsPanel({
       }}>{visibleTabs.map(value => <button key={value} type="button" role="tab" id={`${tabId}-${value}`} aria-controls={`${tabId}-panel`} aria-selected={activeTab === value} tabIndex={activeTab === value ? 0 : -1} onClick={() => setTab(value)} className={`min-h-10 rounded-lg border px-4 text-sm ${activeTab === value ? "border-cyan-300/40 bg-cyan-400/10 text-cyan-100" : "border-white/10 text-white/65"}`}>{t(tabLabels[value])}</button>)}</div> : null}
       <div role={showTabs ? "tabpanel" : undefined} id={`${tabId}-panel`} aria-labelledby={showTabs ? `${tabId}-${activeTab}` : undefined}>
       {activeTab === "defaults" ? <Fragment key={runtimeProvider}>{modelDefaultsSettings}</Fragment> : activeTab === "notifications" ? notificationSettings : activeTab === "voice" ? voiceSettings : <>
-      {!isAntigravity && voiceSettings ? <BackendUpdatesEntry /> : null}
+      {isCodex && voiceSettings ? <BackendUpdatesEntry /> : null}
 
       <div className="mb-3 rounded-lg border border-cyan-500/10 bg-black/20 px-4 py-3">
         <label htmlFor="ui-language" className="text-[11px] font-medium text-white">{t("Language")}</label>
@@ -120,7 +120,7 @@ export function SettingsPanel({
         </output>
         {experience.error ? <p role="alert" className="mt-2 text-[10px] text-amber-100">{t(experience.error)} <button type="button" className="underline" onClick={experience.retry}>{t("Retry")}</button></p> : null}
       </section> : null}
-      {!isAntigravity ? <section aria-label={t("Keyboard shortcuts")} className="mb-3 rounded-lg border border-cyan-500/10 bg-black/20 px-4 py-3">
+      {isCodex ? <section aria-label={t("Keyboard shortcuts")} className="mb-3 rounded-lg border border-cyan-500/10 bg-black/20 px-4 py-3">
         <h3 className="text-[11px] font-medium text-white">{t("Keyboard shortcuts")}</h3>
         <p className="mt-1 text-[10px] text-white/75">{t("Saved in this browser. Active only while an Office chat is visible in the foreground.")}</p>
         <label htmlFor="dictation-shortcut" className="mt-3 block text-[11px] text-white">{t("Dictation shortcut")}</label>

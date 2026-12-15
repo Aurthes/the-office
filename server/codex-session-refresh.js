@@ -1,13 +1,13 @@
 "use strict";
+const { usesLocalJournal } = require("./office-runtime-profiles");
 const crypto = require("node:crypto");
 const { ACCESS } = require("./codex-office-store");
-const { version, conversations } = require("./codex-conversations");
+const { version, conversations, currentConversationId: currentNativeId } = require("./codex-conversations");
 const { contextUsageSummary } = require("./codex-session-refresh-facts");
 const digest = value => crypto.createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const error = (message, code = "SESSION_REFRESH_INVALID") => Object.assign(new Error(message), { code });
 const identity = (value, name) => { if (typeof value !== "string" || !value || value.length > 100 || ["__proto__", "prototype", "constructor"].includes(value)) throw error(`A stable ${name} is required`); return value; };
 const terminal = status => ["completed", "failed", "interrupted"].includes(status);
-const currentNativeId = row => row?.runtimeProvider === "antigravity" ? (row.agyBinding || null) : (row?.codexThreadId || null);
 function sessionConversations(row) {
   const list = conversations(row);
   const nativeId = currentNativeId(row);
@@ -16,7 +16,7 @@ function sessionConversations(row) {
   }
   if (nativeId && !list.some(entry => entry.current && entry.nativeThreadId === nativeId)) {
     list.push({ version: version(row), nativeThreadId: nativeId, historyEpoch: row.historyEpoch || "0", current: true,
-      ...(row?.runtimeProvider === "antigravity" ? { provider: "antigravity" } : {}) });
+      ...(usesLocalJournal(row?.runtimeProvider) ? { provider: row.runtimeProvider } : {}) });
   }
   return list;
 }
@@ -24,7 +24,7 @@ class CodexSessionRefresh {
   constructor({ store, native, controls, runtime = null, facts, context, admissionState, changed = () => {}, committed = () => {}, now = Date.now }) {
     const defaultAdmissionState = id => {
       const row = store.get(id);
-      if (row?.runtimeProvider === "antigravity") {
+      if (usesLocalJournal(row?.runtimeProvider)) {
         if (runtime?.admissionState) return runtime.admissionState(id);
         const s = runtime?.forId?.(id)?.state?.(id) || {};
         return { stop: s.inputStopVersion || 0, generation: null };
@@ -41,16 +41,15 @@ class CodexSessionRefresh {
       store.save({ durable: true });
     }
   }
-  isAgy(row) { return row?.runtimeProvider === "antigravity"; }
   adapterOf(id) { return this.runtime?.forId?.(id) || null; }
   readState(id) {
     const row = this.store.get(id);
-    if (this.isAgy(row)) return this.adapterOf(id)?.state?.(id) || {};
+    if (usesLocalJournal(row.runtimeProvider)) return this.adapterOf(id)?.state?.(id) || {};
     return this.controls.state(id);
   }
   readTokenUsage(id) {
     const row = this.store.get(id);
-    if (this.isAgy(row)) {
+    if (usesLocalJournal(row.runtimeProvider)) {
       const adapter = this.adapterOf(id);
       if (!adapter) return null;
       const fromState = adapter.state?.(id)?.tokenUsage;
@@ -146,7 +145,7 @@ class CodexSessionRefresh {
   }
   async blockers(id, trigger, fresh = false, mode = "automatic") {
     const row = this.store.get(id), reasons = [];
-    if (this.isAgy(row)) {
+    if (usesLocalJournal(row.runtimeProvider)) {
       const adapter = this.adapterOf(id);
       if (!adapter?.ready?.()) reasons.push("Native backend is not ready");
       const s = this.readState(id);
@@ -221,11 +220,11 @@ class CodexSessionRefresh {
     this.inflight.set(`${row.id}:${id}`, promise); return promise;
   }
   async run(row, p, hash, fence, admission, continuation) {
-    const agy = this.isAgy(row);
+    const localJournal = usesLocalJournal(row.runtimeProvider);
     const op = { ...continuation?.operation, id: p.requestId, hash, mode: p.mode, status: "preparing", startedAt: this.now(), oldNativeThreadId: currentNativeId(row), oldVersion: version(row), ...(p.mode === "task" ? { taskId: p.taskId, triggerRequestId: p.triggerRequestId } : {}) };
     let committed = false;
     try {
-      if (!agy && !row.codexThreadId) return this.put(row, { ...op, status: "completed", noChange: true, finishedAt: this.now(), conversationVersion: version(row) });
+      if (!localJournal && !row.codexThreadId) return this.put(row, { ...op, status: "completed", noChange: true, finishedAt: this.now(), conversationVersion: version(row) });
       const trigger = continuation ? { continuation, refreshPolicy: continuation.refreshPolicy, ...(admission ? { taskAdmission: admission } : {}) } : ["automatic", "task"].includes(p.mode) ? { requestId: p.triggerRequestId, sourceHash: p.triggerHash, nextScope: p.nextScope, ...(p.mode === "task" ? { taskAdmission: admission, ...(admission?.refreshPolicy ? { refreshPolicy: admission.refreshPolicy } : {}) } : {}) } : null;
       const reasons = await this.blockers(row.id, trigger, true, p.mode);
       const snap = this.snapshot(row.id);
@@ -247,7 +246,7 @@ class CodexSessionRefresh {
         if (fence.cancelled || this.fences.get(row.id) !== fence || now.nativeThreadId !== snap.nativeThreadId || now.version !== snap.version
           || now.lastTurnId !== snap.lastTurnId || now.turnVersion !== snap.turnVersion || now.stopVersion !== snap.stopVersion || now.generation !== snap.generation || now.configuration !== snap.configuration) throw error("Refresh boundary changed; the original conversation remains current.", "SESSION_REFRESH_CANCELLED");
       };
-      if (agy) {
+      if (localJournal) {
         const adapter = this.adapterOf(row.id);
         if (!adapter?.ready?.()) throw error("Native backend is not ready");
         const oldBinding = row.agyBinding || row.id;
@@ -278,7 +277,7 @@ class CodexSessionRefresh {
             historyEpoch: row.historyEpoch || "0",
             retiredAt: this.now(),
             turnIds: [...new Set(turnIds)],
-            provider: "antigravity",
+            provider: row.runtimeProvider,
           }],
           recovery: { ...row.recovery, attempts: 0, modelIssue: null },
           hasTurns: false,

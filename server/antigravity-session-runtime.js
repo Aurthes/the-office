@@ -548,9 +548,9 @@ class AntigravitySessionRuntime {
     }
   }
   async start() {
-    if (this.closed) throw unavailable("Antigravity on this host");
+    if (this.closed) throw unavailable(this.label + " on this host");
     if (this.connection) { await this.connection; return; }
-    if (!this.available()) throw unavailable("Antigravity on this host");
+    if (!this.available()) throw unavailable(this.label + " on this host");
     if (this.started && this.agentCapabilities) return;
     if (this.starting) return this.starting;
     this.starting = this.probeInitialize().then(capabilities => {
@@ -757,7 +757,7 @@ class AntigravitySessionRuntime {
     const key = this.workspaceKey(row?.workspace);
     return { stop, generation: `${this.runtimeGeneration}:${this.workspaceGeneration.get(key) || 0}` };
   }
-  async requireInputAccount() { if (!this.ready()) throw unavailable("Antigravity on this host"); }
+  async requireInputAccount() { if (!this.ready()) throw unavailable(this.label + " on this host"); }
   async canAuthenticateInput() { return this.ready(); }
   hasUnsettledExecution(id) {
     const state = this.sessions.get(id);
@@ -899,9 +899,9 @@ class AntigravitySessionRuntime {
     }
   }
   async client(workspace) {
-    if (this.closed) throw unavailable("Antigravity on this host");
+    if (this.closed) throw unavailable(this.label + " on this host");
     if (this.connection) return this.connection;
-    if (!this.available()) throw unavailable("Antigravity on this host");
+    if (!this.available()) throw unavailable(this.label + " on this host");
     const key = this.workspaceKey(workspace);
     const existing = this.wires.get(key);
     if (existing && !existing.client.failure) return existing.connection;
@@ -1050,7 +1050,7 @@ class AntigravitySessionRuntime {
     return { status: "queued", journalId: receipt.deliveryId };
   }
   maybeQueueUser(id, message, requestId, attachments, input) {
-    if (!this.ready()) throw unavailable("Antigravity on this host");
+    if (!this.ready()) throw unavailable(this.label + " on this host");
     this.validatePromptInput(message, requestId, attachments.length > 0);
     const row = this.store.get(id), state = this.data(row);
     const prior = state.items.find(item => item.role === "user" && item.clientId === requestId);
@@ -1061,7 +1061,7 @@ class AntigravitySessionRuntime {
     if (this.queuedReceipt?.(id, requestId)) return this.enqueueHuman(id, message, requestId, attachments, input);
     if (this.queueModeOf(row) !== "queue") return null;
     if (!state.turn && (state.recovery.stopped || state.uncertain || Boolean(this.scheduler.getRetry(id)) || !this.hasQueued?.(id))) return null;
-    if (state.turn?.stopped) throw unavailable("sending while Antigravity is stopping");
+    if (state.turn?.stopped) throw unavailable("sending while " + this.label + " is stopping");
     input.guard?.();
     return this.enqueueHuman(id, message, requestId, attachments, input);
   }
@@ -1083,9 +1083,9 @@ class AntigravitySessionRuntime {
     }
     const row = this.store.get(id), state = this.data(row), stopVersion = state.stopVersion;
     if (humanQueueable) {
-      if (!this.ready()) throw unavailable("Antigravity on this host");
+      if (!this.ready()) throw unavailable(this.label + " on this host");
       this.validatePromptInput(message, requestId, true);
-      if (this.queueModeOf(row) === "queue" && state.turn?.stopped) throw unavailable("sending while Antigravity is stopping");
+      if (this.queueModeOf(row) === "queue" && state.turn?.stopped) throw unavailable("sending while " + this.label + " is stopping");
     }
     return attachmentBlocks(id, attachments, this.agentCapabilities?.promptCapabilities || {}).then(({ blocks, assets }) => {
       if (state.stopVersion !== stopVersion) throw unavailable("Sending while Antigravity is stopping");
@@ -1118,7 +1118,7 @@ class AntigravitySessionRuntime {
     });
   }
   prompt(id, message, requestId, { onlyIfIdle, steer = false, guard, inbox, human = false, clientId = requestId, context, originalInputs, background, automaticRetry = null, trigger, continuation, runtimeDispatch, blocks = [], assets, attachments = [] } = {}) {
-    if (!this.ready()) throw unavailable("Antigravity on this host");
+    if (!this.ready()) throw unavailable(this.label + " on this host");
     this.validatePromptInput(message, requestId, blocks.length > 0);
     const row = this.store.get(id), state = this.data(row);
     const prevented = message => Object.assign(new Error(message), { nativeDispatchPrevented: true });
@@ -1135,7 +1135,7 @@ class AntigravitySessionRuntime {
     }
     if (state.approvals.size) throw unavailable("Steer while Antigravity is waiting for approval");
     if (state.questions.size) throw unavailable("Steer while Antigravity is waiting for your answer");
-    if (state.turn?.stopped) throw unavailable("sending while Antigravity is stopping");
+    if (state.turn?.stopped) throw unavailable("sending while " + this.label + " is stopping");
     if (!automaticRetry && !background && !inbox) {
       this.scheduler.cancelRetry(id, { notify: false });
       this.scheduler.clearHandled(id);
@@ -1275,7 +1275,7 @@ class AntigravitySessionRuntime {
       operation.runtimeDispatch?.onDispatch?.();
       written = true;
       turn.written = true;
-      if (turn.agyStepBefore === undefined) {
+      if (this.id === "antigravity" && turn.agyStepBefore === undefined) {
         turn.agyStepBefore = readLatestAgyStepIndex(state.nativeId, { conversationsDir: this.agyConversationsDir });
       }
       const response = await turn.client.call("session/prompt",
@@ -1399,7 +1399,7 @@ class AntigravitySessionRuntime {
       }
     } else {
       status = "failed";
-      state.error ||= turn.stopped ? "Antigravity did not confirm cancellation." : `Antigravity ended the turn: ${reason || "unknown result"}.`;
+      state.error ||= turn.stopped ? this.label + " did not confirm cancellation." : `${this.label} ended the turn: ${reason || "unknown result"}.`;
     }
     state.lastTurnId = turn.id;
     state.turnStatus = status;
@@ -1416,7 +1416,7 @@ class AntigravitySessionRuntime {
     catch {
       saveFailed = true;
       state.recovery = { ...state.recovery, stopped: true };
-      state.error = "Antigravity result could not be saved. Check the conversation before retrying.";
+      state.error = this.label + " result could not be saved. Check the conversation before retrying.";
     }
     this.update(row, state, true);
     this.publish({ type: "turnEnded", threadId: row.id, turnId: turn.id, status, error: state.error, uncertain: state.uncertain });
@@ -1457,7 +1457,7 @@ class AntigravitySessionRuntime {
   recoverWorkspace(key) {
     if (this.closed || typeof this.store?.list !== "function") return;
     for (const row of this.store.list()) {
-      if ((row.runtimeProvider === "antigravity" || this.sessions.has(row.id)) && this.workspaceKey(row.workspace) === key) {
+      if ((row.runtimeProvider === this.id || this.sessions.has(row.id)) && this.workspaceKey(row.workspace) === key) {
         void this.recover(row.id).catch(() => {});
       }
     }
@@ -1465,20 +1465,20 @@ class AntigravitySessionRuntime {
   recoverAll() {
     if (this.closed || typeof this.store?.list !== "function") return;
     for (const row of this.store.list()) {
-      if (row.runtimeProvider === "antigravity" || this.sessions.has(row.id)) {
+      if (row.runtimeProvider === this.id || this.sessions.has(row.id)) {
         void this.recover(row.id).catch(() => {});
       }
     }
   }
   async restore(stopping = () => false) {
-    const rows = this.store.list().filter(row => row.runtimeProvider === "antigravity");
+    const rows = this.store.list().filter(row => row.runtimeProvider === this.id);
     for (const row of rows) {
       if (stopping()) break;
       try {
         await this.recover(row.id);
         this.publish({ type: "sessionChanged", threadId: row.id });
       } catch (error) {
-        console.warn(`Could not restore Antigravity session status ${row.id}: ${error.message}`);
+        console.warn(`Could not restore ${this.label} session status ${row.id}: ${error.message}`);
       }
     }
   }

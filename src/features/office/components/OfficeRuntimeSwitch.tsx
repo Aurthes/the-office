@@ -4,16 +4,16 @@ import { useEffect, useRef, useState } from "react";
 import { useUiText } from "@/lib/i18n/ui-language";
 import type { SessionClient } from "./SessionControls";
 
-export type OfficeRuntimeProvider = "codex" | "antigravity";
+export type OfficeRuntimeProvider = "codex" | "antigravity" | "deepseek";
 type Provider = OfficeRuntimeProvider;
 export type OfficeRuntimeStatus = { target: { id: Provider; ready: boolean }; draining: { id: Provider }[]; error?: string };
 function isStatus(value: unknown): value is OfficeRuntimeStatus {
   if (!value || typeof value !== "object" || !("target" in value)) return false;
   const status = value as OfficeRuntimeStatus;
-  return (status.target?.id === "codex" || status.target?.id === "antigravity") &&
+  return (status.target?.id === "codex" || status.target?.id === "antigravity" || status.target?.id === "deepseek") &&
     typeof status.target.ready === "boolean" && Array.isArray(status.draining);
 }
-const labels: Record<Provider, string> = { codex: "Codex", antigravity: "Antigravity" };
+const labels: Record<Provider, string> = { codex: "Codex", antigravity: "Antigravity", deepseek: "Claude Code · DeepSeek" };
 
 export function useOfficeRuntimeStatus(client?: SessionClient, enabled = true): OfficeRuntimeStatus | undefined {
   const [state, setState] = useState<{ client: SessionClient; status: OfficeRuntimeStatus } | null>(null);
@@ -69,7 +69,7 @@ export function OfficeRuntimeSwitch({ client, disabled, onProviderChange }: {
     return () => { open = false; off?.(); offStatus?.(); offGap?.(); };
   }, [client]);
   if (!status) return null;
-  const next = status.target.id === "codex" ? "antigravity" : "codex";
+  const alternatives = (Object.keys(labels) as Provider[]).filter(id => id !== status.target.id);
   const change = async (provider: Provider) => {
     setError(""); setPending(true);
     try {
@@ -81,10 +81,10 @@ export function OfficeRuntimeSwitch({ client, disabled, onProviderChange }: {
   };
   return <section className="mb-2 flex flex-wrap items-center gap-2 text-xs" aria-label={t("Agent runtime")}>
     <span>{t("Agent runtime")} · {labels[status.target.id]}</span>
-    <button className="min-h-10 rounded border border-white/20 px-2 disabled:opacity-40"
+    {alternatives.map(next => <button key={next} className="min-h-10 rounded border border-white/20 px-2 disabled:opacity-40"
       disabled={disabled || pending} onClick={() => void change(next)}>
       {t("Switch backend")} · {labels[next]}
-    </button>
+    </button>)}
     {status.error ? <button disabled={disabled || pending} onClick={() => void change(status.target.id)}>{t("Retry")}</button> : null}
     <span role="status">{status.error ? t("Backend unavailable") : status.target.ready ? t("Ready") : t("Starting")}
       {status.draining.map(backend => <span key={backend.id}> · {labels[backend.id]} {t("Pending Close")}</span>)}

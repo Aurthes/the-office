@@ -90,7 +90,7 @@ export function SessionSettings({ client, threadId, target, revision, disabled, 
   };
   const queueModes = choices?.queueModes?.length ? choices.queueModes : defaultQueueModes;
   const queueModeOption = queueModes.find(mode => mode.id === current.queueMode);
-  const activeQueueMode: QueueMode | null = choices?.queueModeAvailable ? current.queueMode : null;
+  const activeQueueMode: QueueMode | null = provider === "deepseek" ? "queue" : choices?.queueModeAvailable ? current.queueMode : null;
   const queueModeSettled = !ready || Boolean(choices) || Boolean(error);
   useEffect(() => {
     if (queueModeSettled) onQueueModeChange?.(activeQueueMode);

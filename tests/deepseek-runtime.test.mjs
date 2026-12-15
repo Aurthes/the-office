@@ -1,0 +1,358 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { createGatewayClient } from "../server/office-todo-mcp.js";
+import test from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, rmSync, readFileSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import http from "node:http";
+import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
+import { OfficeSessionRuntime, selectedOfficeBackend } from "../server/office-session-runtime.js";
+import { DeepSeekSessionRuntime, deepseekKey } from "../server/deepseek-session-runtime.js";
+import { CodexSessionRefresh } from "../server/codex-session-refresh.js";
+
+async function harness(t, query, url = "http://127.0.0.1:1/mcp") {
+  const directory = mkdtempSync(path.join(os.tmpdir(), "office-ds-"));
+  const row = {
+    id: randomUUID(),
+    workspace: directory,
+    runtimeProvider: "deepseek",
+    settings: { accessMode: ":workspace" },
+  };
+  const store = {
+    data: { sessions: [row] },
+    get: () => row,
+    list: () => [row],
+    save: () => {},
+    conversationVersion: () => row.conversationVersion ?? 1,
+    sessionFolders: () => [directory],
+    pendingQuestions: () => [],
+    companyContext: () => ({ title: "Worker" }),
+    contextPacket: () => ({ items: [], contextText: "Office test context" }),
+  };
+  const runtime = new OfficeSessionRuntime(
+    store,
+    selectedOfficeBackend("deepseek"),
+    () =>
+      new DeepSeekSessionRuntime({
+        directory,
+        store,
+        query,
+        apiKey: "mock-provider",
+        publish: () => {},
+        taskScope: () => ({}),
+        replyContext: { prepare() {}, record() {}, decorate: (_, items) => items },
+        mcpForSession: () => ({
+          server: {
+            name: "office_tasks",
+            type: "http",
+            url,
+            headers: [{ name: "Authorization", value: "Bearer test-mcp" }],
+          },
+          close() {},
+        }),
+      }),
+  );
+  await runtime.start();
+  t.after(async () => {
+    await runtime.active.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  async function send(message, id = randomUUID()) {
+    const receipt = await runtime.send(row.id, message, id, [], { userSend: {} });
+    assert.equal(receipt.status, "submitted");
+    for (let i = 0; i < 500 && runtime.active.activeTurn(row.id); i++) await delay(30);
+    const state = runtime.active.data(row);
+    assert.equal(state.turnStatus, "completed", state.error);
+    return state;
+  }
+  return { row, runtime, store, send };
+}
+
+test("refuses to select an unconfigured provider", () => {
+  assert.throws(() => deepseekKey("  "), /DEEPSEEK_API_KEY/);
+});
+
+test("Office sends once, resumes, and refreshes without a query or archive transfer", async (t) => {
+  const calls = [];
+  const f = await harness(t, async function* (request) {
+    calls.push(request);
+    yield { type: "system", subtype: "init" };
+    yield { type: "assistant", uuid: randomUUID(), message: { content: [{ type: "text", text: "test reply" }] } };
+    yield { type: "result", subtype: "success", usage: { input_tokens: 8, cache_read_input_tokens: 10, output_tokens: 4 } };
+  });
+  const first = await f.send("first", "unique");
+  assert.equal(first.items.at(-1).content, "test reply");
+  assert.equal(first.tokenUsage.last.inputTokens, 18);
+  await f.send("first", "unique");
+  await f.send("second");
+  assert.equal(calls.length, 2);
+  const { options } = calls[0];
+  assert.equal(options.env.ANTHROPIC_BASE_URL, "https://api.deepseek.com/anthropic");
+  assert.equal(options.env.ANTHROPIC_AUTH_TOKEN, "mock-provider");
+  assert.equal(options.env.ANTHROPIC_MODEL, "deepseek-flash[1m]");
+  assert.equal(options.env.ANTHROPIC_DEFAULT_HAIKU_MODEL, "deepseek-flash");
+  assert.equal(options.env.ANTHROPIC_API_KEY, undefined);
+  assert.deepEqual(options.settingSources, []);
+  assert.equal(options.mcpServers.office_tasks.headers.Authorization, "Bearer test-mcp");
+  assert.equal(options.sessionId, calls[1].options.resume);
+  assert.doesNotMatch(readFileSync(first.file, "utf8"), /mock-provider|test-mcp/);
+  const refresh = new CodexSessionRefresh({
+    store: f.store,
+    runtime: f.runtime,
+    context: {},
+    facts: () => [],
+    committed: (id, epoch) => f.runtime.active.refreshed(id, epoch),
+  });
+  const result = await refresh.refresh({ threadId: f.row.id, mode: "manual", requestId: "reset", expectedVersion: 1 });
+  assert.equal(result.status, "completed", result.reason);
+  assert.equal(calls.length, 2);
+  assert.equal(f.row.previousConversations[0].provider, "deepseek");
+  await f.send("fresh");
+  assert.notEqual(calls[2].options.sessionId, options.sessionId);
+  assert.equal(calls[2].options.resume, undefined);
+  assert.doesNotMatch(calls[2].prompt, /first|second|test reply/);
+});
+
+test("real Claude Agent SDK uses the local Anthropic-compatible endpoint and resumes", { timeout: 45000 }, async (t) => {
+  const requests = [];
+  const scratch = mkdtempSync(path.join(os.tmpdir(), "office-ds-write-"));
+  const blockedFile = path.join(scratch, "blocked.txt");
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const server = http.createServer(async (req, res) => {
+    let data = "";
+    for await (const chunk of req) data += chunk;
+    const body = JSON.parse(data || "{}");
+    if (req.url === "/mcp") {
+      res.setHeader("Content-Type", "application/json");
+      const result =
+        body.method === "initialize"
+          ? {
+              protocolVersion: body.params.protocolVersion,
+              capabilities: { tools: {} },
+              serverInfo: { name: "mock", version: "1" },
+            }
+          : { tools: [] };
+      return res.end(JSON.stringify({ jsonrpc: "2.0", id: body.id, result }));
+    }
+    if (!req.url.startsWith("/anthropic/v1/messages")) {
+      res.writeHead(404);
+      return res.end();
+    }
+    requests.push({ body, auth: req.headers.authorization });
+    const message = {
+      id: "msg_test",
+      type: "message",
+      role: "assistant",
+      model: "deepseek-flash",
+      content: [],
+      stop_reason: null,
+      stop_sequence: null,
+      usage: { input_tokens: 5, output_tokens: 0 },
+    };
+    if (!body.stream)
+      return res.end(
+        JSON.stringify({ ...message, content: [{ type: "text", text: "mock reply" }], stop_reason: "end_turn" }),
+      );
+    res.writeHead(200, { "Content-Type": "text/event-stream" });
+    const emit = (type, event) => res.write("event: " + type + "\ndata: " + JSON.stringify({ type, ...event }) + "\n\n");
+    emit("message_start", { message });
+    const messages = JSON.stringify(body.messages);
+    const write =
+      messages.includes("gateway prompt") && messages.includes("toolu_office") && !messages.includes("toolu_write");
+    const call = write || (messages.includes("gateway prompt") && !messages.includes("toolu_office"));
+    const content_block = call
+      ? write
+        ? { type: "tool_use", id: "toolu_write", name: "Write", input: {} }
+        : { type: "tool_use", id: "toolu_office", name: "mcp__office_tasks__todo_list", input: {} }
+      : { type: "text", text: "" };
+    emit("content_block_start", { index: 0, content_block });
+    const delta = call
+      ? {
+          type: "input_json_delta",
+          partial_json: write ? JSON.stringify({ file_path: blockedFile, content: "not approved" }) : "{}",
+        }
+      : { type: "text_delta", text: "mock reply" };
+    emit("content_block_delta", { index: 0, delta });
+    emit("content_block_stop", { index: 0 });
+    emit("message_delta", {
+      delta: { stop_reason: call ? "tool_use" : "end_turn", stop_sequence: null },
+      usage: { output_tokens: 2 },
+    });
+    emit("message_stop", {});
+    res.end();
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const origin = "http://127.0.0.1:" + server.address().port;
+  const { query } = await import("@anthropic-ai/claude-agent-sdk");
+  const f = await harness(
+    t,
+    ({ prompt, options }) => {
+      options.env.ANTHROPIC_BASE_URL = origin + "/anthropic";
+      options.env.HOME = options.cwd;
+      return query({ prompt, options });
+    },
+    origin + "/mcp",
+  );
+  assert.equal((await f.send("first test")).items.at(-1).content, "mock reply");
+  assert.equal((await f.send("second test")).items.at(-1).content, "mock reply");
+  assert.ok(
+    requests.some(
+      ({ body }) =>
+        JSON.stringify(body.messages).includes("first test") && JSON.stringify(body.messages).includes("second test"),
+    ),
+  );
+  if (process.env.CLAW3D_OFFICE_CLAUDE_BIN) await checkGateway(origin, requests, blockedFile);
+  assert.ok(requests.every(({ auth, body }) => auth === "Bearer mock-provider" && body.model === "deepseek-flash"));
+});
+
+test("the Office approval ID controls one tool call, and Stop cancels a pending decision", async (t) => {
+  const decisions = [];
+  const f = await harness(t, async function* ({ options }) {
+    yield { type: "system", subtype: "init" };
+    const check = (name) => options.canUseTool(name, { actorId: f.row.id }, { signal: options.abortController.signal });
+    decisions.push((await check("mcp__office_tasks__todo_get")).behavior);
+    decisions.push((await check("mcp__office_tasks__todo_submit")).behavior);
+    decisions.push((await check("Bash")).behavior);
+    decisions.push((await check("Write")).behavior);
+    yield { type: "result", subtype: "success" };
+  });
+  const id = f.row.id;
+  const receipt = await f.runtime.send(id, "request approval", "approval-test", [], { userSend: {} });
+  const state = f.runtime.active.data(f.row);
+  async function pending() {
+    for (let i = 0; i < 100 && !state.approvals.size; i++) await delay(10);
+    assert.equal(state.approvals.size, 1);
+    return [...state.approvals.keys()][0];
+  }
+  const first = await pending();
+  f.runtime.replyApproval(id, first, "decline");
+  const second = await pending();
+  assert.throws(() => f.runtime.replyApproval(id, first, "accept"));
+  f.runtime.replyApproval(id, second, "accept");
+  await pending();
+  await f.runtime.stop(id, receipt.turnId);
+  for (let i = 0; i < 100 && state.turn; i++) await delay(10);
+  assert.equal(state.turnStatus, "interrupted");
+  assert.deepEqual(decisions, ["allow", "deny", "allow", "deny"]);
+  assert.equal(state.approvals.size, 0);
+});
+
+test("provider errors are redacted and never replayed automatically", async (t) => {
+  let attempts = 0;
+  const f = await harness(t, async function* () {
+    attempts++;
+    yield { type: "result", subtype: "success", is_error: true, result: "mock-provider test-mcp" };
+  });
+  await f.runtime.send(f.row.id, "test", "error-id", [], { userSend: {} });
+  const state = f.runtime.active.data(f.row);
+  for (let i = 0; i < 100 && state.turn; i++) await delay(10);
+  assert.equal(state.turnStatus, "failed");
+  assert.doesNotMatch(readFileSync(state.file, "utf8"), /mock-provider|test-mcp/);
+  assert.equal(attempts, 1);
+  assert.equal(Boolean(f.runtime.active.scheduler.getRetry(f.row.id)), false);
+});
+
+// Run a disposable gateway using the real SDK and local CLI. This wrapper only
+// changes the provider origin. The MCP endpoint is the actual gateway.
+async function checkGateway(origin, requests, blockedFile) {
+  const root = path.dirname(blockedFile);
+  const wrapper = path.join(root, "local-claude");
+  const cli = process.env.CLAW3D_OFFICE_CLAUDE_BIN;
+  assert.ok(path.isAbsolute(cli));
+  writeFileSync(wrapper, "#!/bin/sh\nexport ANTHROPIC_BASE_URL=" + origin + '/anthropic\nexec "' + cli + '" "$@"\n', {
+    mode: 0o700,
+  });
+  const listener = http.createServer();
+  await new Promise((resolve) => listener.listen(0, "127.0.0.1", resolve));
+  const port = listener.address().port;
+  await new Promise((resolve) => listener.close(resolve));
+  const token = randomUUID();
+  const gateway = spawn(process.execPath, ["server/codex-office-gateway.js"], {
+    env: {
+      HOME: root,
+      PATH: process.env.PATH,
+      NODE_ENV: "test",
+      CLAW3D_OFFICE_RUNTIME: "deepseek",
+      DEEPSEEK_API_KEY: "mock-provider",
+      CLAW3D_OFFICE_CLAUDE_BIN: wrapper,
+      CLAW3D_DATA_DIR: root,
+      OPENCLAW_STATE_DIR: path.join(root, "studio"),
+      CLAW3D_OFFICE_DATA_DIR: path.join(root, "office"),
+      CLAW3D_GATEWAY_TOKEN: token,
+      CODEX_ADAPTER_PORT: String(port),
+    },
+    stdio: ["ignore", "ignore", "pipe"],
+  });
+  let error = "";
+  gateway.stderr.on("data", (chunk) => {
+    error += chunk;
+  });
+  const exited = once(gateway, "exit");
+  const client = createGatewayClient({ address: "ws://127.0.0.1:" + port, token });
+  try {
+    let ready = false;
+    for (let i = 0; i < 150 && gateway.exitCode === null; i++) {
+      if (
+        await fetch("http://127.0.0.1:" + port + "/health").then(
+          (response) => response.ok,
+          () => false,
+        )
+      ) {
+        ready = true;
+        break;
+      }
+      await delay(50);
+    }
+    assert.ok(ready, error.slice(0, 300));
+    const status = await client.call("office.runtime.status", {});
+    assert.deepEqual(status.target, { id: "deepseek", ready: true });
+    const { threadId } = await client.call("session.create", { name: "Test", workspace: root, requestId: "pilot" });
+    const choices = await client.call("session.settings.choices", { threadId, provider: "deepseek" });
+    assert.equal(choices.current.model, "deepseek-flash[1m]");
+    const response = await client.call("session.send", { threadId, message: "gateway prompt", requestId: "gateway-send" });
+    assert.equal(response.status, "submitted");
+    let snapshot,
+      declined = false;
+    for (let i = 0; i < 200; i++) {
+      snapshot = await client.call("session.attach", { threadId });
+      if (snapshot.approvals?.length && !declined) {
+        assert.equal(snapshot.approvals[0].summary.tool, "Write");
+        await client.call("session.approval.reply", {
+          threadId,
+          requestId: snapshot.approvals[0].requestId,
+          decision: "decline",
+        });
+        declined = true;
+      }
+      if (!snapshot.activeTurnId) break;
+      await delay(50);
+    }
+    assert.equal(snapshot.turnStatus, "completed", snapshot.error);
+    assert.equal(existsSync(blockedFile), false);
+    assert.equal(declined, true);
+    const history = await client.call("session.history", { threadId });
+    assert.ok(JSON.stringify(history).includes("mock reply"));
+    assert.doesNotMatch(JSON.stringify(history), /mock-provider|Bearer /);
+    const actual = requests.find(({ body }) => JSON.stringify(body.messages).includes("gateway prompt"));
+    assert.ok(actual);
+    const result = requests
+      .flatMap((r) => r.body.messages)
+      .flatMap((m) => m.content)
+      .find((block) => block.tool_use_id === "toolu_office");
+    assert.ok(result && !result.is_error, JSON.stringify(result)?.slice(0, 190));
+    assert.match(JSON.stringify(result.content), /todos/);
+    assert.ok(!actual.body.tools.some((tool) => tool.name === "mcp__office_tasks__session_refresh_from"));
+    assert.ok(actual.body.tools.some((tool) => tool.name === "mcp__office_tasks__todo_get"));
+  } finally {
+    client.close();
+    if (gateway.exitCode === null) gateway.kill("SIGTERM");
+    await exited;
+  }
+}

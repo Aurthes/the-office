@@ -122,3 +122,23 @@ it("reconciles old queue ownership before deciding that a backend must remain op
   expect(exits).toEqual(["codex"]);
   await runtime.close();
 });
+
+it("routes an idle chat through DeepSeek and Antigravity with distinct journal identities", async () => {
+  const { runtime, rows, writes } = setup();
+  await runtime.start();
+  runtime.select("deepseek");
+  await setImmediate();
+  const input = () => runtime.send("cold", "DeepSeek input", "ds-1", []);
+  await Promise.all([input(), input()]);
+  expect(writes).toEqual([["deepseek", "cold", "DeepSeek input", expect.stringContaining("Prior marker")]]);
+  expect(rows[1]).toMatchObject({ runtimeProvider: "deepseek", agyBinding: expect.any(String) });
+  const binding = Reflect.get(rows[1], "agyBinding");
+  runtime.select("antigravity");
+  await setImmediate();
+  await runtime.send("cold", "Next input", "next-1", []);
+  expect(rows[1]).toMatchObject({ runtimeProvider: "antigravity", runtimeHistory: [
+    { runtimeProvider: "codex" }, { runtimeProvider: "deepseek", agyBinding: binding },
+  ] });
+  expect(Reflect.get(rows[1], "agyBinding")).not.toBe(binding);
+  await runtime.close();
+});

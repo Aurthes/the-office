@@ -1,4 +1,5 @@
 "use strict";
+const { usesLocalJournal } = require("./office-runtime-profiles");
 
 const crypto = require("node:crypto");
 const { clipText } = require("./codex-session-items");
@@ -37,7 +38,7 @@ function unavailableContext() {
 }
 function begin(store, row, target, requestId, fingerprint, text, source = binding(row)) {
   const prepared = { runtimeProvider: target, historyEpoch: epoch(), status: "idle",
-    ...(target === "antigravity" ? { agyBinding: epoch() } : {}) };
+    ...(usesLocalJournal(target) ? { agyBinding: epoch() } : {}) };
   row.runtimeHandoff = { source, target, requestId, fingerprint, contextHash: digest(text), state: "preparing" };
   apply(row, prepared);
   try { store.save({ durable: true }); }

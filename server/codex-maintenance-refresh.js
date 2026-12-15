@@ -1,8 +1,8 @@
 "use strict";
+const { usesLocalJournal } = require("./office-runtime-profiles");
 const crypto = require("node:crypto");
-const { version } = require("./codex-conversations");
+const { version, currentConversationId: currentNativeId } = require("./codex-conversations");
 const terminal = value => ["completed", "failed", "interrupted"].includes(value);
-const currentNativeId = row => row?.runtimeProvider === "antigravity" ? (row.agyBinding || null) : (row?.codexThreadId || null);
 const policyKeys = ["replaceEmpty", "keepTerminal", "continueScheduled"];
 const fail = message => Object.assign(new Error(message), { nativeDispatchPrevented: true });
 
@@ -70,8 +70,8 @@ class CodexMaintenanceRefresh {
   }
   async run(row, p, fence, op) {
     const { refresh } = this, { controls } = refresh, id = row.id;
-    const isAgy = refresh.isAgy ? refresh.isAgy(row) : row?.runtimeProvider === "antigravity";
-    const adapter = isAgy ? (refresh.adapterOf ? refresh.adapterOf(id) : refresh.runtime?.forId?.(id) || null) : null;
+    const localJournal = usesLocalJournal(row.runtimeProvider);
+    const adapter = localJournal ? (refresh.adapterOf ? refresh.adapterOf(id) : refresh.runtime?.forId?.(id) || null) : null;
     const readState = () => (refresh.readState ? refresh.readState(id) : controls.state(id));
     const isStopped = s => Boolean(s.stopped ?? s.recovery?.stopped);
     const finish = (status, extra) => refresh.put(row, { ...row.refreshOperations[op.id], status, finishedAt: this.now(), ...extra });
@@ -91,9 +91,9 @@ class CodexMaintenanceRefresh {
         && !(pendingRetry && !state.pendingSends && !state.startDispatch && !state.autoStarting && !state.editCommit && !state.editUncertain
           && !refresh.store.starting?.has(id) && !refresh.store.inflight?.has(id) && reason === "A send, retry, edit or native startup is in flight"));
       if (this.delivery?.isSending?.(id)) allowed.push("A native delivery is currently sending");
-      if (op.guided && !isAgy && this.account && (await this.account())?.loggedIn === false) allowed.push("Sign in before refreshing this conversation");
+      if (op.guided && !localJournal && this.account && (await this.account())?.loggedIn === false) allowed.push("Sign in before refreshing this conversation");
       if (allowed.length) return finish("blocked", { reasons: allowed });
-      if (isAgy) {
+      if (localJournal) {
         if (state.turnKnown === false || !active && (state.busy || state.starting || state.turnStatus && !terminal(state.turnStatus))) {
           return finish("blocked", { reasons: ["Current execution is unconfirmed"] });
         }
@@ -104,21 +104,21 @@ class CodexMaintenanceRefresh {
       guard();
       if ((active || fence.pendingRetry) && isStopped(state)) return finish("blocked", { reasons: ["Human Stop intent prevents maintenance continuation"] });
       if (!op.guided && (active || fence.pendingRetry)) {
-        if (isAgy) {
-          if (!adapter?.ready?.()) return finish("blocked", { reasons: ["Antigravity backend is not ready to continue interrupted work"] });
+        if (localJournal) {
+          if (!adapter?.ready?.()) return finish("blocked", { reasons: ["Native backend is not ready to interrupt work"] });
         } else if (!(await this.account()).loggedIn) {
           return finish("blocked", { reasons: ["Sign in before continuing interrupted work"] });
         }
       }
       guard();
-      if (isAgy) adapter?.cancelRecovery?.(id);
+      if (localJournal) adapter?.cancelRecovery?.(id);
       else controls.cancelRetry(id);
       if (active) {
         op.oldTurnId = active; op.interruptRequestedAt = this.now(); refresh.put(row, { ...op, phase: "interrupting" });
         // Recheck the exact observed turn after all async preflight work.
         if (readState().activeTurnId !== active) throw fail("Execution changed before interruption");
         if (op.refreshPolicy?.continueScheduled) settleScheduledRun = this.schedules?.holdForRefresh(id, active);
-        if (isAgy) {
+        if (localJournal) {
           await adapter.stop(id, active, { persistStopped: false });
           // The adapter itself increments stopVersion. A second stop still cancels the reset.
           if (refresh.inputBoundary(id).stop === boundary.stop + 1 && !isStopped(readState())) boundary.stop++;

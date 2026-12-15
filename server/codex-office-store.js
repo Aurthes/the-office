@@ -1,4 +1,5 @@
 "use strict";
+const { deepseek, usesLocalJournal } = require("./office-runtime-profiles");
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
@@ -238,7 +239,7 @@ class CodexOfficeStore {
     if (!roots.includes(row.workspace)) throw new Error("This chat's working folder is no longer attached to its project");
     return roots.map(root => this.directory(root));
   }
-  createSession(input, { recruitment, provider = this.defaultRuntimeProvider, useTemplates = provider !== "antigravity" } = {}) {
+  createSession(input, { recruitment, provider = this.defaultRuntimeProvider, useTemplates = !usesLocalJournal(provider) } = {}) {
     // Manual Recruit and Head recruitment share this complete initializer.
     // once owns template resolution, validation, settings and persisted appearance.
     const name = this.name(input.name), project = input.projectId ? this.project(input.projectId) : null;
@@ -373,6 +374,7 @@ class CodexOfficeStore {
     return this.providerModelSettings("codex", row);
   }
   providerModelSettings(provider, row, leadership) {
+    if (provider === "deepseek") return { current: deepseek, defaults: deepseek, modelOverride: false };
     const groups = this.data[provider + "Defaults"];
     if (!groups) return null;
     const group = groups[(leadership ?? this.isModelLeadership(row.id)) ? "leadership" : "others"];

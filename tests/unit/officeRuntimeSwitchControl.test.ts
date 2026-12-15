@@ -55,3 +55,14 @@ describe("manual runtime recovery", () => {
     expect(screen.getByRole("button", { name: "Switch backend · Antigravity" })).toBeEnabled();
   });
 });
+
+it("offers the DeepSeek SDK backend and can switch back to either original runtime", async () => {
+  const call = vi.fn(async (method: string, params: unknown) => ({
+    target: { id: method === "office.runtime.select" ? (params as { provider: string }).provider : "codex", ready: true }, draining: [],
+  }));
+  render(React.createElement(OfficeRuntimeSwitch, { client: { call }, disabled: false }));
+  fireEvent.click(await screen.findByRole("button", { name: /Switch backend.*DeepSeek/ }));
+  expect(call).toHaveBeenCalledWith("office.runtime.select", { provider: "deepseek" });
+  await screen.findByRole("button", { name: /Switch backend.*Codex/ });
+  expect(screen.getByRole("button", { name: /Switch backend.*Antigravity/ })).toBeTruthy();
+});

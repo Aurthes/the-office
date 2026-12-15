@@ -3,14 +3,14 @@
 const handoff = require("./office-runtime-handoff");
 const { clipText } = require("./codex-session-items");
 
-const runtimeLabels = new Map([["codex", "Codex"], ["antigravity", "Antigravity"]]);
+const runtimeLabels = new Map([["codex", "Codex"], ["antigravity", "Antigravity"], ["deepseek", "Claude Code · DeepSeek"]]);
 
 function unavailable(action) {
   return Object.assign(new Error(`${action} is unavailable for this conversation`), { code: "RUNTIME_FEATURE_UNAVAILABLE" });
 }
 
 function selectedOfficeBackend(value = "codex") {
-  if (!runtimeLabels.has(value)) throw new Error("Set CLAW3D_OFFICE_RUNTIME to codex or antigravity");
+  if (!runtimeLabels.has(value)) throw new Error("Set CLAW3D_OFFICE_RUNTIME to codex, antigravity or deepseek");
   return value;
 }
 

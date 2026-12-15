@@ -5,7 +5,7 @@ import type { GatewayClient } from "@/lib/gateway/GatewayClient";
 
 export type AiUsageClient = Pick<GatewayClient, "call">;
 type RuntimeClient = Pick<GatewayClient, "call" | "onEvent" | "onGap">;
-type UsageTarget = { provider: "codex" | "antigravity"; ready: boolean; revision?: string };
+type UsageTarget = { provider: "codex" | "antigravity" | "deepseek"; ready: boolean; revision?: string };
 type TargetSignal = { usageTarget?: UsageTarget; error?: unknown };
 
 export function useAiCenterTarget(client: RuntimeClient | undefined, connected: boolean) {
@@ -21,7 +21,7 @@ export function useAiCenterTarget(client: RuntimeClient | undefined, connected: 
     const update = (signal: unknown) => {
       const payload = signal as TargetSignal | null;
       const target = payload?.usageTarget;
-      if (!target || (target.provider !== "codex" && target.provider !== "antigravity") ||
+      if (!target || (target.provider !== "codex" && target.provider !== "antigravity" && target.provider !== "deepseek") ||
           typeof target.ready !== "boolean" || target.ready && typeof target.revision !== "string") return false;
       const last = current.current, failure = !!payload?.error;
       if (last?.client === client && last.target.provider === target.provider && last.target.ready === target.ready &&

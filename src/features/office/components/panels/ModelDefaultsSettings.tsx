@@ -26,6 +26,11 @@ export function ModelDefaultsSettings({ client, connected, provider }: {
   client: SessionClient;
   connected: boolean;
 }) {
+  if (provider === "deepseek") return <p>Claude Code · DeepSeek uses deepseek-flash[1m] with max effort. The gateway manages this profile.</p>;
+  return <EditableDefaults client={client} connected={connected} provider={provider} />;
+}
+
+function EditableDefaults({client, connected, provider}: {client: SessionClient; connected: boolean; provider: OfficeRuntimeProvider}) {
   const t = useUiText();
   const agy = provider === "antigravity";
   const title = t(agy ? "Antigravity defaults" : "Codex defaults");

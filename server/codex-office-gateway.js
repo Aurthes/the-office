@@ -1,4 +1,5 @@
 "use strict";
+const { usesLocalJournal } = require("./office-runtime-profiles");
 const os = require("node:os");
 const path = require("node:path");
 const http = require("node:http");
@@ -73,6 +74,9 @@ let boundPort = listenPort;
 const mcpAddress = `ws://127.0.0.1:${listenPort}`;
 const mcpActors = new Map();
 const codexToolToken = crypto.randomBytes(32).toString("base64url");
+// Keep the provider key out of terminals, other backends and MCP children.
+const deepseekApiKey = process.env.DEEPSEEK_API_KEY;
+delete process.env.DEEPSEEK_API_KEY;
 const codexEnvironment = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
   !["CLAW3D_GATEWAY_TOKEN", "CLAW3D_PROXY_TOKEN", "STUDIO_ACCESS_TOKEN"].includes(key)));
 function mcpForSession(id) {
@@ -233,18 +237,20 @@ function publishRuntimeFact(fact) {
 const taskScope = id => todos.context(id);
 function openSelectedRuntime(provider) {
   if (createRuntime) return createRuntime({ publish: publishRuntimeFact, taskScope, provider, replyContext });
-  if (provider === "antigravity") {
-    const { AntigravitySessionRuntime } = require("./antigravity-session-runtime");
-    return new AntigravitySessionRuntime({ command: process.env.CLAW3D_OFFICE_AGY_BIN, directory, store,
-      publish: publishRuntimeFact, disconnected: () => runtime.exited("antigravity"), mcpServers: antigravityMcpServers, mcpForSession, replyContext, taskScope, workContext,
+  if (usesLocalJournal(provider)) {
+    const SessionRuntime = provider === "deepseek" ? require("./deepseek-session-runtime").DeepSeekSessionRuntime
+      : require("./antigravity-session-runtime").AntigravitySessionRuntime;
+    return new SessionRuntime({ directory, store,
+      ...(provider === "deepseek" ? { apiKey: deepseekApiKey } : { command: process.env.CLAW3D_OFFICE_AGY_BIN }),
+      publish: publishRuntimeFact, disconnected: () => runtime.exited(provider), mcpServers: antigravityMcpServers, mcpForSession, replyContext, taskScope, workContext,
       instructions: (_, company) => buildWorkflowForRole(company, { includeTaskWorkflow: true }),
       queueUser: input => delivery.enqueue(input),
       hasQueued: id => delivery.pending(id).length > 0,
       queuedReceipt: (id, requestId) => delivery.receiptFor(id, requestId),
       maintenanceHeld: id => reservation.held || Boolean(maintenanceRefresh?.held(id)),
-      canRetry: async id => !reservation.held && !stopping && runtime.backend === "antigravity" && runtime.forId(id).ready() && !store.isBusy(id) && !store.pendingQuestions(id).length,
+      canRetry: async id => !reservation.held && !stopping && runtime.backend === provider && runtime.forId(id).ready() && !store.isBusy(id) && !store.pendingQuestions(id).length,
       resumed: id => setImmediate(() => delivery?.notify(id)),
-      dictationStatus: () => googleDictate?.status() || { dictation: false, dictationReason: null, dictationRetryAt: null } });
+      dictationStatus: provider === "deepseek" ? null : () => googleDictate?.status() || { dictation: false, dictationReason: null, dictationRetryAt: null } });
   }
   native = openCodex(); native.reservation = reservation; store.client = native; refresh.native = native; workspace.client = native;
   accountContext = new CodexOfficeAccount(native);
@@ -272,7 +278,10 @@ const runtime = new OfficeSessionRuntime(store, selectedBackend, openSelectedRun
     stream?.refresh(); changed();
     if (state.target.ready) setImmediate(() => void delivery?.flush().catch(error => console.warn("Office Inbox:", error.message)));
   },
-  selecting: () => { if (stopping || reservation.held) throw new Error("Office maintenance is holding the runtime"); },
+  selecting: id => {
+    if (stopping || reservation.held) throw new Error("Office maintenance is holding the runtime");
+    if (id === "deepseek") require("./deepseek-session-runtime").deepseekKey(deepseekApiKey);
+  },
   started: (id, adapter) => {
     if (id === "codex" && adapter.native?.identity) {
       versions.set(id, adapter.native.identity.version);
@@ -285,15 +294,15 @@ const runtime = new OfficeSessionRuntime(store, selectedBackend, openSelectedRun
         .catch(error => console.warn(`Could not recover ${id} sessions:`, error.message));
     }
   },
-  retired: id => { if (id === "antigravity") agyColdStates.clear(); },
+  retired: id => { if (id !== "codex") agyColdStates.clear(); },
   coldState: (provider, id, row) => {
     if (provider === "codex") return { stopped: Boolean(row.recovery?.stopped), turnStatus: row.turnStatus };
-    const key = row.agyBinding || id;
+    const key = provider + ":" + (row.agyBinding || id);
     if (!agyColdStates.has(key)) agyColdStates.set(key, coldAntigravityState(directory, id, row));
     return agyColdStates.get(key);
   },
   validateHandoff: (row, provider) => {
-    if (provider === "antigravity" && row.settings?.accessMode === ":read-only")
+    if (provider !== "codex" && row.settings?.accessMode === ":read-only")
       throw Object.assign(new Error("The target cannot enforce this conversation's read-only access. Nothing was sent; keep your draft."), { nativeDispatchPrevented: true });
   },
   blockRetire: id => id === "codex" && Boolean(voice?.active || refresh?.fences.size),
@@ -307,7 +316,7 @@ const runtime = new OfficeSessionRuntime(store, selectedBackend, openSelectedRun
     if (!receipt || receipt.queuedFor && options.userSend.queuedFor === receipt.queuedFor) return null;
     return userSends.receipt(receipt);
   },
-  describe: row => ({ ...runtimeBinding(row), ...(row.runtimeProvider !== "antigravity" ? { runtimeVersion: row.codexRuntimeVersion || versions.get("codex") } : {}) }),
+  describe: row => ({ ...runtimeBinding(row), ...((row.runtimeProvider ?? "codex") === "codex" ? { runtimeVersion: row.codexRuntimeVersion || versions.get("codex") } : {}) }),
   readCold: (provider, value, id, limit) => provider === "codex" ?
     coldCodexHistory(nativeHome, value, limit) : coldAntigravityHistory(directory, id, value),
   prepare: (provider, id, epoch) => { if (provider === "codex") controls.refreshed(id, epoch); },
@@ -572,7 +581,7 @@ delivery = new OfficeDelivery({ directory,
       dispatchGuard: () => { const fence = bufferRefresh.active.get(id); if (!fence) throw new Error("Continuation operation ended before dispatch"); bufferRefresh.dispatchGuard(fence); },
       usage: { purpose: "collaboration_mixed", trigger: "agentMessage", deliveryId: requestId },
     });
-    const steer = company.shouldSteerDelivery(source?.sender, id);
+    const steer = runtime.backend !== "deepseek" && company.shouldSteerDelivery(source?.sender, id);
     return runtime.enqueue(id, message, requestId, context, originalInputs, () => {
       assertOriginal();
       if (refresh?.held(id) || stopping || reservation.held) throw Object.assign(new Error("Explicit refresh or shutdown holds the saved original"), { nativeDispatchPrevented: true });
@@ -617,7 +626,7 @@ delivery.dispatchReady = (id, source) => {
   if (!runtime.readyForInput(id)) return false;
   if (!runtime.capabilities(id).queueWhenIdle) return true;
   const state = runtime.state(id);
-  const steer = company.shouldSteerDelivery(source?.sender, id);
+  const steer = runtime.backend !== "deepseek" && company.shouldSteerDelivery(source?.sender, id);
   // ACP can hold prior prompt receipts until the turn ends. Only queued input
   // needs an idle session with no other delivery in flight.
   return !state.retrying && !state.waitingForInput && (steer || (!state.busy && !delivery.isSending(id)));
@@ -935,6 +944,7 @@ const voicePreviews = createOfficeVoicePreviews({ home: nativeHome,
   refreshAuth: () => native.call("account/read", { refreshToken: true }),
 });
 function activeFeatures() {
+  if (runtime.backend === "deepseek") return { ...features, voice: false, composer: false, prediction: false, dictation: false, dictationHTTP: false };
   if (runtime.backend === "antigravity") {
     const googleStatus = googleDictate?.status() || { dictation: false, dictationReason: null, dictationRetryAt: null };
     return { ...features, voice: false, composer: false, prediction: false, dictationHTTP: true, ...googleStatus };
@@ -962,7 +972,7 @@ const officeMcpHttp = createOfficeMcpHttpHandler({
   resolveActor: credential => mcpActors.get(credential),
   resolveCompany: actorId => { try { return company.context(actorId); } catch { return null; } },
   meter: mcpHttpMeter,
-  backend: "antigravity",
+  backend: id => runtime.providerOf(id),
   dispatch: async (_actor, credential, method, rawParams) => {
     if (!Object.hasOwn(methods, method)) throw new Error("This feature is not available in Office");
     const actor = mcpActors.get(credential);

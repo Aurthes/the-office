@@ -55,16 +55,16 @@ flowchart LR
 
 ## 3. Current Provider Suite Mapping
 
-| Office Capability | OpenAI / Codex Suite (`codex`) | Google / Antigravity Suite (`antigravity`) |
-|---|---|---|
-| **Conversation & Agent Backbone** | `codex app-server` (stdio JSON-RPC) | `agy acp` (single Go binary, stdio ACP JSON-RPC, Gemini 4+) |
-| **Office Collaboration Tools (MCP)** | `office-todo-mcp` (stdio per session) | Gateway in-process loopback Streamable HTTP `/mcp` (29 Gemini-compatible tools, 0 child processes) |
-| **Authentication & Billing** | ChatGPT OAuth / OpenAI API key | Antigravity Google OAuth (personal / Google AI Pro & Ultra / Enterprise) for backbone; separate `GEMINI_API_KEY` if optional Gemini API companions are enabled |
-| **Image & File Attachments** | Supported via `codex app-server` | Supported via `agy acp` (`image: true`, UTF-8 text/Markdown) |
-| **Voice Dictation (Speech-to-Text)** | ChatGPT / OpenAI `/dictation` HTTP adapter *(live)* | Pure-Google Gemini API (`generateContent`, default `gemini-2.5-flash`) behind Office `/dictation` *(live; optional `GEMINI_API_KEY` env or `<office-data-dir>/gemini-api-key` file)* |
-| **Realtime Voice Chat** | `thread/realtime/start` WebRTC *(live)* | Unavailable (`voice: false`); Antigravity App/TUI `/voice live` is not exposed over ACP today. Future options: native `agy acp` support or dedicated Gemini Live adapter |
-| **Quota / Account Telemetry** | Codex account & token usage APIs | `agy usage --json` (account quota); ACP does not yet emit per-turn token counts |
-| **Workspace Mac Terminal** | Office-owned `OfficeLocalTerminal` (provider-independent) | Office-owned `OfficeLocalTerminal` (provider-independent) |
+| Office Capability | OpenAI / Codex Suite (`codex`) | Google / Antigravity Suite (`antigravity`) | Claude Code · DeepSeek pilot (`deepseek`) |
+|---|---|---|---|
+| **Conversation & Agent Backbone** | `codex app-server` (stdio JSON-RPC) | `agy acp` (single Go binary, stdio ACP JSON-RPC, Gemini 4+) | Anthropic Claude Agent SDK with the DeepSeek Anthropic-compatible endpoint |
+| **Office Collaboration Tools (MCP)** | `office-todo-mcp` (stdio per session) | Gateway in-process loopback Streamable HTTP `/mcp` (29 Gemini-compatible tools, 0 child processes) | Office loopback HTTP MCP with employee-scoped credentials |
+| **Authentication & Billing** | ChatGPT OAuth / OpenAI API key | Antigravity Google OAuth (personal / Google AI Pro & Ultra / Enterprise) for backbone; separate `GEMINI_API_KEY` if optional Gemini API companions are enabled | Gateway `DEEPSEEK_API_KEY`, billed by DeepSeek |
+| **Image & File Attachments** | Supported via `codex app-server` | Supported via `agy acp` (`image: true`, UTF-8 text/Markdown) | UTF-8 text and Markdown |
+| **Voice Dictation (Speech-to-Text)** | ChatGPT / OpenAI `/dictation` HTTP adapter *(live)* | Pure-Google Gemini API (`generateContent`, default `gemini-2.5-flash`) behind Office `/dictation` *(live; optional `GEMINI_API_KEY` env or `<office-data-dir>/gemini-api-key` file)* | Unavailable |
+| **Realtime Voice Chat** | `thread/realtime/start` WebRTC *(live)* | Unavailable (`voice: false`); Antigravity App/TUI `/voice live` is not exposed over ACP today. Future options: native `agy acp` support or dedicated Gemini Live adapter | Unavailable |
+| **Quota / Account Telemetry** | Codex account & token usage APIs | `agy usage --json` (account quota); ACP does not yet emit per-turn token counts | Session context usage only |
+| **Workspace Mac Terminal** | Office-owned `OfficeLocalTerminal` (provider-independent) | Office-owned `OfficeLocalTerminal` (provider-independent) | Office-owned `OfficeLocalTerminal` |
 
 ### Explicit Non-Goals Inside the Google Suite
 

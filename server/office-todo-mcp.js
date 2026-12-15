@@ -161,9 +161,10 @@ tools.push({
 });
 require("./office-tool-permissions").annotateOfficeTools(tools);
 for (const tool of tools) if (tool._meta?.["office/permission"]) delete tool._meta["office/permission"].auto;
-const ANTIGRAVITY_EXCLUDED_TOOLS = new Set(["session_refresh_from"]);
+const { usesLocalJournal } = require("./office-runtime-profiles");
+const JOURNAL_EXCLUDED_TOOLS = new Set(["session_refresh_from"]);
 function toolsForBackend(backend = process.env.OFFICE_MCP_BACKEND) {
-  return backend === "antigravity" ? tools.filter(tool => !ANTIGRAVITY_EXCLUDED_TOOLS.has(tool.name)) : tools;
+  return usesLocalJournal(backend) ? tools.filter(tool => !JOURNAL_EXCLUDED_TOOLS.has(tool.name)) : tools;
 }
 function createGatewayClient({ address = process.env.OFFICE_TASK_GATEWAY_URL, token = process.env.OFFICE_TASK_GATEWAY_TOKEN, timeoutMs = 20000 } = {}) {
   let connection, serial = 0, closed = false;
