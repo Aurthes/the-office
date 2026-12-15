@@ -48,7 +48,7 @@ export async function checkNativeRouting({client, workspace, restart, setModelFi
   const human=await client.call('session.send',{threadId:target,message:'ROUTING_HUMAN_CORRECTION',requestId:'routing-human'});
   assert.equal(human.status,'steered'); assert.equal(human.turnId,active.turnId);
   check('human busy input retains native steer',true);
-  const refresh=await client.call('session.refresh',{actorId:sender,threadId:target,requestId:'routing-refresh-held',expectedVersion:1,stateRevision:0});
+  const refresh=await client.call('session.refresh',{actorId:sender,threadId:target,requestId:'routing-refresh-held',expectedVersion:1});
   assert.notEqual(refresh.status,'completed');
   assert.match(JSON.stringify(refresh),/Earlier user input is pending or unconfirmed|Native queued or unconfirmed input/);
   check('explicit refresh cannot strand a native accepted queued original',true);

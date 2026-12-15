@@ -24,8 +24,8 @@ function fixture(mode = "auto", trigger = "default_fallback") {
 
 const autoAllowedTools = [
   "todo_organization", "todo_list", "todo_get", "todo_department_assets", "todo_company_tools",
-  "session_progress", "delivery_status", "schedule_list", "agent_state_get", "session_refresh_status",
-  "agent_state_save", "todo_create", "todo_edit", "todo_start", "todo_pause",
+  "session_progress", "delivery_status", "schedule_list", "session_refresh_status",
+  "todo_create", "todo_edit", "todo_start", "todo_pause",
   "todo_complete", "todo_reopen", "todo_archive", "todo_restore", "session_refresh_checkpoint",
   "todo_delegate", "todo_submit", "todo_review", "todo_recall", "session_send", "important_notify",
   "schedule_create", "schedule_update", "schedule_delete", "session_refresh", "session_refresh_from",
@@ -66,6 +66,8 @@ it("keeps an explicit native review requirement even for an Office bookkeeping t
 });
 
 it.each([
+  ["mcp_office_tasks_agent_state_get", { actorId: "office" }],
+  ["mcp_office_tasks_22ad10b0_agent_state_save", { actorId: "office" }],
   ["mcp_office_tasks_question_context", { actorId: "office" }],
   ["mcp_other_todo_start", { actorId: "office" }],
   ["mcp_office_tasks_new_unclassified_tool", { actorId: "office" }],

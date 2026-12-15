@@ -189,13 +189,13 @@ describe("compact model-facing Office information", () => {
   });
 });
 describe("Office task MCP transport", () => {
-  it("rejects stale Q calls before opening a gateway connection", async () => {
+  it.each(["question_context", "agent_state_get", "agent_state_save"])("rejects stale %s before opening a gateway connection", async name => {
     const calls: RequestFrame[] = [];
     const f = await fixture((ws, frame) => { calls.push(frame); reply(ws, frame, { answering: ["q-fixture"] }); });
     const child = spawn(process.execPath, ["server/office-todo-mcp.js"], { env: { ...process.env, OFFICE_TASK_GATEWAY_URL: f.url, OFFICE_TASK_GATEWAY_TOKEN: "test-only" }, stdio: ["pipe", "pipe", "pipe"] });
     cleanup.push(() => { if (child.exitCode === null) child.kill(); });
     const args = { actorId: "fixture", questions: [{ key: "q", summary: "Capacity scope" }], answering: ["q"], requestId: "semantic-q" };
-    child.stdin.write(JSON.stringify({ id: 1, method: "tools/call", params: { name: "question_context", arguments: args } }) + "\n");
+    child.stdin.write(JSON.stringify({ id: 1, method: "tools/call", params: { name, arguments: args } }) + "\n");
     const [output] = await once(child.stdout, "data");
     expect(String(output)).toContain("Unknown Office task tool");
     expect(calls).toEqual([]);
@@ -445,27 +445,25 @@ it("describes the direct assignment route and exposes the existing recorded revi
   }
 });
 
-it("reads and maintains real per-employee Agent State through the existing authenticated MCP bridge", async () => {
-  const directory = mkdtempSync(path.join(os.tmpdir(), "agent-state-mcp-"));
-  cleanup.push(() => rmSync(directory, { recursive: true, force: true }));
-  const { AgentStates } = createRequire(import.meta.url)("../../server/agent-state");
-  const actorId="10000000-0000-4000-8000-000000000001",other="20000000-0000-4000-8000-000000000002";
-  const agent=(id:string)=>{if(![actorId,other].includes(id))throw Error("Missing employee");};
-  const states=new AgentStates(directory,agent);
-  const f=await fixture((ws,frame)=>{
-    try {
-      const p=frame.params as unknown as {actorId:string;agentId?:string;revision:number;sections:object}; agent(p.actorId);
-      if(!["agent.state.get","agent.state.save"].includes(frame.method))throw Error("Unexpected method");
-      reply(ws,frame,frame.method==="agent.state.get"?states.read(p.agentId??p.actorId):states.save(p.actorId,{revision:p.revision,sections:p.sections}));
-    }catch(e){ws.send(JSON.stringify({type:"res",id:frame.id,ok:false,error:{message:(e as Error).message}}));}
-  });
-  const call=await mcp(f.url),sections={focus:"Persistent goal",decisions:"Short reason",followUp:"Pending acceptance",links:"T247"};
-  expect(await call("agent_state_get",{actorId})).toMatchObject({id:actorId,revision:0});
-  expect(await call("agent_state_save",{actorId,revision:0,sections})).toMatchObject({id:actorId,revision:1,saved:true});
-  expect(await call("agent_state_get",{actorId:other,agentId:actorId})).toMatchObject({id:actorId,revision:1,sections});
-  expect(await call("agent_state_get",{actorId:other})).toMatchObject({id:other,revision:0});
-  await expect(call("agent_state_save",{actorId,revision:0,sections})).rejects.toThrow(/changed/);
-  expect(states.read(actorId).revision).toBe(1);
+it.each(["codex", "antigravity"])("retires Agent State and keeps conversation checks on %s", async backend => {
+  const { handle } = createRequire(import.meta.url)("../../server/office-todo-mcp.js");
+  const calls: string[] = [];
+  const options = { backend, meter: { enabled: false }, call: async (method: string) => calls.push(method) };
+  const { tools } = await handle({ method: "tools/list" }, options);
+  for (const name of ["agent_state_get", "agent_state_save"]) {
+    expect(tools.some((t: { name: string }) => t.name === name)).toBe(false);
+    await expect(handle({ method: "tools/call", params: { name, arguments: { actorId: "worker" } } }, options))
+      .rejects.toThrow("Unknown Office task tool");
+  }
+  expect(calls).toEqual([]);
+  for (const name of ["session_refresh", "session_refresh_checkpoint"]) {
+    const { inputSchema } = tools.find((t: { name: string }) => t.name === name);
+    expect(inputSchema.required).toEqual(expect.arrayContaining(["actorId", "requestId", "expectedVersion"]));
+    expect(JSON.stringify(inputSchema)).not.toMatch(/stateVerified|stateRevision/);
+    if (name === "session_refresh_checkpoint") {
+      expect(inputSchema.required).toEqual(expect.arrayContaining(["turnId", "closedScope", "noUntrackedWork", "noPendingReports"]));
+    }
+  }
 });
 it('reads current company tools via its distinct read-only MCP bridge without mixing departments',async()=>{
  const root=mkdtempSync(path.join(os.tmpdir(),'company-tools-mcp-'));cleanup.push(()=>rmSync(root,{recursive:true,force:true}));const{OfficeCompany}=createRequire(import.meta.url)('../../server/office-company');const entry={kind:'tool',name:'Company core',summary:'Offline',instructions:'ranking-report',source:'inline',version:'1',status:'active'};const file=path.join(root,'settings.json');writeFileSync(file,JSON.stringify({office:{'ws://localhost:18790':{companyTools:{core:entry},departmentAssets:{dept:{wrapper:{...entry,name:'Local wrapper'}}}}}}));const store={list:()=>[{id:'alice',name:'Alice',projectId:'dept'}],projects:()=>[{id:'dept',name:'Team'}],get:()=>({id:'alice'})};const company=new OfficeCompany(store,{settingsFile:file});const f=await fixture((ws,frame)=>{expect(frame.method).toBe('todo.company_tools');reply(ws,frame,company.companyTools(frame.params));});const call=await mcp(f.url);expect((await call('todo_company_tools',{actorId:'alice'})).entries.map((x:{id:string})=>x.id)).toEqual(['core']);expect((await call('todo_company_tools',{actorId:'alice',assetId:'core'})).entry.instructions).toBe('ranking-report');const{tools}=createRequire(import.meta.url)('../../server/office-todo-mcp.js');const tool=tools.find((t:{name:string})=>t.name==='todo_company_tools');expect(tool.annotations.readOnlyHint).toBe(true);expect(tool.inputSchema.properties).not.toHaveProperty('departmentId');
@@ -511,7 +509,7 @@ describe("stale gateway token rejection on MCP startup", () => {
     expect((okInit.result as { serverInfo?: { name?: string } })?.serverInfo?.name).toBe("office_tasks");
     const okList = await okSend("tools/list");
     expect(okList.error).toBeUndefined();
-    expect(((okList.result as { tools?: unknown[] })?.tools || []).length).toBeGreaterThanOrEqual(33);
+    expect(((okList.result as { tools?: unknown[] })?.tools || []).length).toBeGreaterThanOrEqual(31);
     expect(f.counts.auth).toBe(1);
 
     // Unreachable loopback port (ECONNREFUSED) is not an explicit auth rejection.
@@ -524,7 +522,7 @@ describe("stale gateway token rejection on MCP startup", () => {
     expect(offlineInit.error).toBeUndefined();
     const offlineList = await offlineSend("tools/list");
     expect(offlineList.error).toBeUndefined();
-    expect(((offlineList.result as { tools?: unknown[] })?.tools || []).length).toBeGreaterThanOrEqual(33);
+    expect(((offlineList.result as { tools?: unknown[] })?.tools || []).length).toBeGreaterThanOrEqual(31);
   });
 });
 
@@ -534,8 +532,8 @@ describe("compact Gemini-compatible MCP schemas and backend filtering", () => {
     const agyTools = toolsForBackend("antigravity");
     const allBytes = Buffer.byteLength(JSON.stringify({ tools }));
     const agyBytes = Buffer.byteLength(JSON.stringify({ tools: agyTools }));
-    expect(tools).toHaveLength(33);
-    expect(agyTools).toHaveLength(32);
+    expect(tools).toHaveLength(31);
+    expect(agyTools).toHaveLength(30);
     expect(allBytes).toBeLessThanOrEqual(20_000);
     expect(agyBytes).toBeLessThanOrEqual(19_500);
     const agyDiskBytes = agyTools.reduce(
@@ -579,24 +577,24 @@ describe("compact Gemini-compatible MCP schemas and backend filtering", () => {
     }
   });
 
-  it("hides only session_refresh_from on Antigravity while exposing manual/status/checkpoint refresh tools and keeping all 34 tools on Codex/default", async () => {
+  it("hides only session_refresh_from on Antigravity while exposing manual/status/checkpoint refresh tools and keeping all 31 tools on Codex/default", async () => {
     const { tools, toolsForBackend, handle } = createRequire(import.meta.url)("../../server/office-todo-mcp.js");
     const hidden = ["session_refresh_from"];
     const exposedRefresh = ["session_refresh", "session_refresh_status", "session_refresh_checkpoint"];
     expect(toolsForBackend(undefined).map((t: { name: string }) => t.name)).toEqual(tools.map((t: { name: string }) => t.name));
-    expect(toolsForBackend("codex")).toHaveLength(33);
+    expect(toolsForBackend("codex")).toHaveLength(31);
     const agyNames = toolsForBackend("antigravity").map((t: { name: string }) => t.name);
-    expect(agyNames).toHaveLength(32);
+    expect(agyNames).toHaveLength(30);
     for (const name of hidden) expect(agyNames).not.toContain(name);
     for (const name of exposedRefresh) expect(agyNames).toContain(name);
 
     const listedAgy = await handle({ method: "tools/list" }, { backend: "antigravity", verify: null });
-    expect(listedAgy.tools).toHaveLength(32);
+    expect(listedAgy.tools).toHaveLength(30);
     for (const name of hidden) {
       await expect(handle({ id: 1, method: "tools/call", params: { name, arguments: { actorId: "alice" } } }, { backend: "antigravity", call: async () => ({}) })).rejects.toThrow("Unknown Office task tool");
     }
     const listedCodex = await handle({ method: "tools/list" }, { backend: "codex", verify: null });
-    expect(listedCodex.tools).toHaveLength(33);
+    expect(listedCodex.tools).toHaveLength(31);
 
     // Verify OFFICE_MCP_BACKEND=antigravity over actual stdio MCP process.
     const f = await fixture(() => {});
@@ -611,7 +609,7 @@ describe("compact Gemini-compatible MCP schemas and backend filtering", () => {
     const response = new Promise<{ result?: { tools?: Array<{ name: string }> } }>(resolve => pending.set(1, resolve));
     child.stdin.write(JSON.stringify({ id: 1, method: "tools/list", params: {} }) + "\n");
     const listed = (await response).result?.tools || [];
-    expect(listed).toHaveLength(32);
+    expect(listed).toHaveLength(30);
     for (const name of hidden) expect(listed.some(t => t.name === name)).toBe(false);
     for (const name of exposedRefresh) expect(listed.some(t => t.name === name)).toBe(true);
     expect(Buffer.byteLength(JSON.stringify({ tools: listed }))).toBeLessThanOrEqual(24_000);
@@ -965,28 +963,8 @@ describe("R2-C compact todo_* MCP mutation receipts", () => {
     expect(JSON.parse(historyRes.content[0].text)).toEqual(mixedRaw);
   });
 
-  it("M2: compacts agent_state_save, todo_list, todo_organization, delivery_status, and trims todo_edit.restorePhase schema", () => {
+  it("M2: compacts todo_list, todo_organization, delivery_status, and trims todo_edit.restorePhase schema", () => {
     const { tools, modelResult } = createRequire(import.meta.url)("../../server/office-todo-mcp.js");
-
-    // (a) agent_state_save -> compact receipt (-95%+), keeping agent_state_get full
-    const heavyState = {
-      id: "6f9b9e81-9a82-4ee4-8de4-a2b329decae4",
-      revision: 85,
-      updatedAt: 1796809999000,
-      sections: {
-        focus: "A".repeat(1200),
-        decisions: "B".repeat(1200),
-        followUp: "C".repeat(1200),
-        links: "D".repeat(1200),
-      },
-      continuation: { version: 1, tasks: [{ id: "t1", notes: "E".repeat(400) }] },
-    };
-    const stateSaveCompact = modelResult("agent_state_save", { actorId: heavyState.id, revision: 84, sections: heavyState.sections }, heavyState);
-    const stateGetFull = modelResult("agent_state_get", { actorId: heavyState.id }, heavyState);
-    expect(stateSaveCompact).toEqual({ id: heavyState.id, revision: 85, saved: true, updatedAt: 1796809999000 });
-    expect(stateGetFull).toEqual(heavyState);
-    const stateSaveReduction = 1 - Buffer.byteLength(JSON.stringify(stateSaveCompact)) / Buffer.byteLength(JSON.stringify(heavyState));
-    expect(stateSaveReduction).toBeGreaterThanOrEqual(0.95);
 
     // (b) todo_list -> compact operational row fields (-75%+)
     const rawTodoList = {

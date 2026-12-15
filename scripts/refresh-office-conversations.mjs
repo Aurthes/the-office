@@ -28,11 +28,11 @@ export async function runBatch({ call, plan, save }) {
     result.targets.push(target); save(result); // reserve before an interrupt or send
     try {
       const before = await call("session.refresh.status", { actorId: plan.actorId, threadId: row.id });
-      target.before = { version: before.conversationVersion, nativeThreadId: before.nativeThreadId, stateRevision: before.stateRevision }; save(result);
+      target.before = { version: before.conversationVersion, nativeThreadId: before.nativeThreadId }; save(result);
       target.operation = await call("session.refresh.maintenance", { actorId: plan.actorId, threadId: row.id, requestId, mode: plan.mode, refreshPolicy, resultPath: plan.resultPath });
       target.status = target.operation.status;
       const after = await call("session.refresh.status", { actorId: plan.actorId, threadId: row.id, requestId });
-      target.after = { version: after.conversationVersion, nativeThreadId: after.nativeThreadId, stateRevision: after.stateRevision, operation: after.operation };
+      target.after = { version: after.conversationVersion, nativeThreadId: after.nativeThreadId, operation: after.operation };
     } catch (error) {
       target.status = "uncertain"; target.error = error.message;
       // A read is safe after transport loss; never invoke the mutation again.

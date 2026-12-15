@@ -125,9 +125,6 @@ for (const action of ["list", "create", "update", "delete"]) {
     annotations: { readOnlyHint: !mutation, ...(action === "delete" ? { destructiveHint: true } : {}) },
     inputSchema: { type: "object", properties: scheduleProps, required: Object.keys(scheduleProps).filter(key => config ? !["invocations", "intervalMinutes", "firstRunAt"].includes(key) : action !== "list" || key === "actorId") } });
 }
-const stateSections = { type: "object", properties: Object.fromEntries(["focus", "decisions", "followUp", "links"].map(key => [key, { type: "string" }])), required: ["focus", "decisions", "followUp", "links"] };
-tools.push({ name: "agent_state_get", description: "Read saved Agent State (rev 0 if empty).", annotations: { readOnlyHint: true }, inputSchema: { type: "object", properties: { actorId: properties.actorId, agentId: { type: "string" } }, required: ["actorId"] } });
-tools.push({ name: "agent_state_save", description: "Save Agent State (<=2400/section, <=6000 total) via CAS.", annotations: { readOnlyHint: false }, inputSchema: { type: "object", properties: { actorId: properties.actorId, revision: properties.revision, sections: stateSections }, required: ["actorId", "revision", "sections"] } });
 const refreshIntentSchema = { type: "object", properties: { checkpointId: { type: "string" }, independentNewTopic: { type: "boolean" }, nextScope: { type: "object", properties: { taskId: { type: "string" }, phaseId: { type: "string" } }, required: ["taskId"] } }, required: ["checkpointId", "independentNewTopic"] };
 properties.refreshIntent = refreshIntentSchema;
 for (const definition of tools.filter(tool => tool.name === "todo_delegate")) definition.inputSchema.properties.refreshIntent = refreshIntentSchema;
@@ -139,8 +136,6 @@ const refreshProperties = {
   threadId: { type: "string" },
   requestId: { type: "string" },
   expectedVersion: { type: "integer" },
-  stateRevision: { type: "integer", minimum: 0 },
-  stateVerified: { type: "boolean" },
   noUntrackedWork: { type: "boolean" },
   noPendingReports: { type: "boolean" },
   turnId: { type: "string" },
@@ -148,9 +143,9 @@ const refreshProperties = {
 };
 for (const [name, description, keys, required, readOnly] of [
   ["session_refresh_from", "Refresh from UID in 10-msg/15m buffer (decision=new-topic).", ["actorId","threadId","startUID","requestId","decision"], ["actorId","startUID","requestId","decision"], false],
-  ["session_refresh_status", "Read version, State rev, refresh blockers & history dir.", ["actorId","threadId","requestId"], ["actorId"], true],
-  ["session_refresh_checkpoint", "Bind version, State rev, turnId & closedScope for refresh.", Object.keys(refreshProperties).filter(key => !["startUID", "decision"].includes(key)), ["actorId","requestId","expectedVersion","stateRevision","turnId","closedScope","noUntrackedWork","noPendingReports"], false],
-  ["session_refresh", "Refresh idle conversation keeping identity, State & history.", ["actorId","threadId","requestId","expectedVersion","stateRevision","stateVerified","noUntrackedWork","noPendingReports"], ["actorId","requestId","expectedVersion","stateRevision"], false],
+  ["session_refresh_status", "Read version, refresh blockers & history dir.", ["actorId","threadId","requestId"], ["actorId"], true],
+  ["session_refresh_checkpoint", "Bind version, turnId & closedScope for refresh.", Object.keys(refreshProperties).filter(key => !["startUID", "decision"].includes(key)), ["actorId","requestId","expectedVersion","turnId","closedScope","noUntrackedWork","noPendingReports"], false],
+  ["session_refresh", "Start a clean conversation for an idle employee. Old history stays archived.", ["actorId","threadId","requestId","expectedVersion","noUntrackedWork","noPendingReports"], ["actorId","requestId","expectedVersion"], false],
 ]) tools.push({ name, description, annotations: { readOnlyHint: readOnly }, inputSchema: { type: "object", properties: Object.fromEntries(keys.map(key => [key, refreshProperties[key]])), required } });
 tools.push({
   name: "library_access",
@@ -489,14 +484,6 @@ function modelResult(name, args, result) {
     const tasks = result.tasks.filter(task => task.threadId === (args.threadId ?? args.actorId));
     return { tasks: args.includeHistory ? tasks : tasks.map(scheduleStatus) };
   }
-  if (name === "agent_state_save" && result && typeof result === "object") {
-    return {
-      id: result.id,
-      revision: result.revision,
-      saved: true,
-      ...(result.updatedAt ? { updatedAt: result.updatedAt } : {}),
-    };
-  }
   if (name === "todo_list" && Array.isArray(result?.todos)) {
     const out = { ...result, todos: result.todos.map(compactTodoListRow) };
     if (!args?.includeRoster) {
@@ -602,7 +589,7 @@ function modelResult(name, args, result) {
 }
 function gatewayMethod(name) {
   if (name === "session_progress") return "session.progress";
-  return name === "library_access" ? "library.access" : name === "important_notify" ? "office.notify" : name.startsWith("schedule_") ? `schedule.${name.slice(9)}` : name === "delivery_status" ? "session.delivery" : name === "session_send" ? "session.send" : name.startsWith("session_refresh") ? ({ session_refresh: "session.refresh", session_refresh_from: "session.refresh.from", session_refresh_status: "session.refresh.status", session_refresh_checkpoint: "session.refresh.checkpoint" })[name] : name === "agent_state_get" ? "agent.state.get" : name === "agent_state_save" ? "agent.state.save" : `todo.${name.slice(5)}`;
+  return name === "library_access" ? "library.access" : name === "important_notify" ? "office.notify" : name.startsWith("schedule_") ? `schedule.${name.slice(9)}` : name === "delivery_status" ? "session.delivery" : name === "session_send" ? "session.send" : name.startsWith("session_refresh") ? ({ session_refresh: "session.refresh", session_refresh_from: "session.refresh.from", session_refresh_status: "session.refresh.status", session_refresh_checkpoint: "session.refresh.checkpoint" })[name] : `todo.${name.slice(5)}`;
 }
 const gatewayMethods = new Set(tools.map(tool => gatewayMethod(tool.name)));
 async function handle(frame, { call = gateway, verify = call === gateway ? verifyGatewayAuth : null, meter = measurements, projectionEnabled = meter.projectionEnabled === true, backend = process.env.OFFICE_MCP_BACKEND } = {}) {

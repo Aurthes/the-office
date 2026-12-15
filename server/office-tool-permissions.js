@@ -4,10 +4,10 @@
 // bookkeeping from a tool which sends a message or starts future execution.
 const reads = new Set([
   "todo_organization", "todo_list", "todo_get", "todo_department_assets", "todo_company_tools",
-  "session_progress", "delivery_status", "schedule_list", "agent_state_get", "session_refresh_status",
+  "session_progress", "delivery_status", "schedule_list", "session_refresh_status",
 ]);
 const bookkeeping = new Set([
-  "agent_state_save", "todo_create", "todo_edit", "todo_start", "todo_pause",
+  "todo_create", "todo_edit", "todo_start", "todo_pause",
   "todo_complete", "todo_reopen", "todo_archive", "todo_restore", "session_refresh_checkpoint",
 ]);
 const workflow = new Set([

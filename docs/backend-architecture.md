@@ -80,4 +80,4 @@ When adding a new provider suite or completing a missing capability inside an ex
 
 1. **Keep the suite self-contained**: Every runtime, auth flow, helper CLI, and HTTP API used by the suite must belong to that provider (or be strictly local/provider-neutral infrastructure like `OfficeLocalTerminal`).
 2. **Expose truthful capability flags**: Return accurate `capabilities()` and `features` from the suite adapter so Studio enables only what is genuinely wired and configured (e.g., enable Google dictation only when Google dictation credentials are configured).
-3. **Keep Office-owned state provider-neutral**: Tasks, organization, reply-context, schedules, inbox delivery, and Agent State belong to Office — never couple them to a single vendor's native thread format.
+3. **Keep Office-owned state provider-neutral**: Tasks, organization, reply-context, schedules, inbox delivery, and user notes belong to Office — never couple them to a single vendor's native thread format.

@@ -151,7 +151,7 @@ stream_max_retries = 0
       model: "gemini-4-hydrogen", effort: "high", accessMode: "auto",
     } });
     const sent = await call("session.send", { threadId, requestId: "auto-office-greeting",
-      message: "Hi. Read your own saved state with agent_state_get, then reply exactly HELLO-AUTO-TOOL. Use no other tool." });
+      message: "Hi. Read one task list with todo_list (limit 1), then reply exactly HELLO-AUTO-TOOL. Use no other tool." });
     await until("Auto Office bookkeeping and greeting without a prompt", async () => {
       const state = await call("session.attach", { threadId });
       assert.equal(state.approvals.length, 0, "Auto unexpectedly showed an Office bookkeeping approval");
@@ -160,10 +160,10 @@ stream_max_retries = 0
       return (await call("session.history", { threadId })).messages.some(item => item.turnId === sent.turnId &&
         item.role === "assistant" && item.content.trim() === "HELLO-AUTO-TOOL");
     });
-    assert(wire().some(row => row.event === "permissionReview" && row.tool === "mcp_office_tasks_agent_state_get" &&
+    assert(wire().some(row => row.event === "permissionReview" && row.tool === "mcp_office_tasks_todo_list" &&
       row.mode === "auto" && row.trigger === "default_fallback"));
     assert(wire().some(row => row.event === "permissionReply" && row.outcome?.outcome === "selected" && row.outcome?.optionId === "allow"));
-    log("PASS real agent_state_get ran in Auto and greeting completed without an approval card.");
+    log("PASS real todo_list ran in Auto and greeting completed without an approval card.");
     const { threadId: worker2 } = await newSession("Office Auto worker 2");
     await call("session.settings.update", { threadId: worker2, provider: "antigravity", settings: {
       model: "gemini-4-hydrogen", effort: "high",
