@@ -71,7 +71,7 @@ The private `delivery-inbox.json` in the Office runtime directory persists messa
 
 ### Office runtime selection
 
-In Office, a **backend** represents an entire **provider suite** (not necessarily a single binary or protocol)—for example, the OpenAI/Codex suite or the Google/Antigravity suite. A provider with one unified entrypoint wraps that entrypoint; a provider whose capabilities span multiple official components (such as `agy acp` as the agent backbone plus Gemini API adapters for dictation or media) is packaged together under that provider's suite without mixing providers. See [Backend architecture: provider suites](docs/backend-architecture.md) for the full definition, rationale, and capability matrix.
+[Compare Office backend capabilities](docs/backend-architecture.md#office-backend-capabilities) for Codex, Antigravity and Claude Code · DeepSeek. The [implementation and test index](docs/backend-architecture.md#find-the-implementation-and-tests) points to the checks behind each control.
 
 Set `CLAW3D_OFFICE_RUNTIME` on the Office Gateway to `codex` (default), `antigravity` or `deepseek` as the initial selection. Selecting a backend in Office saves the choice; later Gateway restarts restore that saved choice ahead of the environment default. Only the selected backend suite is started, with no fallback or cross-provider mixing. Existing chats retain their backend ownership, native identity, history, and model preferences. After an explicit backend switch, a later deliberate input can hand off an idle chat to the selected backend using a bounded excerpt; unfinished or unconfirmed execution is never automatically resent. Office keeps the composer visible while reconnecting and disables sending until the runtime is ready.
 
@@ -83,7 +83,7 @@ The pilot pins `deepseek-flash[1m]` with max effort, forwards current Office con
 
 For Antigravity, sign in to the Antigravity CLI as the Gateway host user and set `CLAW3D_OFFICE_AGY_BIN` to its absolute executable path. Office keeps the Antigravity transcript and native continuation ID under `antigravity` in the Office runtime directory.
 
-Antigravity supports text chat, streaming, Stop and one-time tool approval. A human message steers the active turn unless a tool approval is pending. Agent messages wait in the Office Inbox and start individually when the session is idle. Stop holds the pending Inbox until a human starts or continues work. An interrupted connection can leave a submitted message unconfirmed. Office does not send that message again automatically.
+Antigravity supports text chat, streaming, Stop and one-time tool approval. During an active turn, choose Queue to wait or Steer to intervene when available. Office applies Inbox delivery rules to agent messages. Stop holds the pending Inbox until a human starts or continues work. An interrupted connection can leave a submitted message unconfirmed. Office does not send that message again automatically.
 
 Direct Office tasks, scheduled wakeups and task reports use the existing Office task service. Antigravity attachments support PNG and JPEG images and UTF-8 Markdown or plain text, subject to the selected runtime's advertised capabilities. Live voice, dictation and Codex-specific conversation tools remain unavailable in Antigravity chats.
 

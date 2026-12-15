@@ -1,16 +1,12 @@
 # Office Backend Architecture: Provider Suites
 
-**Takeaway:** In The Office, a **Backend** is a **Provider Suite** — the complete, self-contained package of official components from one AI provider that fulfills Office's capability contract. Switching backends switches the **entire provider suite**, not merely one CLI or protocol.
+Compare [Office backend capabilities](#office-backend-capabilities) or [find the implementation and tests](#find-the-implementation-and-tests).
 
 ---
 
 ## 1. Definition
 
-A **Backend** (Provider Suite) in Office is the integration boundary for **one service provider's ecosystem** (for example, the **OpenAI / Codex Suite** or the **Google / Antigravity Suite**).
-
-- **When a provider offers one unified entrypoint** that already covers conversation execution, approvals, dictation, and realtime voice (as OpenAI currently does with `codex app-server` + ChatGPT auth), Office's backend package is simple: it wraps that single entrypoint.
-- **When a provider splits capabilities across multiple official components** (as Google currently does: `agy acp` for multi-session agent execution, Gemini API / `gemini-api` for dedicated speech transcription and multimodal utilities, and Gemini Live for realtime voice), Office packages those components **together inside that provider's backend suite**.
-- **The boundary is the provider, not the binary.** Using one component versus composing several official components from the same provider is an internal packaging detail of that suite — never a reason to change Office's user-facing model or to mix providers.
+A **backend** selects an agent runtime, a model endpoint, credentials and the Office features available with them. Codex uses OpenAI services. Antigravity combines the Google CLI with optional Google dictation. The DeepSeek pilot explicitly pairs Anthropic's Claude Agent SDK with DeepSeek inference and billing. This combination is fixed when selected and has no automatic provider fallback.
 
 ```mermaid
 flowchart LR
@@ -22,23 +18,29 @@ flowchart LR
   end
 
   subgraph Google["Backend: Google / Antigravity Suite"]
-    AgyCore["agy acp Backbone (multi-session chat, tools, HTTP MCP, images, quota)"]
+    AgyCore["agy acp Backbone (multi-session chat, tools, HTTP MCP, images)"]
+    AgyUsage["agy usage --json (quota)"]
     GoogleDict["Google / Gemini API (dictation, optional media tools)"]
     GoogleVoice["Future: agy acp audio or Gemini Live adapter"]
   end
 
-  UI -- "Switch suite (exclusive)" --> OpenAI
-  UI -- "Switch suite (exclusive)" --> Google
+  subgraph DeepSeek["Backend: Claude Code + DeepSeek"]
+    ClaudeSDK["Claude Agent SDK"] --> ClaudeCLI["Claude Code"] --> DeepSeekAPI["DeepSeek API"]
+  end
+
+  UI -- "Select suite" --> DeepSeek
+  UI -- "Select suite" --> OpenAI
+  UI -- "Select suite" --> Google
 ```
 
-*(Office runs **one selected Provider Suite at a time**. There are no cross-provider edges between the OpenAI/Codex Suite and the Google/Antigravity Suite.)*
+Office selects one target at a time. A previous backend can remain active while it finishes existing work.
 
 ---
 
 ## 2. Design Rationale & Invariants
 
-1. **No Cross-Provider Mixing**
-   - Switching backend means switching the entire suite atomically: agent runtime, credentials, dictation, voice, usage/quota readers, and capability flags.
+1. **No silent provider substitution**
+   - The selected suite supplies the runtime, credentials, dictation, voice, usage readers and capability flags for new sessions. Existing turns can drain on their original suite.
    - An active Google/Antigravity suite must **never** silently call OpenAI/Codex for dictation, voice, or fallback turns (and vice versa). This keeps authentication, billing, data residency/privacy, and failure domains cleanly separated per provider.
 2. **Unified Office Capability Contract**
    - Office UI, task orchestration (`office_tasks` MCP), schedules, and inbox delivery depend only on Office's normalized capability flags (`send`, `stop`, `queue`, `approvals`, `subagents`, `schedules`, `dictation`, `voice`, `terminal`), never on whether a provider fulfills them through 1 executable or N official tools.
@@ -55,16 +57,51 @@ flowchart LR
 
 ## 3. Current Provider Suite Mapping
 
-| Office Capability | OpenAI / Codex Suite (`codex`) | Google / Antigravity Suite (`antigravity`) | Claude Code · DeepSeek pilot (`deepseek`) |
+### Office backend capabilities
+
+Use this table for the backend **selected and ready** in Office. **Yes** means Office exposes the feature. **No** means the Office integration has no such control. A condition describes the limit. A standalone CLI may offer additional features. See [Gateway setup and credentials](../README.md#office-runtime-selection).
+
+| What do I need? | Codex (`codex`) | Antigravity (`antigravity`) | Claude Code · DeepSeek (`deepseek`, pilot) |
 |---|---|---|---|
-| **Conversation & Agent Backbone** | `codex app-server` (stdio JSON-RPC) | `agy acp` (single Go binary, stdio ACP JSON-RPC, Gemini 4+) | Anthropic Claude Agent SDK with the DeepSeek Anthropic-compatible endpoint |
-| **Office Collaboration Tools (MCP)** | `office-todo-mcp` (stdio per session) | Gateway in-process loopback Streamable HTTP `/mcp` (29 Gemini-compatible tools, 0 child processes) | Office loopback HTTP MCP with employee-scoped credentials |
-| **Authentication & Billing** | ChatGPT OAuth / OpenAI API key | Antigravity Google OAuth (personal / Google AI Pro & Ultra / Enterprise) for backbone; separate `GEMINI_API_KEY` if optional Gemini API companions are enabled | Private Gateway key file or `DEEPSEEK_API_KEY` override, billed by DeepSeek |
-| **Image & File Attachments** | Supported via `codex app-server` | Supported via `agy acp` (`image: true`, UTF-8 text/Markdown) | UTF-8 text and Markdown |
-| **Voice Dictation (Speech-to-Text)** | ChatGPT / OpenAI `/dictation` HTTP adapter *(live)* | Pure-Google Gemini API (`generateContent`, default `gemini-2.5-flash`) behind Office `/dictation` *(live; optional `GEMINI_API_KEY` env or `<office-data-dir>/gemini-api-key` file)* | Unavailable |
-| **Realtime Voice Chat** | `thread/realtime/start` WebRTC *(live)* | Unavailable (`voice: false`); Antigravity App/TUI `/voice live` is not exposed over ACP today. Future options: native `agy acp` support or dedicated Gemini Live adapter | Unavailable |
-| **Quota / Account Telemetry** | Codex account & token usage APIs | `agy usage --json` (account quota); ACP does not yet emit per-turn token counts | Session context usage only |
-| **Workspace Mac Terminal** | Office-owned `OfficeLocalTerminal` (provider-independent) | Office-owned `OfficeLocalTerminal` (provider-independent) | Office-owned `OfficeLocalTerminal` |
+| Agent runtime | `codex app-server` over stdio | `agy acp` over stdio | Claude Agent SDK starts Claude Code with the DeepSeek Anthropic-compatible endpoint |
+| Sign-in and billing | ChatGPT or OpenAI API key | Google sign-in for the Antigravity CLI | DeepSeek key file or `DEEPSEEK_API_KEY` override |
+| Text chat, streaming, Stop and history | Yes | Yes | Yes |
+| Send while busy | Queue or Steer | Queue or Steer | Queue only |
+| Model, effort and role defaults | Yes, subject to model support | Native models and available thinking levels | Fixed `deepseek-flash[1m]`, max effort |
+| Permission settings | Read only, Workspace or Full access | Modes reported and confirmed by ACP | Fixed Claude Code default mode |
+| One-time tool approval | Yes | Yes | Yes, when the SDK requests permission |
+| Structured question forms | Yes | Supported ACP form schemas | No Office form bridge |
+| Board, employee messages and schedules | Yes | Yes | Yes |
+| Office task tools | Session MCP over stdio | Employee-scoped HTTP MCP | Employee-scoped HTTP MCP |
+| Inspect subagents | List and child history | Parent delegation activity only | No Office subagent view |
+| Image input | PNG, JPEG, GIF, WebP | PNG or JPEG if ACP advertises images | No |
+| Other attachments | Uploaded file references | UTF-8 TXT or MD up to 128 KiB each if ACP advertises embedded context | UTF-8 TXT or MD up to 128 KiB each |
+| Clean refresh, batch refresh and previous conversations | Yes | Yes | Yes |
+| Refresh from a buffered message UID (`session.refresh.from`) | Yes, subject to buffer and eligibility checks | No | No |
+| Fork, edit prior input, compact, inspect native MCP servers | Yes | No | No |
+| Composer references and native workspace file browser | Yes | No | No |
+| Dictation into the composer | Signed-in Codex dictation | Separate Gemini key and available transcription service | No |
+| Realtime voice conversation | Codex WebRTC | No | No |
+| Session context usage | Native token reports | ACP usage updates or prompt response when available | Last SDK assistant usage, with aggregate result as fallback |
+| AI Center quota and detailed usage | Account quota and Office usage detail | `agy usage --json` quota only | No quota or detailed usage page |
+| Local Mac terminal | Office host and access checks | Same | Same |
+
+**Switching and refreshing.** A switch selects the target for new input. Existing work can finish on its original backend. An idle chat can transfer a bounded excerpt on the next deliberate send. Office blocks handoff of a Codex read-only chat to either target that cannot enforce that restriction. Refresh keeps the same employee and backend, archives the old conversation and starts clean. It sends no save, recap or warm-up turn. Pending real input keeps its own delivery identity.
+
+**Common sources of confusion.** Office delegation and scheduled work can run without a native subagent panel. The [DeepSeek subagent model alias](../server/office-runtime-profiles.js) configures Claude Code. It does not expose child history. The local terminal requires an authenticated Office browser, a working PTY, Workspace or Full access and explicit shell confirmation. It is separate from the Codex workspace file browser.
+
+### Find the implementation and tests
+
+For a missing control, check `office.runtime.status` for the selected target and `session.inspect` for the chat owner, capability flags and settings target. During a switch these can differ. Look up the names below in the linked files.
+
+| Question | Implementation | Direct checks |
+|---|---|---|
+| Which backend owns this turn? | [OfficeSessionRuntime](../server/office-session-runtime.js) · `capabilities`, `select`, `dispatch` · [handoff packet](../server/office-runtime-handoff.js) | [Switch, drain and handoff](../tests/unit/officeRuntimeSwitch.test.ts) · [Studio selector](../tests/unit/officeRuntimeSwitchControl.test.ts) |
+| Why is an action unavailable? | [Gateway](../server/codex-office-gateway.js) · `nativeConversationMethods`, `refreshMethods`, `activeFeatures` · [local terminal](../server/office-local-terminal.js) · `available` | [Refresh eligibility](../tests/unit/codexSessionRefreshFacts.test.ts) · [Antigravity refresh](../tests/unit/antigravityRefreshE2E.test.ts) |
+| Can I steer, change permissions or select a model? | [Codex settings](../server/codex-session-settings.js) · [Antigravity](../server/antigravity-session-runtime.js) · `prepareTurn`, `queueModeOf` · [DeepSeek](../server/deepseek-session-runtime.js) · `settingsChoices`, `permission` | [Codex choices](../tests/unit/codexSessionSettings.test.ts) · [ACP readback](../tests/unit/antigravitySettings.test.ts) · [Queue and Steer](../tests/unit/antigravityQueueGateway.test.ts) |
+| How does the DeepSeek launcher map to Office? | [Importer](../scripts/import-deepseek-key.mjs) · [profile](../server/office-runtime-profiles.js) · [credential loader](../server/deepseek-credentials.js) · [SDK options](../server/deepseek-session-runtime.js) | [Override drift and key privacy](../tests/deepseek-credentials.test.mjs) · [SDK, MCP, approvals and reset](../tests/deepseek-runtime.test.mjs) with a local mock model endpoint |
+| Where are subagent history and activity recorded? | [Codex runtime](../server/codex-session-runtime.js) · `subagentHistory` · [ACP runtime](../server/antigravity-session-runtime.js) · `observeDelegation` | [Codex children](../tests/unit/codexSubagents.test.ts) · [Parent activity](../tests/unit/antigravitySubagentActivity.test.ts) |
+| Why does dictation work without a voice call, or usage without quota? | [Google dictation](../server/office-google-dictation.js) · [Codex voice](../server/codex-office-voice.js) · [Gateway](../server/codex-office-gateway.js) · `usageOverview` | [Dictation key and cooldown](../tests/unit/officeGoogleDictation.test.ts) · [Context usage](../tests/unit/antigravityContextUsage.test.ts) · [Quota](../tests/unit/antigravityQuota.test.ts) |
 
 ### Explicit Non-Goals Inside the Google Suite
 
@@ -78,6 +115,6 @@ flowchart LR
 
 When adding a new provider suite or completing a missing capability inside an existing suite:
 
-1. **Keep the suite self-contained**: Every runtime, auth flow, helper CLI, and HTTP API used by the suite must belong to that provider (or be strictly local/provider-neutral infrastructure like `OfficeLocalTerminal`).
+1. **Keep the suite self-contained**: Declare the runtime, model endpoint and credential source together. Never silently borrow another suite's authentication or services.
 2. **Expose truthful capability flags**: Return accurate `capabilities()` and `features` from the suite adapter so Studio enables only what is genuinely wired and configured (e.g., enable Google dictation only when Google dictation credentials are configured).
 3. **Keep Office-owned state provider-neutral**: Tasks, organization, reply-context, schedules, inbox delivery, and user notes belong to Office — never couple them to a single vendor's native thread format.
