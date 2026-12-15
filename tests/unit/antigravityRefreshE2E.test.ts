@@ -11,7 +11,6 @@ const { CodexSessionRefresh } = require("../../server/codex-session-refresh.js")
 const { CodexMaintenanceRefresh } = require("../../server/codex-maintenance-refresh.js");
 const { OfficeGuidedRefresh, PRIME_PROMPT } = require("../../server/office-guided-refresh.js");
 const { refreshFacts } = require("../../server/codex-session-refresh-facts.js");
-const { preserveTaskState } = require("../../server/agent-task-continuation.js");
 const { createTaskHandoffRefresh } = require("../../server/codex-task-handoff-refresh.js");
 const { OfficeDelivery } = require("../../server/office-delivery.js");
 const { version: conversationVersion } = require("../../server/codex-conversations.js");
@@ -37,20 +36,7 @@ function createIntegratedHarness() {
     settings: { accessMode: "workspace" },
     recovery: { attempts: 0, stopped: false, modelIssue: null },
   };
-  const savedState = {
-    id: "worker1",
-    revision: 3,
-    sections: { focus: "Current work", decisions: "Agreed", followUp: "Next", links: "None" },
-    continuation: undefined as unknown,
-  };
-  const states = {
-    read: () => ({ ...savedState, sections: { ...savedState.sections } }),
-    context: () => ({ status: "available", ...savedState }),
-    saveContinuation: (_id: string, { continuation }: { continuation: unknown }) => {
-      savedState.continuation = continuation;
-      savedState.revision++;
-    },
-  };
+
   const todoRows = new Map<string, Record<string, unknown>>();
   const todos = {
     rows: todoRows,
@@ -76,10 +62,10 @@ function createIntegratedHarness() {
     pendingQuestions: () => [],
     companyContext: () => ({ agentId: row.id, title: "Worker" }),
     todoContext: () => ({ protocol: 6, agentId: row.id }),
-    agentStateContext: () => states.context(),
+    agentStateContext: () => { throw Error("unexpected read"); },
     contextPacket: (_r: unknown, ctx: Record<string, unknown> = {}) => ({
       items: [],
-      contextText: JSON.stringify({ agentState: ctx.agentState || states.context(), ...ctx }),
+      contextText: JSON.stringify(ctx),
     }),
   };
 
@@ -159,7 +145,6 @@ function createIntegratedHarness() {
     native: { ready: false, scopeGeneration: 1 },
     controls,
     runtime: runtimeRouter,
-    states,
     admissionState: (id: string) => runtimeRouter.admissionState(id),
     facts: (id: string, trigger: unknown, mode: string) => refreshFacts({
       store, controls,
@@ -174,8 +159,6 @@ function createIntegratedHarness() {
       stopping: () => false,
     }, id, trigger, mode),
     context: {
-      preserveState: (id: string, saved: unknown, incomingTaskId: string) =>
-        preserveTaskState({ todos, states, store, controls, runtime: runtimeRouter }, id, saved, incomingTaskId),
       packet: () => ({ items: [] }),
     },
     committed: (id: string, epoch: string) => {
@@ -207,7 +190,7 @@ function createIntegratedHarness() {
   delivery.claimRefreshTrigger = (id: string, orig: string, disp: string) => refresh.claimTrigger(id, orig, disp);
   delivery.settleRefreshTrigger = (id: string, req: string) => refresh.settleTrigger(id, req);
 
-  return { dir, row, savedState, states, todoRows, agyRuntime, runtimeRouter, delivery, refresh, maintenance, guided, sentPrompts, setDelegationSources: (s: Array<Record<string, unknown>>) => { delegationSources = s; } };
+  return { dir, row, todoRows, agyRuntime, runtimeRouter, delivery, refresh, maintenance, guided, sentPrompts, setDelegationSources: (s: Array<Record<string, unknown>>) => { delegationSources = s; } };
 }
 
 describe("Antigravity Refresh End-to-End (Tracks 1+2+3 combined)", () => {
@@ -229,7 +212,7 @@ describe("Antigravity Refresh End-to-End (Tracks 1+2+3 combined)", () => {
       requestId: "manual-e2e-1",
       mode: "manual",
       expectedVersion: 1,
-      stateRevision: h.states.read().revision,
+
     });
     expect(manual.status).toBe("completed");
     expect(manual.conversationVersion).toBe(2);
@@ -278,10 +261,10 @@ describe("Antigravity Refresh End-to-End (Tracks 1+2+3 combined)", () => {
     await vi.waitFor(() => expect(h.agyRuntime.state("worker1").activeTurnId).toBeNull());
     expect(h.row.conversationVersion).toBe(3);
     expect(h.row.agyBinding).not.toBe(v2Binding);
-    // The delegated prompt ran inside a brand-new native AGY session with injected Agent State
+    // The delegated prompt ran inside a brand-new native AGY session without prior context
     const lastPrompt = h.sentPrompts.at(-1)!;
     expect(lastPrompt.text).toContain("Please execute T900");
-    expect(lastPrompt.text).toContain("Current work");
+    expect(lastPrompt.text).not.toContain("Current work");
 
     // 4. Maintenance idle-only batch refresh on v3 -> rotates v3 -> v4 cleanly
     const maint = await h.maintenance.request({
@@ -296,46 +279,18 @@ describe("Antigravity Refresh End-to-End (Tracks 1+2+3 combined)", () => {
     expect((h.row.previousConversations as unknown[]).length).toBe(3);
   });
 
-  it("delivers single-shot pre-refresh save prompt and terse no-tool prime prompt end-to-end on Antigravity (including revision 0 fallback)", async () => {
+  it("rotates once without sending save, prime or inferred work", async () => {
     const h = createIntegratedHarness();
-
-    // Run a v1 turn so conversation is non-empty.
     await h.agyRuntime.send("worker1", "Initial guided v1 work", "req-guided-v1", [], { userSend: {} });
     await vi.waitFor(() => expect(h.agyRuntime.state("worker1").activeTurnId).toBeNull());
-
-    const result = await h.guided.request({ threadId: "worker1", requestId: "guided-e2e-1" });
+    const input = {threadId:"worker1",requestId:"guided-e2e-1"};
+    const result = await h.guided.request(input);
+    expect(result).toMatchObject({status:"completed",conversationVersion:2});
+    expect(await h.guided.request(input)).toEqual(result);
+    expect(h.sentPrompts).toHaveLength(1);
+    await h.agyRuntime.send("worker1", "fresh input", "req-guided-v2", [], { userSend: {} });
     await vi.waitFor(() => expect(h.agyRuntime.state("worker1").activeTurnId).toBeNull());
-    expect(result).toMatchObject({
-      status: "completed",
-      phase: "completed",
-      conversationVersion: 2,
-      stateUpdate: { status: "unchanged", beforeRevision: 3, afterRevision: 3 },
-      injection: { status: "sent", mode: "prime" },
-    });
-
-    // Verify exact Step 1 save prompt and Step 3 prime prompt sent to Antigravity wire.
-    const savePrompt = h.sentPrompts.at(-2)!;
-    const primePrompt = h.sentPrompts.at(-1)!;
-    expect(savePrompt.text).toContain('office_tasks.agent_state_save({ actorId: "worker1", revision: 3, sections: { focus, decisions, followUp, links } })');
-    expect(savePrompt.text).toContain("Do NOT read agent_state_save.json schema");
-    expect(savePrompt.text).toContain("do NOT call agent_state_get");
-    expect(savePrompt.text).toContain('"Saved."');
-    expect(primePrompt.text).toContain(PRIME_PROMPT);
-    expect(primePrompt.text).toContain("Do not call any tools");
-    expect(primePrompt.sessionId).not.toBe(savePrompt.sessionId);
-
-    // Brand-new agentState with revision 0 works cleanly end-to-end.
-    h.savedState.revision = 0;
-    const rev0Result = await h.guided.request({ threadId: "worker1", requestId: "guided-e2e-rev0" });
-    await vi.waitFor(() => expect(h.agyRuntime.state("worker1").activeTurnId).toBeNull());
-    expect(rev0Result).toMatchObject({
-      status: "completed",
-      phase: "completed",
-      conversationVersion: 3,
-      stateUpdate: { status: "unchanged", beforeRevision: 0, afterRevision: 0 },
-      injection: { status: "sent", mode: "prime" },
-    });
-    const rev0SavePrompt = h.sentPrompts.at(-2)!;
-    expect(rev0SavePrompt.text).toContain('office_tasks.agent_state_save({ actorId: "worker1", revision: 0, sections: { focus, decisions, followUp, links } })');
+    expect(h.sentPrompts[1].text).toContain("fresh input");
+    expect(h.sentPrompts[1].text).not.toContain("Initial guided v1 work");
   });
 });

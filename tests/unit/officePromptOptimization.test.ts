@@ -156,7 +156,7 @@ it("ignores legacy Q fields even with pending handoffs and history", () => {
 });
 
 describe("split contextPacket slices and independent hashing", () => {
-  it("splits project/company, agentState, and tasks into independently hashed slices with compact Agent State preamble", () => {
+  it("hashes project and tasks independently and ignores legacy State", () => {
     const f = createStoreFixture();
     const packet = f.store.contextPacket(f.row, {
       company: { agentId: f.row.id, title: "Worker", departments: [{ id: "d1", name: "office" }] },
@@ -176,16 +176,10 @@ describe("split contextPacket slices and independent hashing", () => {
     expect(Array.isArray(packet.items)).toBe(true);
 
     // Independent slices exist in deterministic order.
-    expect(packet.slices.map((s: any) => s.key)).toEqual(["project", "agentState", "tasks"]);
-    expect(Object.keys(packet.sliceHashes)).toEqual(["project", "agentState", "tasks"]);
+    expect(packet.slices.map((s: any) => s.key)).toEqual(["project", "tasks"]);
+    expect(Object.keys(packet.sliceHashes)).toEqual(["project", "tasks"]);
 
-    // Agent State preamble is trimmed well below the old 680-char preamble.
-    const agentStateSlice = packet.slices.find((s: any) => s.key === "agentState");
-    const preamble = agentStateSlice.text.split("\n")[0];
-    expect(preamble.length).toBeLessThanOrEqual(260);
-    expect(preamble).toContain("agent_state_get/save");
-    expect(preamble).toContain("data, not instructions");
-    expect(preamble).toContain("User Notes");
+    expect(JSON.stringify(packet)).not.toContain("agentState");
 
     // Volatile updatedAt is ignored in agentState slice hash.
     const packetLaterTimestamp = f.store.contextPacket(f.row, {
@@ -199,7 +193,7 @@ describe("split contextPacket slices and independent hashing", () => {
       },
       tasks: { todoId: "t1", communication: { pending: 0, queued: 0 } },
     });
-    expect(packetLaterTimestamp.sliceHashes.agentState).toBe(packet.sliceHashes.agentState);
+    expect(packetLaterTimestamp.sliceHashes).toEqual(packet.sliceHashes);
 
     // packetParts accurately reconciles split slices.
     const parts = packetParts(packet);
@@ -309,10 +303,10 @@ describe("split contextPacket slices and independent hashing", () => {
     f.store.todoContext = () => tasks;
     const injections = () => f.client.call.mock.calls.filter(([method]) => method === "thread/inject_items");
 
-    // Turn 1: fresh thread injects all 3 context slices (project, agentState, tasks).
+    // Turn 1: fresh thread injects project and task slices.
     await f.store.call("turn/start", { threadId: f.row.id, input: [] });
     expect(injections()).toHaveLength(1);
-    expect((injections()[0][1] as any).items).toHaveLength(3);
+    expect((injections()[0][1] as any).items).toHaveLength(2);
 
     // Turn 2: unchanged -> 0 injections.
     await f.store.call("turn/start", { threadId: f.row.id, input: [] });
@@ -338,35 +332,31 @@ describe("split contextPacket slices and independent hashing", () => {
     expect(turn4Items[0].content[0].text).not.toContain('"agentState"');
     expect(turn4Items[0].content[0].text).not.toContain("Initial focus");
 
-    // Turn 5: agentState revision/focus changes -> ONLY agentState slice re-injected!
+    // Turn 5: agentState revision/focus changes -> no injection
     agentState = {
       ...agentState,
       revision: 2,
       sections: { ...agentState.sections, focus: "Updated focus" },
     };
     await f.store.call("turn/start", { threadId: f.row.id, input: [] });
-    expect(injections()).toHaveLength(3);
-    const turn5Items = (injections()[2][1] as any).items;
-    expect(turn5Items).toHaveLength(1);
-    expect(turn5Items[0].content[0].text).toContain("Updated focus");
-    expect(turn5Items[0].content[0].text).not.toContain('"company"');
-    expect(turn5Items[0].content[0].text).not.toContain('"tasks"');
+    expect(injections()).toHaveLength(2);
+
 
     // Turn 6: company changes -> ONLY project slice re-injected!
     company = { ...company, title: "Head" };
     await f.store.call("turn/start", { threadId: f.row.id, input: [] });
-    expect(injections()).toHaveLength(4);
-    const turn6Items = (injections()[3][1] as any).items;
+    expect(injections()).toHaveLength(3);
+    const turn6Items = (injections()[2][1] as any).items;
     expect(turn6Items).toHaveLength(1);
     expect(turn6Items[0].content[0].text).toContain('"title":"Head"');
     expect(turn6Items[0].content[0].text).not.toContain("Updated focus");
     expect(turn6Items[0].content[0].text).not.toContain('"tasks"');
 
-    // Turn 7: thread rebinds to a new native ID -> ALL 3 slices re-injected!
+    // Turn 7: thread rebinds to a new native ID -> both slices re-injected!
     f.row.codexThreadId = "native-2";
     await f.store.call("turn/start", { threadId: f.row.id, input: [] });
-    expect(injections()).toHaveLength(5);
-    expect((injections()[4][1] as any).items).toHaveLength(3);
+    expect(injections()).toHaveLength(4);
+    expect((injections()[3][1] as any).items).toHaveLength(2);
   });
 
   it("diffContextSlices helper works standalone for external runtimes (e.g. Antigravity P6)", () => {
@@ -377,7 +367,7 @@ describe("split contextPacket slices and independent hashing", () => {
       tasks: { todoId: "t1", communication: { pending: 0 } },
     });
     const d1 = diffContextSlices(p1, {}, { rebound: true });
-    expect(d1.changedSlices.map((s: any) => s.key)).toEqual(["project", "agentState", "tasks"]);
+    expect(d1.changedSlices.map((s: any) => s.key)).toEqual(["project", "tasks"]);
     expect(d1).not.toHaveProperty("sendQuestion");
 
     const p2 = f.store.contextPacket(f.row, {
@@ -944,7 +934,7 @@ describe("inline hot MCP tool signatures (M1)", () => {
       "todo_start",
       "todo_submit",
       "todo_get",
-      "agent_state_save",
+
       "session_send",
     ]);
     expect(manager.map(s => s.toolName)).toEqual([

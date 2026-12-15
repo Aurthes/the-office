@@ -14,7 +14,7 @@ const { CodexOfficeAccount } = require("./codex-office-account");
 const { modelChoices } = require("./codex-session-settings");
 const { CodexOfficeStore } = require("./codex-office-store");
 const { CodexBufferRefresh } = require("./codex-buffer-refresh");
-const { validateBufferInputs, bufferHistoryItems } = require("./codex-buffer-inputs");
+const { validateBufferInputs } = require("./codex-buffer-inputs");
 const { CodexMaintenanceRefresh } = require("./codex-maintenance-refresh");
 const { OfficeGuidedRefresh } = require("./office-guided-refresh");
 const { CodexSessionRefresh } = require("./codex-session-refresh");
@@ -23,8 +23,6 @@ const { refreshFacts } = require("./codex-session-refresh-facts");
 const { version: conversationVersion } = require("./codex-conversations");
 const { OFFICE_CHAT_TOOLS } = require("./codex-session-composer");
 const { createUserSessionSend } = require("./office-user-session-send");
-const { AgentStates } = require("./agent-state");
-const { preserveTaskState, taskStateOptions } = require("./agent-task-continuation");
 const { CodexSessionControls } = require("./codex-session-controls");
 const { OfficeSessionStream } = require("./office-session-stream");
 const { OfficeSessionRuntime, selectedOfficeBackend, unavailable } = require("./office-session-runtime");
@@ -243,7 +241,7 @@ function openSelectedRuntime(provider) {
       queueUser: input => delivery.enqueue(input),
       hasQueued: id => delivery.pending(id).length > 0,
       queuedReceipt: (id, requestId) => delivery.receiptFor(id, requestId),
-      maintenanceHeld: id => reservation.held || Boolean(maintenanceRefresh?.held(id)) || Boolean(guidedRefresh?.held(id)),
+      maintenanceHeld: id => reservation.held || Boolean(maintenanceRefresh?.held(id)),
       canRetry: async id => !reservation.held && !stopping && runtime.backend === "antigravity" && runtime.forId(id).ready() && !store.isBusy(id) && !store.pendingQuestions(id).length,
       resumed: id => setImmediate(() => delivery?.notify(id)),
       dictationStatus: () => googleDictate?.status() || { dictation: false, dictationReason: null, dictationRetryAt: null } });
@@ -515,8 +513,6 @@ store.developerInstructions = (_row, companyContext) => buildCodexWorkflowForRol
   userDeveloperInstructions: native?.userDeveloperInstructions || "",
 });
 store.managerWorkflowDelta = (_row, companyContext) => codexManagerWorkflowDeltaForRole(companyContext);
-const agentStates = new AgentStates(path.join(directory, "agent-states"), id => store.get(id), taskStateOptions(todos));
-store.agentStateContext = id => agentStates.context(id);
 store.initializePosition = (session, title) => company.initializePosition(session, title, async (key, id, position) => {
   // Use the existing settings owner/API, rather than adding a second file writer.
   const response = await fetch(`http://127.0.0.1:${process.env.CLAW3D_STUDIO_PORT || 3033}/api/studio`, {
@@ -586,24 +582,20 @@ delivery = new OfficeDelivery({ directory,
   changed: id => broadcast("office.delivery", { recipientId: id }),
 });
 delegation.deliveryCoordinator = delivery;
-refresh = new CodexSessionRefresh({ store, native, controls, runtime, states: agentStates, admissionState: id => runtime.admissionState(id),
+refresh = new CodexSessionRefresh({ store, native, controls, runtime, admissionState: id => runtime.admissionState(id),
   facts: (id, trigger, mode) => refreshFacts({ store, controls, userSends, delivery, delegation, schedules, voice, workspace: terminal, todos, reservation, stopping: () => stopping }, id, trigger, mode),
   context: { tools: OFFICE_CHAT_TOOLS,
-    preserveState: (id, saved, incomingTaskId) => preserveTaskState({ todos, states: agentStates, store, controls, runtime }, id, saved, incomingTaskId),
     taskRelated: (row, id) => Boolean(row && (row.ownerId === id || row.assigneeId === id || row.phases.some(p => p.assigneeId === id || p.acceptanceManagerId === id) || (row.delegations || []).some(h => h.managerId === id || h.workerId === id))),
     taskIds: id => [...todos.rows.values()].filter(row => row.ownerId === id || row.assigneeId === id || row.phases.some(p => p.assigneeId === id || p.acceptanceManagerId === id) || (row.delegations || []).some(h => h.managerId === id || h.workerId === id)).map(row => row.id),
-    packet: (row, saved, company, tasks) => store.contextPacket(row, {
-      tasks, company, agentState: agentStates.modelContext(saved),
-    }) },
+  },
   committed: (id, epoch) => { if (runtime.providerOf(id) === "codex") controls.refreshed(id, epoch); runtime.forId(id).refreshed?.(id, epoch); delivery.retireUncertainBatches?.(id); predictions.cache.delete(id); broadcast("session.historyReset", { threadId: id, historyEpoch: epoch }); stream.changed(id); },
   changed: (id, operation) => { runtime.checkDrains(); broadcast("session.refresh", { threadId: id, operation }); changed(); setImmediate(() => delivery.notify(id)); },
 });
-maintenanceRefresh = new CodexMaintenanceRefresh({ refresh, replyContext, account, schedules });
-guidedRefresh = new OfficeGuidedRefresh({ refresh, replyContext, account, schedules, delivery });
-controls.options.maintenanceHeld = id => reservation.held || maintenanceRefresh.held(id) || guidedRefresh.held(id);
-bufferRefresh = new CodexBufferRefresh({ refresh, journal: userSends, delivery, replyContext,
+maintenanceRefresh = new CodexMaintenanceRefresh({ refresh, account, schedules, delivery });
+guidedRefresh = new OfficeGuidedRefresh({ maintenance: maintenanceRefresh });
+controls.options.maintenanceHeld = id => reservation.held || maintenanceRefresh.held(id);
+bufferRefresh = new CodexBufferRefresh({ refresh, journal: userSends, delivery,
   validate: validateBufferInputs, settle: async () => {},
-  historyItems: (id, inputs, context) => bufferHistoryItems(controls, id, inputs, context),
 });
 delivery.onPending = id => bufferRefresh.captureInbox(id);
 delivery.continuationSource = id => bufferRefresh.active.get(id)?.deliveryUID;
@@ -614,7 +606,7 @@ controls.options.heldInputAllowed = (id, requestId) => {
     && userSends.pending(id).every(input => input.queuedFor === fence.id && !userSends.needsReview(input)));
 };
 store.refreshFence = id => refresh.held(id);
-store.refreshDispatchAllowed = (id, requestId) => (bufferRefresh.held(id) || maintenanceRefresh.held(id) || guidedRefresh.held(id)) && refresh.sendAllowed(id, requestId);
+store.refreshDispatchAllowed = (id, requestId) => (bufferRefresh.held(id) || maintenanceRefresh.held(id)) && refresh.sendAllowed(id, requestId);
 controls.options.refreshBlocked = (id, requestId) => refresh.sendAllowed(id, requestId) ? false : refresh.held(id)
   ? "Session refresh is preparing. Nothing was sent; keep your draft." : "The exact next-topic message is reserved. Check refresh status or use Stop before sending another message.";
 controls.options.assertRefreshAvailable = id => refresh.assertAvailable(id);
@@ -660,8 +652,6 @@ const methods = {
   "session.refresh.status": p => refresh.status(p.threadId || p.actorId, p.requestId),
   "session.refresh.checkpoint": p => refresh.checkpoint({ ...p, threadId: p.threadId || p.actorId }),
   "session.refresh": p => { if (p.mode && p.mode !== "manual") throw new Error("Automatic refresh is bound internally to one actual send request"); return refresh.refresh({ ...p, mode: "manual", threadId: p.threadId || p.actorId }); },
-  "agent.state.get": p => { store.get(p.actorId); return agentStates.read(p.agentId ?? p.actorId); },
-  "agent.state.save": p => agentStates.save(p.actorId, { sections: p.sections, revision: p.revision }),
   "todo.organization": p => company.context(p.actorId, p),
   "todo.department_assets": p => company.departmentAssets(p),
   "library.access": (p, ws) => {

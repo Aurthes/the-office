@@ -8,7 +8,6 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { AgentStates } from "../../server/agent-state.js";
 import { saveAgentNote, readAgentNote } from "../../server/agent-notes.js";
 import { binaryPath } from "../../server/codex-backend-state.js";
 import { CodexOfficeClient } from "../../server/codex-office-client.js";
@@ -77,7 +76,7 @@ async function seedLegacyThread() {
 
 const employees = { clean: "10000000-0000-4000-8000-000000000001", legacy: "20000000-0000-4000-8000-000000000002" };
 const notes = path.join(root, "user-notes");
-let client, store, complete, states;
+let client, store, complete;
 async function open() {
   client = new CodexOfficeClient({
     binary, home, env, additionalInstructions: "OFFICE_RULE",
@@ -87,8 +86,6 @@ async function open() {
   await client.initialize();
   store = new CodexOfficeStore(path.join(root, "store"), client);
   store.developerInstructions = () => client.userDeveloperInstructions + "\nOFFICE_RULE";
-  states = new AgentStates(path.join(root, "agent-states"), id => store.get(id));
-  store.agentStateContext = id => states.context(id);
 }
 async function turn(name, label, resume = false) {
   const id = employees[name];
@@ -103,7 +100,7 @@ async function turn(name, label, resume = false) {
     setTimeout(() => reject(new Error("Native fixture did not finish")), 15000).unref())]);
   assert.equal(result.status, "completed", JSON.stringify(result.error));
   const body = bodies.findLast(body => body.includes(label)), legacy = name === "legacy";
-  const markers = ["GLOBAL_RULE", "PROJECT_RULE", "USER_DEV_RULE", "OFFICE_RULE", "STATE_" + name, label];
+  const markers = ["GLOBAL_RULE", "PROJECT_RULE", "USER_DEV_RULE", "OFFICE_RULE", label];
   for (const marker of markers) assert.ok(body.includes(marker), label + " missing " + marker);
   const { summary } = await client.call("thread/memory/read", { threadId: row.codexThreadId });
   assert.equal(summary, null);
@@ -115,7 +112,7 @@ async function turn(name, label, resume = false) {
   assert.equal(evidence.new, false);
   assert.equal(evidence.noticeCount, legacy ? 1 : 0);
   assert.equal(evidence.previous, resume);
-  assert.equal(body.includes(legacy ? "STATE_clean" : "STATE_legacy"), false);
+  assert.equal(body.includes("STATE_"), false);
   if (legacy) {
     assert.ok(body.includes("ORIGINAL_USER_TURN"));
     assert.ok(body.indexOf(LEGACY_NOTICE) > body.indexOf("OLD_SHARED_NOTE"));
@@ -164,7 +161,6 @@ generate_memories = true
       id, name, projectId: null, workspace: cwd, status: "idle", settings: { accessMode: ":read-only" },
       ...(name === "legacy" ? { codexThreadId: legacy, hasTurns: true } : {}),
     });
-    states.save(id, { revision: 0, sections: { focus: "STATE_" + name, links: "", decisions: "", followUp: "" } });
     saveAgentNote(id, { revision: 0, text: "PRIVATE_NOTE_" + name }, notes);
   }
   await turn("clean", "CLEAN_START");
@@ -177,7 +173,6 @@ generate_memories = true
   for (const [file, expected] of files) assert.equal(fs.readFileSync(file, "utf8"), expected);
   for (const [name, id] of Object.entries(employees)) {
     assert.equal(readAgentNote(id, notes).text, "PRIVATE_NOTE_" + name);
-    assert.equal(states.read(id).sections.focus, "STATE_" + name);
   }
   console.log(JSON.stringify({ userNotesPreserved: true, unchangedFiles: files.size, nativeIdentitiesPreserved: true }));
 } finally {

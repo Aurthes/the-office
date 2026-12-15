@@ -82,12 +82,12 @@ it("rejects message refresh with employee responsibility without native, buffere
   expect(f.native.call).not.toHaveBeenCalled(); expect(f.controls.send).not.toHaveBeenCalled();
   expect(f.journal.data).toEqual(before); expect(f.buffer.active.has(f.row.id)).toBeFalsy();
 });
-it("message refresh with no employee responsibility still continues original inputs and source", async () => {
+it("message refresh with no employee responsibility never resends completed input", async () => {
   const f = fixture(); responsibilities(f);
   await expect(f.buffer.request(f.input)).resolves.toMatchObject({ status: "waiting" });
   await f.complete();
-  expect(f.row.codexThreadId).toBe("new"); expect(f.controls.send).toHaveBeenCalledOnce();
-  expect(f.controls.send.mock.calls[0][4].replyContext).toEqual(f.origin);
+  expect(f.row.codexThreadId).toBe("new"); expect(f.controls.send).not.toHaveBeenCalled();
+
   expect(f.journal.recent(f.row.id)).toEqual([]);
 });
 it("responsibility acquired while awaiting normal completion blocks before creating a native", async () => {
@@ -101,7 +101,7 @@ it("responsibility acquired during candidate preparation blocks the final messag
   const f = fixture(), add = responsibilities(f), call = f.native.call.getMockImplementation()!;
   f.native.call.mockImplementation(async (method, params) => {
     const result = await call(method, params);
-    if (method === "thread/inject_items" && params.threadId === "new") add();
+    if (method === "thread/start") add();
     return result;
   });
   await f.buffer.request(f.input); await f.complete();
@@ -109,13 +109,13 @@ it("responsibility acquired during candidate preparation blocks the final messag
   expect(f.controls.send).not.toHaveBeenCalled(); expect(f.journal.recent(f.row.id)[0].uid).toBe("original");
   expect(f.row.refreshOperations[f.input.requestId]).toMatchObject({ status: "failed", oldConversationUsable: true });
 });
-it("returns while the caller is active, ignores another completion and continues the inclusive suffix once after the exact normal completion", async () => {
+it("returns while the caller is active, ignores another completion and resets without a synthetic turn after the exact normal completion", async () => {
   const f = fixture(); expect(await f.buffer.request(f.input)).toMatchObject({ status: "waiting", endTurnRequired: true });
   f.buffer.terminal(f.row.id, { id: "another-turn", status: "completed" }); expect(f.controls.send).not.toHaveBeenCalled();
-  await f.complete(); expect(f.row.codexThreadId).toBe("new"); expect(f.controls.send).toHaveBeenCalledOnce();
-  expect(f.controls.send.mock.calls[0][4]).toMatchObject({ continuation: true, replyContext: f.origin });
+  await f.complete(); expect(f.row.codexThreadId).toBe("new"); expect(f.controls.send).not.toHaveBeenCalled();
+
   expect(f.row.refreshOperations[f.input.requestId].status).toBe("completed"); expect(f.journal.recent(f.row.id)).toEqual([]);
-  await f.buffer.request(f.input); expect(f.controls.send).toHaveBeenCalledOnce();
+  await f.buffer.request(f.input); expect(f.controls.send).not.toHaveBeenCalled();
 });
 it("accepts human arrivals as healthy queued input and starts the new context with their original UID", async () => {
   const f = fixture(); await f.buffer.request(f.input);
@@ -143,7 +143,7 @@ it("failed or interrupted old turns cannot authorize a switch and accepted unsen
   expect(f.journal.read(f.row.id, "held").payload.message).toBe("Held");
 });
 it("a lost continuation ACK keeps the committed mapping and unconsumed source, never starting another candidate or replay", async () => {
-  const f = fixture(); await f.buffer.request(f.input); f.controls.send.mockRejectedValueOnce(Error("ACK lost"));
+  const f = fixture(); await f.buffer.request(f.input); await f.buffer.queueUser(f.row.id, "pending", "real", [], { userSend: {} }); f.controls.send.mockRejectedValueOnce(Error("ACK lost"));
   await f.complete(); expect(f.row.codexThreadId).toBe("new"); expect(f.row.refreshOperations[f.input.requestId]).toMatchObject({ status: "uncertain", oldConversationUsable: false });
   expect(f.journal.recent(f.row.id)).toHaveLength(1);
   await f.buffer.request(f.input); expect(f.controls.send).toHaveBeenCalledOnce();
@@ -151,7 +151,7 @@ it("a lost continuation ACK keeps the committed mapping and unconsumed source, n
 it("consumption waits for the explicit settlement milestone, not mapping commit alone", async () => {
   const f = fixture(); let release!: () => void, entered!: () => void; const atSettlement = new Promise<void>(resolve => { entered = resolve; });
   f.settle.mockImplementationOnce(async () => { entered(); await new Promise<void>(resolve => { release = resolve; }); });
-  await f.buffer.request(f.input); const completed = f.complete(); await atSettlement;
+  await f.buffer.request(f.input); await f.buffer.queueUser(f.row.id, "pending", "real", [], { userSend: {} }); const completed = f.complete(); await atSettlement;
   expect(f.row.codexThreadId).toBe("new"); expect(f.journal.recent(f.row.id)).toHaveLength(1);
   release(); await completed; expect(f.journal.recent(f.row.id)).toEqual([]);
 });
@@ -178,16 +178,11 @@ it("rejects an eleven-member requested range before creating a native candidate"
   await f.complete(); expect(f.row.codexThreadId).toBe("old");
   expect(f.row.refreshOperations[f.input.requestId].status).toBe("failed"); expect(f.native.call).not.toHaveBeenCalled();
 });
-it("rejects specialized bindings and preserves the original source/question metadata in raw text history", async () => {
-  const { validateBufferInputs, bufferHistoryItems } = require("../../server/codex-buffer-inputs");
+it("rejects specialized bindings", async () => {
+  const { validateBufferInputs } = require("../../server/codex-buffer-inputs");
   expect(() => validateBufferInputs([{ payload: { references: [{ kind: "skill", id: "s" }] } }])).toThrow(/Skill\/App/);
   expect(() => validateBufferInputs([{ payload: { references: [{ kind: "app", id: "a" }] } }])).toThrow(/Skill\/App/);
-  const f = fixture(), inputs = f.journal.suffix(f.row.id, "original", { epoch: "0", nativeThreadId: "old" });
-  const items = await bufferHistoryItems(f.controls, f.row.id, inputs, { operationId: f.input.requestId, context: f.origin });
-  expect(items[0].content[0].text).toContain("original-q");
-  expect(items[0].content[0].text).toContain("original-item");
-  expect(items[1]).toMatchObject({ type: "message", role: "user" });
-  expect(items[1].content[1].text).toContain('"uid":"original"');
+
 });
 
 function deferred() { let resolve!: () => void; const promise = new Promise<void>(done => { resolve = done; }); return { promise, resolve }; }
@@ -234,11 +229,11 @@ function nativeHarness(f: ReturnType<typeof fixture>, firstACK = Promise.resolve
 }
 it("uses real controls/inbox/journal to keep postcommit Agent A before later human B and exact native identities", async () => {
   const f = fixture(), gate = deferred(), entered = deferred(), h = nativeHarness(f, gate.promise, entered.resolve);
-  await f.buffer.request(f.input); const complete = f.complete(); await entered.promise;
+  await f.buffer.request(f.input); h.mail("first-real"); const complete = f.complete(); await entered.promise;
   h.mail("agent-a");
   await f.buffer.queueUser(f.row.id, "human b", "human-b", [], { userSend: {} });
   gate.resolve(); await complete;
-  expect(h.requests.map(request => request.uids)).toEqual([[], ["agent-a"], ["human-b"]]);
+  expect(h.requests.map(request => request.uids)).toEqual([["first-real"], ["agent-a"], ["human-b"]]);
   expect(f.row.refreshOperations[f.input.requestId].status).toBe("completed");
   expect(f.journal.get(f.row.id, "human-b").state).toBe("confirmed");
   h.delivery.close(); h.real.close();
@@ -319,7 +314,7 @@ it.each([false, true])("rechecks Stop at the real Store native boundary after co
   store.sessionFolders = () => ["/work"]; store.project = () => ({ name: "Test project" });
   store.refreshFence = () => f.refresh.held(f.row.id); store.refreshDispatchAllowed = (id: string, requestId: string) => f.refresh.sendAllowed(id, requestId);
   h.real.client = store; h.real.options.usageMetadata = true;
-  await f.buffer.request(f.input); if (heldHuman) await f.buffer.queueUser(f.row.id, "held body", "held-before-stop", [], { userSend: {} });
+  await f.buffer.request(f.input); if (heldHuman) await f.buffer.queueUser(f.row.id, "held body", "held-before-stop", [], { userSend: {} }); else h.mail("held-agent");
   const completed = f.complete(); await entered.promise;
   await h.real.stop(f.row.id); gate.resolve(); await completed;
   expect(h.requests).toEqual([]); expect(f.row.codexThreadId).toBe("new");
@@ -331,10 +326,10 @@ it.each([false, true])("rechecks Stop at the real Store native boundary after co
 
 it("dispatches both existing queue identities when inbox and human original UIDs are equal", async () => {
   const f = fixture(), gate = deferred(), entered = deferred(), h = nativeHarness(f, gate.promise, entered.resolve);
-  await f.buffer.request(f.input); const complete = f.complete(); await entered.promise;
+  await f.buffer.request(f.input); h.mail("first-real"); const complete = f.complete(); await entered.promise;
   h.mail("shared-uid"); await f.buffer.queueUser(f.row.id, "human body", "shared-uid", [], { userSend: {} });
   gate.resolve(); await complete;
-  expect(h.requests.map(request => request.uids)).toEqual([[], ["shared-uid"], ["shared-uid"]]);
+  expect(h.requests.map(request => request.uids)).toEqual([["first-real"], ["shared-uid"], ["shared-uid"]]);
   expect(h.requests[1].id).toMatch(/^delivery-/); expect(h.requests[2].id).toBe("shared-uid");
   expect(f.journal.get(f.row.id, "shared-uid")).toMatchObject({ state: "confirmed" });
   expect(h.delivery.archive.get("message", "shared-uid").state).toBe("sent");

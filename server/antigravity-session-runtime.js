@@ -1236,7 +1236,7 @@ class AntigravitySessionRuntime {
       const company = this.store.companyContext?.(row.id);
       const packet = this.store.contextPacket(row, {
         tasks: this.store.todoContext?.(row.id),
-        company, agentState: this.store.agentStateContext?.(row.id),
+        company,
       }) || {};
       const nativeId = state.nativeId || null;
       const rawInstructions = typeof this.instructions === "function" ? this.instructions(row, company) : this.instructions;

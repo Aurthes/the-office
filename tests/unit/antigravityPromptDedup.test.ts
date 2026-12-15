@@ -437,7 +437,7 @@ describe("Antigravity per-turn prompt deduplication", () => {
     expect(prompts[0].match(/session_progress/g)).toHaveLength(1);
     expect(prompts[0]).toContain("File access follows the active permission policy.");
     expect(prompts[0]).not.toContain("fresh conversation");
-    expect(prompts[0]).toContain("Current Office Agent State");
+    expect(prompts[0]).not.toContain("Current Office Agent State");
     store.todoContext = () => tasks;
     await runtime.send(row.id, "Turn 1", "r-1", []);
     await vi.waitFor(() => expect(runtime.state(row.id).busy).toBe(false), { interval: 5 });

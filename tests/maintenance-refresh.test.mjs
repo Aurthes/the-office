@@ -42,14 +42,14 @@ test('batch replaces an existing conversation even when it has no turns', async 
   assert.equal(unchanged.noChange, true);
   assert.equal(legacy.row.codexThreadId, 'old');
 });
-test('busy interrupts the observed turn, commits once, sends one control continuation with original Q/source',async()=>{
+test('busy interrupts the observed turn, commits once, sends no inferred work',async()=>{
   const f=fixture(true);f.state.retry={};const result=await f.maintenance.request(f.input);
-  assert.equal(result.status,'completed');assert.equal(result.continuation.turnId,'continued');assert.equal(f.state.retry,null);
-  assert.deepEqual(f.calls.filter(c=>c.method==='turn/interrupt').map(c=>c.p.turnId),['old-turn']);assert.equal(f.starts.length,1);assert.deepEqual(f.starts[0].options.replyContext,f.origin);
-  assert.match(f.starts[0].text,/result.json/);assert.equal(f.row.conversationVersion,2);assert.equal(f.row.refreshNextRequest,null);
-  await f.maintenance.request(f.input);assert.equal(f.starts.length,1);
+  assert.equal(result.status,'completed');assert.equal(result.continuation,undefined);assert.equal(f.state.retry,null);
+  assert.deepEqual(f.calls.filter(c=>c.method==='turn/interrupt').map(c=>c.p.turnId),['old-turn']);assert.equal(f.starts.length,0);
+  assert.ok(!f.calls.some(c=>c.method==="thread/inject_items"));assert.equal(f.row.conversationVersion,2);assert.equal(f.row.refreshNextRequest,null);
+  await f.maintenance.request(f.input);assert.equal(f.starts.length,0);
 });
-test('settles scheduled ownership only after a native continuation starts', async () => {
+test('settles scheduled ownership without inventing a new turn', async () => {
   const f = fixture(true);
   const settled = [];
   f.maintenance.schedules = {
@@ -61,7 +61,7 @@ test('settles scheduled ownership only after a native continuation starts', asyn
   };
   const result = await f.maintenance.request(f.input);
   assert.equal(result.status, 'completed');
-  assert.deepEqual(settled, ['continued']);
+  assert.deepEqual(settled, [undefined]);
   assert.throws(() => f.maintenance.request({ ...f.input, refreshPolicy: { continueScheduled: false } }), /request ID conflict/);
 });
 test('idle-only and non-turn blockers do not interrupt or create candidates',async()=>{
@@ -71,17 +71,14 @@ test('idle-only and non-turn blockers do not interrupt or create candidates',asy
   }
 });
 test('Stop before mapping commit preserves old mapping and suppresses continuation',async()=>{
-  const f=fixture(true);f.onNative=async method=>{if(method==='thread/inject_items'){f.state.inputStopVersion++;f.state.recovery.stopped=true;f.refresh.cancel('worker')}};
+  const f=fixture(true);f.onNative=async method=>{if(method==='thread/start'){f.state.inputStopVersion++;f.state.recovery.stopped=true;f.refresh.cancel('worker')}};
   const result=await f.maintenance.request(f.input);assert.equal(result.status,'failed');assert.equal(f.row.codexThreadId,'old');assert.equal(f.starts.length,0);assert.equal(f.state.recovery.stopped,true);
 });
 test('Stop after commit suppresses continuation while retaining committed mapping',async()=>{
   const f=fixture(true);f.refresh.committed=()=>{Object.assign(f.state,{lastTurnId:null,activeTurnId:null,turnStatus:null,inputStopVersion:1,recovery:{stopped:true}});f.refresh.cancel('worker')};
-  const result=await f.maintenance.request(f.input);assert.equal(result.status,'cancelled');assert.equal(f.row.conversationVersion,2);assert.equal(f.starts.length,0);
+  const result=await f.maintenance.request(f.input);assert.equal(result.status,'completed');assert.equal(f.row.conversationVersion,2);assert.equal(f.starts.length,0);
 });
-test('lost continuation ACK is uncertain and repeated request never sends again',async()=>{
-  const f=fixture(true);f.maintenance.refresh.controls.send=async()=>{f.starts.push({});throw Error('lost ACK')};
-  const result=await f.maintenance.request(f.input);assert.equal(result.status,'uncertain');assert.equal(f.row.conversationVersion,2);assert.equal(f.starts.length,1);await f.maintenance.request(f.input);assert.equal(f.starts.length,1);
-});
+
 test('restart marks unfinished maintenance uncertain, keeps old mapping and does not send',()=>{
   const f=fixture();f.row.refreshOperations.lost={id:'lost',maintenance:true,status:'continuing',continuationRequestId:'lost-continue'};f.row.refreshNextRequest={id:'lost-continue',operationId:'lost'};
   new CodexMaintenanceRefresh({refresh:f.refresh,replyContext:{current:()=>null},account:async()=>({loggedIn:true})});assert.equal(f.row.refreshOperations.lost.status,'uncertain');assert.equal(f.starts.length,0);assert.equal(f.row.refreshNextRequest,null);
@@ -96,9 +93,9 @@ test('CLI snapshots selected inventory, runs invoker last, reads after loss with
   assert.deepEqual(mutations.map(p=>p.threadId),['busy','blocked','self']);assert(mutations.every(p=>p.mode==='include-busy'));assert.deepEqual(mutations[0].refreshPolicy,{replaceEmpty:true,keepTerminal:true,continueScheduled:true});assert.equal(result.targets[0].status,'uncertain');assert.equal(result.targets[1].status,'blocked');assert.equal(result.status,'finished');assert(saved.some(value=>value.targets.some(t=>t.status==='requesting')));
 });
 
-test('pending automatic recovery continues once in include-busy but idle-only leaves it alone',async()=>{
+test('pending automatic recovery is cancelled in include-busy but idle-only leaves it alone',async()=>{
   for(const mode of ['include-busy','idle-only']){const f=fixture();f.state.turnStatus='failed';f.state.retry={turnId:'old-turn'};f.input.mode=mode;
-    const r=await f.maintenance.request(f.input);assert.equal(r.status,mode==='include-busy'?'completed':'skipped');assert.equal(f.starts.length,mode==='include-busy'?1:0);assert.equal(Boolean(f.state.retry),mode==='idle-only');}
+    const r=await f.maintenance.request(f.input);assert.equal(r.status,mode==='include-busy'?'completed':'skipped');assert.equal(f.starts.length,0);assert.equal(Boolean(f.state.retry),mode==='idle-only');}
 });
 test('existing Stop plus still-active turn is blocked and never cleared',async()=>{
   const f=fixture(true);f.state.recovery.stopped=true;const r=await f.maintenance.request(f.input);assert.equal(r.status,'blocked');assert.equal(f.calls.length,0);assert.equal(f.starts.length,0);assert.equal(f.state.recovery.stopped,true);

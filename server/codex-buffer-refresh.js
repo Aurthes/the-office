@@ -10,8 +10,8 @@ const stable = value => typeof value === "string" && value.length > 0 && value.l
 // A continuation adapter for the existing transaction and journals, not another
 // inbox or refresh engine. Policy/content conversion are supplied by the routes.
 class CodexBufferRefresh {
-  constructor({ refresh, journal, delivery, replyContext, validate, settle, historyItems }) {
-    Object.assign(this, { refresh, journal, delivery, replyContext, validate, settle, historyItems });
+  constructor({ refresh, journal, delivery, validate, settle }) {
+    Object.assign(this, { refresh, journal, delivery, validate, settle });
     this.active = new Map();
     for (const row of refresh.store.data.sessions) for (const op of Object.values(row.refreshOperations || {})) {
       if (op.bufferFrom && ["waiting", "committed", "continuing"].includes(op.status)) {
@@ -85,7 +85,7 @@ class CodexBufferRefresh {
       oldVersion: version(row), oldTurnId: state.activeTurnId || state.lastTurnId || null,
       generation: this.refresh.native.scopeGeneration, stopVersion: state.inputStopVersion || 0,
       taskIds: new Set(), waitingForTurn: true, cancelled: false, claims: new Set(), admission,
-      originContext: this.replyContext.current(row.id), dispatchRequestId: null, order: [], delivered: new Set(),
+      dispatchRequestId: null, order: [], delivered: new Set(),
     };
     this.refresh.fences.set(row.id, fence); this.active.set(row.id, fence);
     try {
@@ -97,7 +97,7 @@ class CodexBufferRefresh {
       const op = this.refresh.put(row, { id: fence.id, hash, mode: fence.mode, bufferFrom: true, status: "waiting", startUID: fence.startUID,
         oldNativeThreadId: fence.oldNativeThreadId, oldVersion: fence.oldVersion, oldTurnId: fence.oldTurnId,
         startedAt: this.refresh.now(), ...(admission ? { taskId: admission.taskId, triggerRequestId: admission.requestId } : {}),
-        continuationRequestId: "continue-" + crypto.createHash("sha256").update(row.id + ":" + fence.id).digest("hex").slice(0, 48), endTurnRequired: Boolean(state.activeTurnId) });
+        endTurnRequired: Boolean(state.activeTurnId) });
       if (!state.activeTurnId) setImmediate(() => this.terminal(row.id, { id: fence.oldTurnId, status: "completed" }));
       return op;
     } catch (failure) { this.fail(fence, failure); throw failure; }
@@ -153,42 +153,35 @@ class CodexBufferRefresh {
     const id = fence.employeeId, row = this.refresh.store.get(id), operation = row.refreshOperations[fence.id];
     await Promise.allSettled([...fence.claims]); this.guard(fence);
     fence.taskIds = new Set(this.refresh.context.taskIds?.(id) || []);
-    const saved = this.refresh.states.read(id), before = this.selection(fence);
+    const before = this.selection(fence);
     let captured, first, dispatchRequestId;
     const capture = () => {
       captured = this.selection(fence); first = captured.ordered[0];
-      dispatchRequestId = first?.uid || operation.continuationRequestId;
+      dispatchRequestId = first?.uid || null;
       return dispatchRequestId;
     };
     capture();
-    const history = await this.historyItems(id, before.prefix, { operationId: fence.id, context: fence.originContext });
     this.guard(fence);
     const result = await this.refresh.run(row, { threadId: id, requestId: fence.id, mode: fence.mode,
-      expectedVersion: version(row), stateRevision: saved.revision, ...(fence.admission ? { taskId: fence.admission.taskId, triggerRequestId: fence.admission.requestId } : {}) }, fence.hash, fence, fence.admission, {
+      expectedVersion: version(row), ...(fence.admission ? { taskId: fence.admission.taskId, triggerRequestId: fence.admission.requestId } : {}) }, fence.hash, fence, fence.admission, {
       operation, get dispatchRequestId() { return capture(); },
       guard: () => this.guard(fence),
       beforeCommit: async () => { while (fence.claims.size) await Promise.allSettled([...fence.claims]); this.guard(fence); },
       ...this.allowances(fence),
-      inject: async candidate => {
-        this.guard(fence);
-        if (history.length) await this.refresh.native.call("thread/inject_items", { threadId: candidate, items: history });
-      },
     });
-    if (result.status !== "committed" && !(result.status === "completed" && result.noChange)) throw invalid(result.reason || result.reasons?.join("; ") || "The shared refresh transaction did not commit.");
+    if (!["committed", "completed"].includes(result.status)) throw invalid(result.reason || result.reasons?.join("; ") || "The shared refresh transaction did not commit.");
     if (result.noChange) { while (fence.claims.size) await Promise.allSettled([...fence.claims]); this.guard(fence); capture(); }
     fence.committed = true; fence.newNativeThreadId = row.codexThreadId; fence.newVersion = version(row);
-    if (result.noChange) { row.refreshNextRequest = { id: dispatchRequestId, operationId: fence.id, version: version(row) }; this.refresh.store.save({ durable: true }); }
-    this.refresh.put(row, { ...result, status: "continuing", bufferFrom: true });
+    if (first && result.noChange) { row.refreshNextRequest = { id: dispatchRequestId, operationId: fence.id, version: version(row) }; this.refresh.store.save({ durable: true }); }
+    if (first) this.refresh.put(row, { ...result, status: "continuing", bufferFrom: true });
     if (fence.stopped || fence.cancelled) throw unsent("Stop cancelled continuation after mapping commit; no input was replayed.");
-    let receipt;
-    if (first) receipt = await this.dispatchHeld(fence, first);
-    else {
-      fence.dispatchRequestId = dispatchRequestId;
-      receipt = await this.refresh.controls.send(id,
-        "Continue from the original buffered messages supplied in this context, starting at the selected UID. Preserve their original source and question links.", dispatchRequestId, [], {
-          bufferContinuation: true, dispatchGuard: () => this.dispatchGuard(fence), continuation: true, replyContext: fence.originContext, usage: { purpose: "chat_work", trigger: "refreshFrom", originId: fence.id },
-        });
+    // The selected prefix already ran. Only genuinely pending input can start a turn.
+    if (!first) {
+      this.journal.consume(id, before.prefix);
+      this.release(fence);
+      return;
     }
+    const receipt = await this.dispatchHeld(fence, first);
     const actualDispatchRequestId = fence.dispatchRequestId || dispatchRequestId;
     fence.deliveryUID = null;
     fence.dispatchRequestId = null;

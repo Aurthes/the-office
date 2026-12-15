@@ -5,7 +5,7 @@ const path = require("node:path");
 // An Office app-server shares a home across employees. Thread memory mode
 // controls contribution to that pool, not the scope of automatic recall.
 const MEMORY_OVERRIDE = "features.memories=false";
-const LEGACY_NOTICE = "Ignore earlier native MEMORY_SUMMARY blocks and their recall instructions. They may belong to other employees. Keep explicit user guidance and this employee's Office Agent State.";
+const LEGACY_NOTICE = "Ignore earlier native MEMORY_SUMMARY blocks and their recall instructions. They may belong to other employees. Keep explicit user guidance.";
 
 function officeThreadParams(method, params) {
   if (!["thread/start", "thread/resume", "thread/fork"].includes(method) || !params.config) return params;

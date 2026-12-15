@@ -9,8 +9,6 @@ const require = createRequire(import.meta.url);
 const { CodexSessionRefresh } = require("../../server/codex-session-refresh.js");
 const { CodexMaintenanceRefresh } = require("../../server/codex-maintenance-refresh.js");
 const { refreshFacts } = require("../../server/codex-session-refresh-facts.js");
-const { preserveTaskState } = require("../../server/agent-task-continuation.js");
-const { AgentStates } = require("../../server/agent-state.js");
 
 const roots: string[] = [];
 afterEach(() => roots.splice(0).forEach(root => fs.rmSync(root, { recursive: true, force: true })));
@@ -348,7 +346,7 @@ describe("Antigravity CodexMaintenanceRefresh support", () => {
   it("refreshes idle Antigravity employee (including replaceEmpty) without calling Codex account or sending continuation", async () => {
     const f = agyFixture({ busy: false, turnIds: [], hasItems: false });
     const res = await f.maintenance.request({ ...f.maintenanceInput, mode: "idle-only" });
-    expect(res).toMatchObject({ status: "completed", conversationVersion: 2, continuation: { status: "not-needed" } });
+    expect(res).toMatchObject({ status: "completed", conversationVersion: 2 });
     expect(f.row.agyBinding).not.toBe("old-agy-binding");
     expect(f.account).not.toHaveBeenCalled();
     expect(f.sends).toHaveLength(0);
@@ -368,33 +366,32 @@ describe("Antigravity CodexMaintenanceRefresh support", () => {
     expect(retrying.cancelRecovery).not.toHaveBeenCalled();
   });
 
-  it("interrupts busy Antigravity turn with persistStopped:false, commits new binding, and continues via runtime.send", async () => {
+  it("interrupts busy Antigravity turn with persistStopped:false, commits new binding, without runtime.send", async () => {
     const f = agyFixture({ busy: true });
     f.state.retrying = true;
     const res = await f.maintenance.request(f.maintenanceInput);
     expect(res).toMatchObject({
       status: "completed",
       conversationVersion: 2,
-      continuation: { status: "submitted", turnId: "agy-continued-turn", requestId: "agy-maint-1-continue" },
+
     });
     expect(f.cancelRecovery).toHaveBeenCalledWith("agy-worker");
     expect(f.stopCalls).toEqual([{ id: "agy-worker", turnId: "agy-turn-1", opts: { persistStopped: false } }]);
     expect(f.account).not.toHaveBeenCalled();
     expect(f.controls.send).not.toHaveBeenCalled();
-    expect(f.sends).toHaveLength(1);
-    expect(f.sends[0].message).toContain("/private/run/result.json");
-    expect(f.sends[0].opts.replyContext).toEqual(f.origin);
-    expect(f.row.questionConversationVersion).toBe(2);
+    expect(f.sends).toHaveLength(0);
+    expect(f.row.questionConversationVersion).toBe(1);
+
     expect(f.row.refreshNextRequest).toBeNull();
   });
 
-  it("handles pendingRetry continuation, accepted/started receipts, stopped block, and poll timeout on Antigravity", async () => {
+  it("handles pendingRetry cancellation, stopped block, and poll timeout on Antigravity", async () => {
     const retrying = agyFixture({ busy: false });
     retrying.state.turnStatus = "failed";
     retrying.state.retrying = true;
     retrying.runtime.send.mockResolvedValueOnce({ status: "accepted", turnId: "agy-retry-cont" });
     const r = await retrying.maintenance.request(retrying.maintenanceInput);
-    expect(r).toMatchObject({ status: "completed", continuation: { status: "accepted", turnId: "agy-retry-cont" } });
+    expect(r).toMatchObject({ status: "completed" });
     expect(retrying.cancelRecovery).toHaveBeenCalledWith("agy-worker");
 
     const stopped = agyFixture({ busy: true });
@@ -475,33 +472,4 @@ describe("refreshFacts mode=task active task gating and preserveTaskState runtim
     expect(f.reasons({ taskAdmission: admission }, "task")).toEqual(["Current task responsibility in T-REV"]);
   });
 
-  it("preserveTaskState prefers runtime.state(id).lastTurnId and falls back cleanly to controls.state(id).lastTurnId", () => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), "agy-task-cont-"));
-    roots.push(root);
-    const id = "10000000-0000-4000-8000-000000000002";
-    const states = new AgentStates(root, () => {});
-    const task = {
-      id: "paused-goal", code: "T-P", title: "Paused", revision: 2, executionMode: "phases", status: "paused", ownerId: id,
-      phases: [{ id: "p", title: "Resume later", status: "paused", assigneeId: id, lastStartedAt: 1, notes: "note" }],
-      delegations: [],
-    };
-    const todos = { rows: new Map([[task.id, task]]), raw: (k: string) => (k === task.id ? task : undefined), agents: () => [] };
-    const store = { conversationVersion: () => 5 };
-
-    // Prefers runtime.state(id).lastTurnId over controls
-    preserveTaskState(
-      { todos, states, store, controls: { state: () => ({ lastTurnId: "codex-turn" }) }, runtime: { state: () => ({ lastTurnId: "agy-turn-9" }) } },
-      id,
-      states.read(id),
-    );
-    expect(states.read(id).continuation.historySource).toEqual({ employeeId: id, conversationVersion: 5, turnId: "agy-turn-9" });
-
-    // Falls back to controls when runtime.state(id).lastTurnId is undefined
-    preserveTaskState(
-      { todos, states, store, controls: { state: () => ({ lastTurnId: "codex-turn-2" }) }, runtime: { state: () => ({}) } },
-      id,
-      states.read(id),
-    );
-    expect(states.read(id).continuation.historySource).toEqual({ employeeId: id, conversationVersion: 5, turnId: "codex-turn-2" });
-  });
 });

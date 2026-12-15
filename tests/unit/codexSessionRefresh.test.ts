@@ -27,7 +27,7 @@ function fixture() {
   const facts = vi.fn<(id: string, trigger: unknown, mode: string) => string[]>((): string[] => []), committed = vi.fn(), context = { tools: [], packet: () => ({ items: [{ type: "developerMessage", content: [{ type: "text", text: "Identity + State only" }] }] }), taskIds: () => ["task"], taskRelated: () => false };
   const options = { store, controls, native, facts, committed, context, states: { read: () => saved, context: () => saved } };
   const refresh = new CodexSessionRefresh(options);
-  const input = { threadId: row.id, requestId: "refresh-request", mode: "manual", expectedVersion: 1, stateRevision: 4, stateVerified: true, noUntrackedWork: true, noPendingReports: true };
+  const input = { threadId: row.id, requestId: "refresh-request", mode: "manual", expectedVersion: 1, noUntrackedWork: true, noPendingReports: true };
   return { row, saved, state, store, controls, native, facts, committed, context, options, refresh, input };
 }
 it("reports message eligibility separately from manual and formal task eligibility", async () => {
@@ -44,7 +44,7 @@ describe("identity-preserving session refresh", () => {
     Object.assign(f.store, { developerInstructions: (_row: unknown, role: {title: string}) => role?.title === "Worker" ? "worker base" : "manager" });
     expect((await f.refresh.refresh(f.input)).status).toBe("completed");
     expect(f.native.call).toHaveBeenCalledWith("thread/start", expect.objectContaining({ developerInstructions: "worker base" }));
-    expect(f.row).toMatchObject({ contextThreadId: "new", contextSliceHashes: { tasks: "active" }, projectContext: "full", developerInstructionsThreadId: "new",
+    expect(f.row).toMatchObject({ contextThreadId: null, contextSliceHashes: null, projectContext: null, developerInstructionsThreadId: "new",
       developerInstructionsHash: createHash("sha256").update("worker base").digest("hex") });
   });
   it.each(["success", "commit failure", "candidate failure"])("an older employee gets real composer routing only after atomic refresh commit (%s)", async outcome => {
@@ -55,7 +55,7 @@ describe("identity-preserving session refresh", () => {
     Object.assign(f.context, { tools: OFFICE_CHAT_TOOLS });
     f.native.call.mockImplementation(async (m, p) => {
       if (m === "thread/timeline/list" && p.threadId === "target-old") return { data: [{ type: "item", turnId: "target-turn", item: { id: "target-message", type: "userMessage", content: [{ type: "text", text: "Original retained source" }] } }], nextCursor: null };
-      if (outcome === "candidate failure" && m === "thread/inject_items") throw Error("injection failed");
+      if (outcome === "candidate failure" && m === "thread/start") throw Object.assign(Error("creation failed"), {code:"REJECTED"});
       return call(m, p);
     });
     if (outcome === "commit failure") f.store.save.mockImplementation(() => { if (f.row.codexThreadId === "new") throw Error("atomic save failed"); });
@@ -84,14 +84,14 @@ describe("identity-preserving session refresh", () => {
   it.each(["manual", "automatic"])("task update during %s preparation only cancels automatic eligibility", async mode => {
     const f = fixture(), call = f.native.call.getMockImplementation()!;
     const cp = f.refresh.checkpoint({ ...f.input, requestId: "checkpoint", turnId: "turn", closedScope: { kind: "conversation" } });
-    f.native.call.mockImplementation(async (m, p) => { const result = await call(m, p); if (m === "thread/inject_items") f.refresh.workChanged("task", {}); return result; });
+    f.native.call.mockImplementation(async (m, p) => { const result = await call(m, p); if (m === "thread/start") f.refresh.workChanged("task", {}); return result; });
     expect(await f.refresh.refresh({ ...f.input, mode, ...(mode === "automatic" ? { checkpointId: cp.id, independentNewTopic: true, triggerRequestId: "message" } : {}) })).toMatchObject({ status: mode === "manual" ? "completed" : "failed" });
     expect(f.row.codexThreadId).toBe(mode === "manual" ? "new" : "old");
   });
   it("an actual report arriving during manual preparation still blocks commit without discarding pending delivery", async () => {
     const f = fixture(), call = f.native.call.getMockImplementation()!; let reportPending = false;
     f.facts.mockImplementation(() => reportPending ? ["An inbox message or task report is pending or unconfirmed"] : []);
-    f.native.call.mockImplementation(async (m, p) => { const result = await call(m, p); if (m === "thread/inject_items") reportPending = true; return result; });
+    f.native.call.mockImplementation(async (m, p) => { const result = await call(m, p); if (m === "thread/start") reportPending = true; return result; });
     expect(await f.refresh.refresh({ ...f.input, noUntrackedWork: undefined, noPendingReports: undefined })).toMatchObject({ status: "failed", oldConversationUsable: true });
     expect(reportPending).toBe(true); expect(f.row.codexThreadId).toBe("old"); expect(f.committed).not.toHaveBeenCalled();
   });
@@ -106,41 +106,31 @@ describe("identity-preserving session refresh", () => {
       expect(f.row.codexThreadId).toBe("new");
     }
   });
-  it.each(["message", "voice", "terminal", "unknown execution", "invalid State"])("empty State still blocks %s", async reason => {
+  it.each(["message", "voice", "terminal", "unknown execution"])("empty State still blocks %s", async reason => {
     const f = fixture(); f.saved.revision = 0; f.saved.sections = { focus: "", decisions: "", followUp: "", links: "" };
     const input = { ...f.input, stateRevision: 0, stateVerified: undefined };
     if (["message", "voice", "terminal"].includes(reason)) f.facts.mockReturnValue([reason]);
     if (reason === "unknown execution") f.state.turnStateKnown = false;
-    if (reason === "invalid State") {
-      f.options.states.read = () => { throw Error("invalid"); };
-      expect((await f.refresh.status(f.row.id)).blockers).toContain("Agent State is unavailable or invalid");
-    }
-    expect(await f.refresh.refresh(input)).toMatchObject({ status: reason === "invalid State" ? "failed" : "blocked" });
+
+    expect(await f.refresh.refresh(input)).toMatchObject({ status: "blocked" });
     expect(f.native.call).not.toHaveBeenCalled();
   });
-  it("MCP accepts zero State revision and does not require legacy State-review attestation", () => {
-    for (const name of ["session_refresh", "session_refresh_checkpoint"]) {
-      const tool = officeTools.find((t: {name: string}) => t.name === name);
-      expect(tool.inputSchema.properties.stateRevision.minimum).toBe(0);
-      expect(tool.inputSchema.required).not.toContain("stateVerified");
-      if (name === "session_refresh_checkpoint") expect(tool.inputSchema.required).toContain("noPendingReports");
-      else { expect(tool.inputSchema.required).not.toContain("noPendingReports"); expect(tool.inputSchema.required).not.toContain("noUntrackedWork"); }
-    }
-  });
-  it("atomically retains old history and identity, pins effective settings and injects only the clean context", async () => {
+
+  it("atomically retains old history and identity, pins effective settings and does not preload any context", async () => {
     const f = fixture(), before = structuredClone(f.row);
     const result = await f.refresh.refresh(f.input);
     expect(result).toMatchObject({ status: "completed", conversationVersion: 2, oldHistoryReadable: true, oldConversationUsable: false });
     expect(f.row).toMatchObject({ id: before.id, name: before.name, projectId: before.projectId, settings: before.settings, workspace: before.workspace, codexThreadId: "new", conversationVersion: 2, recovery: { stopped: true }, previousConversations: [{ nativeThreadId: "old", version: 1, turnIds: ["turn"] }] });
     expect(f.native.call).toHaveBeenCalledWith("thread/start", expect.objectContaining({ model: "pinned", modelProvider: "openai", approvalPolicy: "on-request", sandbox: "workspace-write", config: { model_reasoning_effort: "high", sandbox_workspace_write: { writable_roots: ["/work"], network_access: false } } }));
     expect(f.native.call.mock.calls.map(([m]) => m)).not.toContain("turn/start");
+    expect(f.native.call.mock.calls.map(([m]) => m)).not.toContain("thread/inject_items");
     expect(forTurn(f.row, "turn").nativeThreadId).toBe("old"); expect(forTurn(f.row, "new-turn").nativeThreadId).toBe("new");
     expect(f.committed).toHaveBeenCalledOnce(); expect(f.refresh.held(f.row.id)).toBe(false);
   });
   it("returns the original durable receipt after lost acknowledgement without another candidate", async () => {
     const f = fixture(), first = await f.refresh.refresh(f.input); f.native.call.mockClear();
     expect(await new CodexSessionRefresh(f.options).refresh(Object.fromEntries(Object.entries(f.input).reverse()))).toEqual(first); expect(f.native.call).not.toHaveBeenCalled();
-    await expect(f.refresh.refresh({ ...f.input, stateRevision: 5 })).rejects.toThrow("conflicts");
+    await expect(f.refresh.refresh({ ...f.input, expectedVersion: 2 })).rejects.toThrow("conflicts");
   });
   it("deduplicates concurrent identical operations and fences only their employee", async () => {
     const f = fixture(), one = f.refresh.refresh(f.input), two = f.refresh.refresh(f.input);
@@ -149,11 +139,11 @@ describe("identity-preserving session refresh", () => {
     expect(await f.refresh.refresh({ ...f.input, requestId: "other" })).toMatchObject({ status: "blocked" });
     expect(await one).toEqual(await two); expect(f.native.call.mock.calls.filter(([m]) => m === "thread/start")).toHaveLength(1);
   });
-  it.each(["Stop", "State", "model", "generation", "turn"])("rejects preparation when %s changes, retaining the old usable conversation", async change => {
+  it.each(["Stop", "model", "generation", "turn"])("rejects preparation when %s changes, retaining the old usable conversation", async change => {
     const f = fixture(), call = f.native.call.getMockImplementation()!;
-    f.native.call.mockImplementation(async (m, p) => { const result = await call(m, p); if (m === "thread/inject_items") {
+    f.native.call.mockImplementation(async (m, p) => { const result = await call(m, p); if (m === "thread/start") {
       if (change === "Stop") f.refresh.cancel(f.row.id);
-      if (change === "State") f.saved.revision++;
+
       if (change === "model") f.row.settings.model = "changed" as never;
       if (change === "generation") f.native.scopeGeneration++;
       if (change === "task") f.refresh.workChanged("task", {});
@@ -162,14 +152,14 @@ describe("identity-preserving session refresh", () => {
     expect(await f.refresh.refresh(f.input)).toMatchObject({ status: "failed", oldConversationUsable: true });
     expect(f.row.codexThreadId).toBe("old"); expect(f.committed).not.toHaveBeenCalled();
   });
-  it.each(["active", "unknown", "send", "approval", "pending", "State", "facts", "mutation"])("blocks %s before creating a native candidate", async blocker => {
+  it.each(["active", "unknown", "send", "approval", "pending", "facts", "mutation"])("blocks %s before creating a native candidate", async blocker => {
     const f = fixture();
     if (blocker === "active") Object.assign(f.state, { activeTurnId: "active" });
     if (blocker === "unknown") f.state.turnStateKnown = false;
     if (blocker === "send") f.state.pendingSends++;
     if (blocker === "approval") f.controls.approvalCount = () => 1;
     if (blocker === "pending") f.store.starting.add(f.row.id);
-    if (blocker === "State") f.saved.revision = 0;
+
     if (blocker === "facts") f.facts.mockReturnValue(["pending employee report"]);
     if (blocker === "mutation") f.store.mutableOperations.set(f.row.id, new Set(["settings"]));
     expect(await f.refresh.refresh(f.input)).toMatchObject({ status: "blocked" }); expect(f.native.call).not.toHaveBeenCalled();
@@ -201,9 +191,9 @@ describe("identity-preserving session refresh", () => {
     expect(await result).toMatchObject({ status: "failed", triggerCancelled: true, oldConversationUsable: true });
     expect(f.native.call).not.toHaveBeenCalled();
   });
-  it("requires factual gates again after candidate injection", async () => {
+  it("requires factual gates again after candidate creation", async () => {
     const f = fixture(), call = f.native.call.getMockImplementation()!;
-    f.native.call.mockImplementation(async (m, p) => { const result = await call(m, p); if (m === "thread/inject_items") f.facts.mockReturnValue(["new inbox input"]); return result; });
+    f.native.call.mockImplementation(async (m, p) => { const result = await call(m, p); if (m === "thread/start") f.facts.mockReturnValue(["new inbox input"]); return result; });
     expect(await f.refresh.refresh(f.input)).toMatchObject({ status: "failed" }); expect(f.row.codexThreadId).toBe("old");
   });
   it("requires an explicit current checkpoint and one exact next-topic request; reserves only that dispatch", async () => {
@@ -217,7 +207,7 @@ describe("identity-preserving session refresh", () => {
     const restart = new CodexSessionRefresh(f.options); expect(restart.sendAllowed(f.row.id, "another")).toBe(false);
     restart.settleTrigger(f.row.id, "batch"); expect(restart.sendAllowed(f.row.id, "another")).toBe(true);
   });
-  it.each(["missing", "revision", "config", "turn", "failed", "not-independent"])("does not auto refresh with a %s checkpoint boundary", async boundary => {
+  it.each(["missing", "config", "turn", "failed", "not-independent"])("does not auto refresh with a %s checkpoint boundary", async boundary => {
     const f = fixture(); const cp = f.refresh.checkpoint({ ...f.input, requestId: "checkpoint", turnId: "turn", closedScope: { kind: "conversation" } });
     if (boundary === "revision") f.saved.sections.focus = "changed without same revision";
     if (boundary === "config") f.row.name = "Renamed";

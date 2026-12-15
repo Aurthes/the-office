@@ -30,8 +30,8 @@ function alreadyHandled(task, id, currentHandoff) {
   }) || (!isPhaseTask(task) && !task.activity && task.assigneeId === id && Boolean(task.lastStartedAt || task.elapsedMs));
 }
 
-function createTaskHandoffRefresh({ store, todos, refresh, guidedRefresh, delivery, waiting = () => {} }) {
-  const getGuided = () => guidedRefresh ?? refresh?.guided ?? null;
+function createTaskHandoffRefresh({ store, todos, refresh, delivery, waiting = () => {} }) {
+
   const readContextUsage = id => (typeof refresh?.contextUsage === "function" ? refresh.contextUsage(id) : contextUsageSummary(null));
   const settle = (id, source, result, cached = false) => {
     if (!result) return true;
@@ -89,7 +89,7 @@ function createTaskHandoffRefresh({ store, todos, refresh, guidedRefresh, delive
         requestId: source.id,
         sourceHash: source.hash,
         direct: false,
-        refreshPolicy: { keepTerminal: true, continueScheduled: true },
+        refreshPolicy: { ...(highContext ? { replaceEmpty: true } : {}), keepTerminal: true, continueScheduled: true },
         valid: () => {
           const latest = current();
           return latest?.hash === source.hash && latest.state === "pending" && activeDelegation(todos.raw(task.id), source.phaseId)?.id === entry.id;
@@ -103,7 +103,7 @@ function createTaskHandoffRefresh({ store, todos, refresh, guidedRefresh, delive
         requestId: admission.requestId,
         sourceHash: admission.sourceHash,
         taskAdmission: admission,
-        refreshPolicy: { keepTerminal: true, continueScheduled: true },
+        refreshPolicy: { ...(highContext ? { replaceEmpty: true } : {}), keepTerminal: true, continueScheduled: true },
       };
 
       delivery?.refreshPreparing?.set(id, source.id);
@@ -140,33 +140,12 @@ function createTaskHandoffRefresh({ store, todos, refresh, guidedRefresh, delive
           return true;
         }
 
-        const guided = highContext ? getGuided() : null;
-        if (guided && typeof guided.request === "function") {
-          const result = await guided.request({
-            threadId: id,
-            requestId: operationId,
-            skipInjection: true,
-            allowBusy: false,
-            triggerRequestId: source.id,
-            taskId: task.id,
-            triggerReason: "high_context_handoff",
-            validateAdmission: admission.valid,
-          });
-          if (!admission.valid()) {
-            refresh.settleTrigger?.(id, source.id);
-            return false;
-          }
-          return settle(id, source, result);
-        }
-
-        const saved = refresh.states.read(id);
         const result = await refresh.refresh({
           threadId: id,
           requestId: operationId,
           mode: "task",
           taskId: task.id,
           expectedVersion: version(row),
-          stateRevision: saved.revision,
           triggerRequestId: source.id,
           triggerHash: source.hash,
         }, admission);

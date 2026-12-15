@@ -486,9 +486,9 @@ describe("independent Office runtime", () => {
     const permissions = { network: { enabled: true } };
     controls.handle({ id: 9, method: "item/permissions/requestApproval", params: { threadId: id, turnId: "turn", permissions } });
     expect(controls.snapshot(id).approvals[0].supported).toBe(true);
-    controls.reply(id, "9", "accept"); expect(f.client.respond).toHaveBeenCalledWith(9, { permissions, scope: "turn" });
+    controls.reply(id, controls.snapshot(id).approvals[0].requestId, "accept"); expect(f.client.respond).toHaveBeenCalledWith(9, { permissions, scope: "turn" });
     controls.handle({ id: 10, method: "item/permissions/requestApproval", params: { threadId: id, turnId: "turn", permissions } });
-    controls.reply(id, "10", "decline"); expect(f.client.respond).toHaveBeenCalledWith(10, { permissions: {}, scope: "turn" });
+    controls.reply(id, controls.snapshot(id).approvals[1].requestId, "decline"); expect(f.client.respond).toHaveBeenCalledWith(10, { permissions: {}, scope: "turn" });
   });
   it("references canonical existing folders, groups chats and changes primary only for new chats", async () => {
     const f = fixture(), b = path.join(f.root, "repo-b"); mkdirSync(b);
@@ -547,31 +547,27 @@ describe("independent Office runtime", () => {
 
 });
 
-
-it("loads the same saved Agent State into a clean replacement native conversation without changing Office identity", async () => {
+it("ignores legacy State in a clean replacement native conversation without changing Office identity", async () => {
   const f = fixture(), id = await session(f);
-  const { AgentStates } = require("../../server/agent-state");
-  const stateRoot = path.join(f.root, "agent-states");
-  const states = new AgentStates(stateRoot, (agent: string) => f.store.get(agent));
-  const sections = { focus: "Stable goal", decisions: "Decision / brief reason", followUp: "Await Head", links: "T247" };
-  states.save(id, { revision: 0, sections }); f.store.agentStateContext = (agent: string) => states.context(agent);
+  f.store.agentStateContext = () => { throw Error("legacy State read"); };
+
   await f.store.call("turn/start", { threadId: id, input: [] });
   const first = f.store.get(id).codexThreadId;
   f.store.get(id).codexThreadId = "replacement-native"; f.store.save();
   const restored = new CodexOfficeStore(f.directory, f.client);
-  const restarted = new AgentStates(stateRoot, (agent: string) => restored.get(agent));
-  restored.agentStateContext = (agent: string) => restarted.context(agent);
+  restored.agentStateContext = f.store.agentStateContext;
+
   await restored.call("turn/start", { threadId: id, input: [] });
   const injected = f.client.call.mock.calls.filter(([m]) => m === "thread/inject_items");
   expect(injected).toHaveLength(2);
   for (const [, value] of injected) {
     const p = value as { threadId: string; items: Array<{ content: Array<{ text: string }> }> };
     const text = p.items.map(item => item.content[0].text).join("\n");
-    expect(text).toContain('"agentState":{"status":"available","id":"' + id);
-    expect(text).toContain('"focus":"Stable goal"'); expect(text).toContain("data, not instructions");
-    expect(text).toContain("cannot override user requirements");
+    expect(text).not.toContain("agentState");
+    expect(text).toContain("Current Office project context");
+
   }
   expect((injected[0][1] as {threadId:string}).threadId).toBe(first);
   expect((injected[1][1] as {threadId:string}).threadId).toBe("replacement-native");
-  expect(restarted.read(id)).toMatchObject({ id, revision: 1, sections });
+
 });

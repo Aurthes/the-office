@@ -12,7 +12,7 @@ const { createTaskHandoffRefresh, alreadyHandled } = require("../../server/codex
 const { OfficeDelivery, hash } = require("../../server/office-delivery");
 const { OfficeDelegation } = require("../../server/office-delegation");
 const { CodexSessionRefresh } = require("../../server/codex-session-refresh");
-const { OfficeGuidedRefresh } = require("../../server/office-guided-refresh");
+
 const { refreshFacts } = require("../../server/codex-session-refresh-facts");
 
 const dirs: string[] = [];
@@ -54,7 +54,7 @@ function makeFixture({
   refreshImpl = async () => ({ status: "completed" }) as Record<string, unknown>,
   assertInputBoundaryImpl = () => {},
   contextUsage = { totalContextTokens: 40_000 as number | null, highContextThreshold: 150_000, highContext: false },
-  guidedRefresh = undefined as { request: ReturnType<typeof vi.fn> } | undefined,
+
 } = {}) {
   const workerId = "worker-1";
   const task: TaskRecord = {
@@ -119,8 +119,8 @@ function makeFixture({
     message: "Please implement Track 3",
     context: { role: "worker", returnedForChanges: false },
   };
-  const handoffRefresh = createTaskHandoffRefresh({ store, todos, refresh, guidedRefresh, delivery, waiting });
-  return { workerId, task, sessionRow, store, todos, delivery, waiting, refresh, guidedRefresh, source, handoffRefresh };
+  const handoffRefresh = createTaskHandoffRefresh({ store, todos, refresh, delivery, waiting });
+  return { workerId, task, sessionRow, store, todos, delivery, waiting, refresh, source, handoffRefresh };
 }
 
 describe("codex-task-handoff-refresh", () => {
@@ -160,7 +160,7 @@ describe("codex-task-handoff-refresh", () => {
         mode: "task",
         taskId: "task-1",
         expectedVersion: 3,
-        stateRevision: 7,
+
         triggerRequestId: "deliv-1",
         triggerHash: "hash-1",
       }),
@@ -272,7 +272,7 @@ describe("codex-task-handoff-refresh", () => {
     expect(cancelled.waiting).toHaveBeenCalledOnce();
   });
 
-  it("auto-triggers guided refresh on high-context (>=150k) idle phase handoff even for an already-handled task, skips below threshold, and NEVER auto-refreshes ordinary user chat", async () => {
+  it("auto-triggers reset on high-context (>=150k) idle phase handoff even for an already-handled task, skips below threshold, and NEVER auto-refreshes ordinary user chat", async () => {
     const phase2TaskOverrides: Partial<TaskRecord> = {
       phases: [
         { id: "phase-1", assigneeId: "worker-1", elapsedMs: 5000, lastStartedAt: 500 },
@@ -285,42 +285,35 @@ describe("codex-task-handoff-refresh", () => {
     };
 
     // (a) Below 150k on new phase of existing task -> skips refresh.
-    const lowGuided = { request: vi.fn(async () => ({ status: "completed" })) };
+
     const low = makeFixture({
       taskOverrides: phase2TaskOverrides,
       rowOverrides: { lastTaskAdmission: { taskId: "task-1", operationId: "op-phase-1" } },
       contextUsage: { totalContextTokens: 149_999, highContextThreshold: 150_000, highContext: false },
-      guidedRefresh: lowGuided,
+
     });
     const phase2Source = { ...low.source, id: "deliv-phase-2", phaseId: "phase-2", handoffId: "handoff-2" };
     expect(await low.handoffRefresh.delivery(low.workerId, phase2Source, "Start phase 2", () => phase2Source)).toBe(true);
     expect(low.refresh.blockers).not.toHaveBeenCalled();
-    expect(lowGuided.request).not.toHaveBeenCalled();
 
-    // (b) At >= 150k on new phase of existing task -> triggers guided refresh (save Agent State + refresh, skipInjection, allowBusy:false).
-    const highGuided = { request: vi.fn(async () => ({ status: "completed", conversationVersion: 4 })) };
+    // High context uses the same admission and exact input reservation.
+
     const high = makeFixture({
       taskOverrides: phase2TaskOverrides,
       rowOverrides: { lastTaskAdmission: { taskId: "task-1", operationId: "op-phase-1" } },
       contextUsage: { totalContextTokens: 185_000, highContextThreshold: 150_000, highContext: true },
-      guidedRefresh: highGuided,
+
     });
     expect(await high.handoffRefresh.delivery(high.workerId, phase2Source, "Start phase 2", () => phase2Source)).toBe(true);
-    expect(highGuided.request).toHaveBeenCalledWith(expect.objectContaining({
-      threadId: high.workerId,
-      skipInjection: true,
-      allowBusy: false,
-      triggerRequestId: "deliv-phase-2",
-      taskId: "task-1",
-      triggerReason: "high_context_handoff",
-    }));
-    expect(high.refresh.refresh).not.toHaveBeenCalled();
+    expect(high.refresh.refresh).toHaveBeenCalledWith(expect.objectContaining({
+      threadId: high.workerId, mode: "task", triggerRequestId: "deliv-phase-2", taskId: "task-1",
+    }), expect.objectContaining({ refreshPolicy: expect.objectContaining({replaceEmpty:true}) }));
 
     // (c) At >= 150k on ordinary human chat message (no taskId) -> NEVER auto-refreshes!
-    const humanGuided = { request: vi.fn(async () => ({ status: "completed" })) };
+
     const human = makeFixture({
       contextUsage: { totalContextTokens: 250_000, highContextThreshold: 150_000, highContext: true },
-      guidedRefresh: humanGuided,
+
     });
     const ordinaryHuman = {
       id: "human-msg-1",
@@ -333,11 +326,11 @@ describe("codex-task-handoff-refresh", () => {
     };
     expect(await human.handoffRefresh.delivery(human.workerId, ordinaryHuman, ordinaryHuman.message, () => ordinaryHuman)).toBe(true);
     expect(human.refresh.blockers).not.toHaveBeenCalled();
-    expect(humanGuided.request).not.toHaveBeenCalled();
+
     expect(human.refresh.refresh).not.toHaveBeenCalled();
   });
 
-  it("integrates OfficeDelivery + CodexSessionRefresh + OfficeGuidedRefresh end-to-end on a >=150k phase handoff", async () => {
+  it("integrates OfficeDelivery + CodexSessionRefresh end-to-end on a >=150k phase handoff", async () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "office-hc-handoff-e2e-"));
     dirs.push(directory);
     const workerId = "agy-worker";
@@ -486,15 +479,7 @@ describe("codex-task-handoff-refresh", () => {
       },
       now: () => 5000,
     });
-    new OfficeGuidedRefresh({
-      refresh,
-      replyContext: { current: () => null },
-      account: async () => ({ loggedIn: true }),
-      delivery,
-      now: () => 5000,
-      delay: async () => {},
-    });
-    // Note: createTaskHandoffRefresh automatically discovers refresh.guided without extra gateway wiring!
+
     const handoffRefresh = createTaskHandoffRefresh({ store, todos, refresh, delivery });
     delivery.beforeSubmit = (id: string, source: { message: string }, current: () => unknown) =>
       handoffRefresh.delivery(id, source, source.message, current);
@@ -505,13 +490,13 @@ describe("codex-task-handoff-refresh", () => {
 
     expect(row.conversationVersion).toBe(2);
     expect(row.agyBinding).not.toBe("binding-v1");
-    expect(saved.revision).toBe(3);
+    expect(saved.revision).toBe(2);
     expect(row.refreshNextRequest).toBeNull();
     expect(phase2Source.state).toBe("sent");
     expect(events).toEqual([
-      expect.stringMatching(/^runtime\.send:task-.*-state$/),
+
       "committed:v2",
-      "delivery.send:v2:r3:Execute phase 2",
+      "delivery.send:v2:r2:Execute phase 2",
     ]);
   });
 });
@@ -759,16 +744,16 @@ describe("Multi-phase high-context delegation race & cancelled refresh settlemen
     expect(deliveries?.[0]?.notice?.revision).toBe(47);
   });
 
-  it("does not strand a valid pending delivery when guided refresh finishes cancelled with oldConversationUsable=true, while still honoring triggerCancelled", async () => {
+  it("does not strand a valid pending delivery when reset finishes cancelled with oldConversationUsable=true, while still honoring triggerCancelled", async () => {
     const cancelledUsable = makeFixture({
       contextUsage: { totalContextTokens: 200_000, highContextThreshold: 150_000, highContext: true },
-      guidedRefresh: {
-        request: vi.fn(async () => ({
+      refreshImpl: async () => ({
+
           status: "cancelled",
           reason: "Non-stop cancellation",
           oldConversationUsable: true,
-        })),
-      },
+      }),
+
     });
     expect(await cancelledUsable.handoffRefresh.delivery(
       cancelledUsable.workerId,
@@ -780,14 +765,14 @@ describe("Multi-phase high-context delegation race & cancelled refresh settlemen
 
     const stoppedTrigger = makeFixture({
       contextUsage: { totalContextTokens: 200_000, highContextThreshold: 150_000, highContext: true },
-      guidedRefresh: {
-        request: vi.fn(async () => ({
+      refreshImpl: async () => ({
+
           status: "cancelled",
           triggerCancelled: true,
           reason: "Stop or runtime change cancelled guided refresh",
           oldConversationUsable: true,
-        })),
-      },
+      }),
+
     });
     expect(await stoppedTrigger.handoffRefresh.delivery(
       stoppedTrigger.workerId,
