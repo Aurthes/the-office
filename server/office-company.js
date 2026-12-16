@@ -197,4 +197,4 @@ class OfficeCompany {
       ...(input.templateId === undefined ? {} : { templateId: input.templateId }) }, { recruitment });
   }
 }
-module.exports = { OfficeCompany, compactCompanyContext, WORKFLOW, WORKER_WORKFLOW, TASK_WORKFLOW, HOT_MCP_SIGNATURES, MANAGER_MCP_SIGNATURES, buildWorkflowForRole };
+module.exports = { OfficeCompany, compactCompanyContext, WORKFLOW, WORKER_WORKFLOW, TASK_WORKFLOW, HOT_MCP_SIGNATURES, MANAGER_MCP_SIGNATURES, buildWorkflowForRole, isLeadershipRole };

@@ -47,17 +47,15 @@ describe("identity-preserving session refresh", () => {
     expect(f.row).toMatchObject({ contextThreadId: null, contextSliceHashes: null, projectContext: null, developerInstructionsThreadId: "new",
       developerInstructionsHash: createHash("sha256").update("worker base").digest("hex") });
   });
-  it.each(["empty", "wrong thread", "nonempty", "busy", "unrelated error", "list still unavailable", "late turn"])(
-    "checks a new unmaterialized Codex thread before commit (%s)", async scenario => {
+  it.each(["empty", "wrong thread", "nonempty", "busy", "unrelated error"])(
+    "checks a new unmaterialized Codex thread before commit without a redundant second list RPC (%s)", async scenario => {
       const f = fixture(), call = f.native.call.getMockImplementation()!;
       let lists = 0, reads = 0;
       f.native.call.mockImplementation(async (method, params) => {
         if (method === "thread/turns/list" && params.threadId === "new") {
-          if (++lists === 1 || scenario === "list still unavailable") {
-            const id = scenario === "unrelated error" ? "other" : "new";
-            throw Object.assign(new Error(`thread ${id} is not materialized yet; thread/turns/list is unavailable before first user message`), { code: -32600 });
-          }
-          if (scenario === "late turn") return { data: [{ id: "race" }] };
+          lists++;
+          const id = scenario === "unrelated error" ? "other" : "new";
+          throw Object.assign(new Error(`thread ${id} is not materialized yet; thread/turns/list is unavailable before first user message`), { code: -32600 });
         }
         if (method === "thread/read") {
           reads++;
@@ -70,9 +68,9 @@ describe("identity-preserving session refresh", () => {
       const ok = scenario === "empty";
       expect((await f.refresh.refresh(f.input)).status).toBe(ok ? "completed" : "failed");
       expect(reads).toBe(scenario === "unrelated error" ? 0 : 1);
+      expect(lists).toBe(1);
       expect(f.row.codexThreadId).toBe(ok ? "new" : "old");
       if (ok) {
-        expect(lists).toBe(2);
         expect(f.row).toMatchObject({ previousConversations: [{ nativeThreadId: "old", turnIds: ["turn"] }], hasTurns: false });
       } else expect(f.committed).not.toHaveBeenCalled();
       expect(f.native.call.mock.calls.some(([method]) => ["thread/inject_items", "turn/start"].includes(method))).toBe(false);

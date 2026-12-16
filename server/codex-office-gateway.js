@@ -20,6 +20,7 @@ const { CodexMaintenanceRefresh } = require("./codex-maintenance-refresh");
 const { OfficeGuidedRefresh } = require("./office-guided-refresh");
 const { CodexSessionRefresh } = require("./codex-session-refresh");
 const { createTaskHandoffRefresh } = require("./codex-task-handoff-refresh");
+const { createIdlePreclean } = require("./office-idle-preclean");
 const { refreshFacts } = require("./codex-session-refresh-facts");
 const { version: conversationVersion } = require("./codex-conversations");
 const { OFFICE_CHAT_TOOLS } = require("./codex-session-composer");
@@ -106,7 +107,7 @@ function officeDirectory() {
 }
 const directory = officeDirectory();
 const replyContext = new OfficeReplyContext(directory);
-const clients = new Set(); let seq = 0, rosterTimer, stopping = false, controls, stream, store, workspace, terminal, voice, login, schedules, composer, todos, codexDictate, googleDictate, delegation, tokenUsage, delivery, refresh, bufferRefresh, maintenanceRefresh, guidedRefresh;
+const clients = new Set(); let seq = 0, rosterTimer, stopping = false, controls, stream, store, workspace, terminal, voice, login, schedules, composer, todos, codexDictate, googleDictate, delegation, tokenUsage, delivery, refresh, bufferRefresh, maintenanceRefresh, guidedRefresh, idlePreclean;
 let restoredSessionStates = Promise.resolve(), native;
 const versions = new Map();
 const userSends = new OfficeUserSends(directory, { generation: () => native?.scopeGeneration, changed: (id, change) => {
@@ -218,7 +219,7 @@ function publishRuntimeFact(fact) {
     case "sessionChanged": stream?.changed(fact.threadId); break;
     case "subagentActivity": broadcast("session.subagent.activity", { threadId: fact.threadId, activity: fact.activity, ...(fact.reloadChildren ? { reloadChildren: true } : {}) }); break;
     case "rosterChanged": changed(); break;
-    case "turnDispatched": todos?.recordTurn(fact.binding, fact.lastTurn); break;
+    case "turnDispatched": idlePreclean?.cancel(fact.threadId || fact.binding?.agentId); todos?.recordTurn(fact.binding, fact.lastTurn); break;
     case "turnEnded":
       runtime.checkDrains();
       schedules?.turnEnded(fact);
@@ -226,6 +227,7 @@ function publishRuntimeFact(fact) {
       setImmediate(() => {
         bufferRefresh?.terminal(fact.threadId, { id: fact.turnId, status: fact.status });
         if (runtime.capabilities(fact.threadId).queueWhenIdle) delivery.notify(fact.threadId);
+        void idlePreclean?.onTurnEnded(fact.threadId);
       });
       break;
     case "deliveryObserved": delivery?.observe(fact.threadId, fact.requestId, fact.receipt, fact.startsTurn); runtime.checkDrains(); break;
@@ -639,6 +641,7 @@ const taskHandoffRefresh = createTaskHandoffRefresh({
   store, todos, refresh, delivery,
   waiting: (id, source, result) => delivery.recordWait(id, [source], "task-admission", result.reasons?.length ? result.reasons : [result.reason || result.status]),
 });
+idlePreclean = createIdlePreclean({ store, todos, refresh, delivery, runtime, stopping: () => stopping });
 delivery.beforeSubmit = (id, source, current) => taskHandoffRefresh.delivery(id, source, source.message, current);
 delivery.claimRefreshTrigger = (id, originalId, dispatchId) => refresh.claimTrigger(id, originalId, dispatchId);
 delivery.settleRefreshTrigger = (id, requestId) => refresh.settleTrigger(id, requestId);
@@ -681,10 +684,38 @@ const methods = {
   },
   "todo.company_tools": p => company.companyTools(p),
   "todo.recruit": p => company.recruit(p),
-  "todo.delegate": p => delegation.delegate(p),
-  "todo.submit": p => delegation.submit(p),
-  "todo.review": p => delegation.review(p),
-  "todo.recall": p => delegation.recall(p),
+  "todo.delegate": async p => {
+    const result = await delegation.delegate(p);
+    if (p.assigneeId) idlePreclean?.cancel(p.assigneeId);
+    return result;
+  },
+  "todo.submit": async p => {
+    const result = await delegation.submit(p);
+    const raw = todos.rows.get(p.id);
+    const entry = raw ? activeDelegation(raw, isPhaseTask(raw) ? p.phaseId : undefined) : null;
+    const workerId = entry?.workerId || p.actorId;
+    if (workerId) idlePreclean?.onSubmit(workerId, { taskId: p.id, phaseId: p.phaseId });
+    return result;
+  },
+  "todo.review": async p => {
+    const before = todos.rows.get(p.id);
+    const beforeEntry = before ? activeDelegation(before, isPhaseTask(before) ? p.phaseId : undefined) : null;
+    const result = await delegation.review(p);
+    const workerId = beforeEntry?.workerId;
+    if (workerId) {
+      if (p.accept === true) void idlePreclean?.onClosed(workerId, { reason: "accepted", taskId: p.id, phaseId: p.phaseId });
+      else if (p.accept === false) idlePreclean?.cancel(workerId);
+    }
+    return result;
+  },
+  "todo.recall": async p => {
+    const before = todos.rows.get(p.id);
+    const beforeEntry = before ? activeDelegation(before, isPhaseTask(before) ? p.phaseId : undefined) : null;
+    const result = await delegation.recall(p);
+    const workerId = beforeEntry?.workerId;
+    if (workerId) void idlePreclean?.onClosed(workerId, { reason: "recalled", taskId: p.id, phaseId: p.phaseId });
+    return result;
+  },
   "todo.list": p => todos.list(p),
   "todo.get": p => todos.get(p),
   "todo.create": p => {
@@ -702,7 +733,15 @@ const methods = {
     return result;
   },
   ...Object.fromEntries(["edit", "start", "pause", "complete", "reopen", "archive", "restore"].map(action => [`todo.${action}`, p => {
+    const beforeTask = todos.rows.get(p.id);
+    const beforePhase = p.phaseId ? beforeTask?.phases?.find(ph => ph.id === p.phaseId) : null;
     const result = todos.change(p, action);
+    if (action === "start") {
+      idlePreclean?.cancel(p.actorId || beforePhase?.assigneeId || beforeTask?.assigneeId);
+    } else if (action === "complete") {
+      const workerId = beforePhase?.assigneeId || (!isPhaseTask(result.todo) ? beforeTask?.assigneeId : null) || p.actorId;
+      if (workerId) void idlePreclean?.onClosed(workerId, { reason: "completed", taskId: p.id, phaseId: p.phaseId });
+    }
     if (p.actorId && result.todo.status === "running" && !(action === "edit" && isTaskMetadataEdit(p)) && (action === "start" || !isPhaseTask(result.todo))) {
       const context = todos.context(p.actorId), turnId = runtime.state(p.actorId).activeTurnId;
       if (context.todoId === result.todo.id && (!isPhaseTask(result.todo) || context.runningPhaseId === p.phaseId) && turnId) {
@@ -867,6 +906,7 @@ const methods = {
   },
   "session.sends.resend": p => resendUserInput({ store, userSends, controls, native, account, reconcileUserSends }, p),
   "session.send": async p => {
+    idlePreclean?.cancel(p.threadId);
     if (Object.hasOwn(p, "actorId")) {
       store.get(p.threadId);
       const message = directMessage(store, p), sender = store.get(p.actorId);
@@ -897,7 +937,7 @@ const methods = {
   "session.compact": p => { store.get(p.threadId); if (voice.active?.threadId === p.threadId) throw new Error("End the voice call before compacting"); return store.once(p, () => claudeTools(p.threadId)?.compact(p.threadId,p.requestId) ?? controls.compact(p.threadId)); },
   "session.mcp": async p => { store.get(p.threadId); const claude=claudeTools(p.threadId); if(claude)return claude.mcpStatus(p.threadId); const result = await native.call("mcpServerStatus/list", { limit: 50 }); return { servers: result.data.map(server => ({ name: server.name, status: server.runtimeStatus || server.authStatus, tools: Object.keys(server.tools || {}).length })) }; },
   "session.continue": async p => { store.get(p.threadId); requireCapability(p.threadId, "send"); await runtime.requireInputAccount(p.threadId); const pending = store.pendingQuestions(p.threadId).map(q => q.requestId); const result = await runtime.send(p.threadId, "Continue where you left off.", p.requestId, [], { resumeInterrupted: true }); store.clearQuestions(p.threadId, pending); return result; },
-  "session.stop": async p => { store.get(p.threadId); requireCapability(p.threadId, "stop"); refresh.cancel(p.threadId); try { return await runtime.stop(p.threadId, p.turnId); } finally { const row = todos.bound(p.threadId); if (row) broadcast("todos.updated", { id: row.id }); } },
+  "session.stop": async p => { store.get(p.threadId); requireCapability(p.threadId, "stop"); idlePreclean?.cancel(p.threadId); refresh.cancel(p.threadId); try { return await runtime.stop(p.threadId, p.turnId); } finally { const row = todos.bound(p.threadId); if (row) broadcast("todos.updated", { id: row.id }); } },
   "office.modelDefaults.get": p => modelDefaults(p.provider),
   "office.modelDefaults.update": p => modelDefaults(p.provider, p),
   "office.codexDefaults.get": () => modelDefaults("codex"),
@@ -1108,7 +1148,7 @@ wss.on("connection", (ws, req) => {
 const checkpoint = setInterval(() => { try { todos.checkpoint(); } catch (error) { console.error("Could not save task timer:", error.message); } }, 15000); checkpoint.unref();
 const tick = setInterval(() => broadcast("tick", { ts: Date.now() }), 30000); tick.unref();
 async function close(code = 0) {
-  if (stopping) return; stopping = true; unwatchFile(company.file, organizationChanged); mcpActors.clear(); delivery?.close(); clearInterval(tick); clearInterval(checkpoint); todos?.close(); await notifications.close(); clearTimeout(rosterTimer); const dictationClosed = Promise.all([codexDictate?.close(), googleDictate?.close(), voicePreviews?.close(), mcpHttpMeter.flush().catch(() => {})]); schedules.close(); controls.close();
+  if (stopping) return; stopping = true; unwatchFile(company.file, organizationChanged); mcpActors.clear(); idlePreclean?.close(); taskHandoffRefresh?.close?.(); delivery?.close(); clearInterval(tick); clearInterval(checkpoint); todos?.close(); await notifications.close(); clearTimeout(rosterTimer); const dictationClosed = Promise.all([codexDictate?.close(), googleDictate?.close(), voicePreviews?.close(), mcpHttpMeter.flush().catch(() => {})]); schedules.close(); controls.close();
   for (const ws of wss.clients) { stream.disconnected(ws); ws.close(1001, "Office stopping"); }
   wss.close(); server.close(); await dictationClosed; await tokenUsage.close(); await terminal.close(); await runtime.close(); process.exitCode = code;
 }

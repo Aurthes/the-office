@@ -169,7 +169,7 @@ describe("codex-task-handoff-refresh", () => {
     expect(f.waiting).not.toHaveBeenCalled();
   });
 
-  it("skips refresh for non-task messages, manager/review roles, returnedForChanges, already-admitted, already-handled, or competing pending delegations", async () => {
+  it("skips refresh for non-task messages, manager/review roles, returnedForChanges, already-admitted, or already-handled delegations, while allowing head pending delegation to refresh", async () => {
     const nonTask = makeFixture();
     expect(await nonTask.handoffRefresh.delivery(nonTask.workerId, { ...nonTask.source, taskId: undefined }, "hi", () => nonTask.source)).toBe(true);
     expect(nonTask.refresh.blockers).not.toHaveBeenCalled();
@@ -204,11 +204,12 @@ describe("codex-task-handoff-refresh", () => {
         code: "T2",
         executionMode: "phases",
         phases: [{ id: "phase-2", assigneeId: "worker-1" }],
-        delegations: [{ id: "handoff-2", phaseId: "phase-2", managerId: "head-1", workerId: "worker-1", state: "working", delivery: { state: "pending" } }],
+        delegations: [{ id: "handoff-2", phaseId: "phase-2", managerId: "head-1", workerId: "worker-1", state: "working", createdAt: 2000, delivery: { state: "pending" } }],
       }],
     });
     expect(await competing.handoffRefresh.delivery(competing.workerId, competing.source, "msg", () => competing.source)).toBe(true);
-    expect(competing.refresh.blockers).not.toHaveBeenCalled();
+    expect(competing.refresh.blockers).toHaveBeenCalledTimes(1);
+    expect(competing.refresh.refresh).toHaveBeenCalledTimes(1);
   });
 
   it("defers on transient-only blockers and skips without stranding on any non-transient blocker", async () => {

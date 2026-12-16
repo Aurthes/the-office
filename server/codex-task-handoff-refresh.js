@@ -30,7 +30,61 @@ function alreadyHandled(task, id, currentHandoff) {
   }) || (!isPhaseTask(task) && !task.activity && task.assigneeId === id && Boolean(task.lastStartedAt || task.elapsedMs));
 }
 
-function createTaskHandoffRefresh({ store, todos, refresh, delivery, waiting = () => {} }) {
+const DEFAULT_MAX_TASK_REFRESH_ATTEMPTS = 3;
+const DEFAULT_RETRY_DELAY_MS = 100;
+
+function isTransientBoundaryCancel(result) {
+  if (!result || result.triggerCancelled || result.status !== "failed") return false;
+  if (result.errorCode === "SESSION_REFRESH_CANCELLED") return true;
+  const reason = String(result.reason || "");
+  return reason.includes("Refresh boundary changed")
+    || reason.includes("Refresh was cancelled before preparation")
+    || reason.includes("Task admission changed");
+}
+
+function headPendingWorkerDelegation(todos, id) {
+  const pending = [];
+  for (const t of todos.rows.values()) {
+    if (!t || t.archived || t.status === "done") continue;
+    for (const h of t.delegations || []) {
+      if (h.state !== "working" || h.workerId !== id || h.delivery?.state !== "pending") continue;
+      if (h.review?.accepted === false) continue;
+      pending.push({
+        taskId: t.id,
+        handoffId: h.id,
+        requestId: h.delivery?.requestId || h.id,
+        createdAt: typeof h.createdAt === "number" && Number.isFinite(h.createdAt) ? h.createdAt : Number.MAX_SAFE_INTEGER,
+      });
+    }
+  }
+  if (!pending.length) return null;
+  pending.sort((a, b) => a.createdAt - b.createdAt || String(a.requestId).localeCompare(String(b.requestId)) || String(a.handoffId).localeCompare(String(b.handoffId)));
+  return pending[0];
+}
+
+function createTaskHandoffRefresh({ store, todos, refresh, delivery, waiting = () => {}, maxAttempts = DEFAULT_MAX_TASK_REFRESH_ATTEMPTS, retryDelayMs = DEFAULT_RETRY_DELAY_MS }) {
+  const boundedMaxAttempts = Number.isInteger(maxAttempts) && maxAttempts >= 1 ? maxAttempts : DEFAULT_MAX_TASK_REFRESH_ATTEMPTS;
+  const retryTimers = new Map();
+  let closed = false;
+
+  const clearRetryTimer = id => {
+    const timer = retryTimers.get(id);
+    if (timer) {
+      clearTimeout(timer);
+      retryTimers.delete(id);
+    }
+  };
+  const scheduleRetry = id => {
+    if (closed || typeof delivery?.notify !== "function") return;
+    clearRetryTimer(id);
+    const delay = Number.isFinite(retryDelayMs) && retryDelayMs >= 0 ? retryDelayMs : DEFAULT_RETRY_DELAY_MS;
+    const timer = setTimeout(() => {
+      retryTimers.delete(id);
+      if (!closed) delivery.notify?.(id);
+    }, delay);
+    timer.unref?.();
+    retryTimers.set(id, timer);
+  };
 
   const readContextUsage = id => (typeof refresh?.contextUsage === "function" ? refresh.contextUsage(id) : contextUsageSummary(null));
   const settle = (id, source, result, cached = false) => {
@@ -60,6 +114,11 @@ function createTaskHandoffRefresh({ store, todos, refresh, delivery, waiting = (
   };
 
   return {
+    close() {
+      closed = true;
+      for (const timer of retryTimers.values()) clearTimeout(timer);
+      retryTimers.clear();
+    },
     async delivery(id, source, _message, current) {
       // CRITICAL invariant: ordinary human chat messages (no taskId) and
       // non-worker/return deliveries are NEVER silently auto-refreshed here.
@@ -72,15 +131,31 @@ function createTaskHandoffRefresh({ store, todos, refresh, delivery, waiting = (
       const highContext = Boolean(usage?.highContext);
       const isNewTask = row.lastTaskAdmission?.taskId !== task.id && !alreadyHandled(task, id, source.handoffId || entry.id);
       if (!isNewTask && !highContext) return true;
-      // Another pending worker delegation is queued for this worker (on another
-      // task or another phase of this task); skip refresh so competing pending
-      // admissions never strand each other.
-      if ([...todos.rows.values()].some(t => t.id !== task.id && (t.delegations || []).some(h => h.state === "working" && h.workerId === id && h.delivery?.state === "pending"))) return true;
-      if ((task.delegations || []).some(h => h.id !== entry.id && h.phaseId !== source.phaseId && h.state === "working" && h.workerId === id && h.delivery?.state === "pending")) return true;
 
-      const operationId = "task-" + crypto.createHash("sha256").update(JSON.stringify([id, task.id, source.id])).digest("hex").slice(0, 48);
-      const previous = row.refreshOperations?.[operationId];
-      if (previous) return settle(id, source, previous, true);
+      if (delivery?.refreshPreparing?.has(id)) return false;
+      // When multiple pending worker delegations are queued, let the head
+      // pending admission run task refresh cleanly while subsequent items defer
+      // rather than skipping refresh for the whole batch.
+      const head = headPendingWorkerDelegation(todos, id);
+      if (head && head.handoffId !== entry.id) {
+        waiting(id, source, { status: "deferred", reasons: ["Waiting for head pending task admission"] });
+        return false;
+      }
+
+      const baseOperationId = "task-" + crypto.createHash("sha256").update(JSON.stringify([id, task.id, source.id])).digest("hex").slice(0, 48);
+      const attemptOpId = n => (n <= 1 ? baseOperationId : `${baseOperationId}-a${n}`);
+      let attempt = 1;
+      for (let n = 1; n <= boundedMaxAttempts; n++) {
+        const previous = row.refreshOperations?.[attemptOpId(n)];
+        if (!previous) { attempt = n; break; }
+        if (previous.triggerCancelled) return settle(id, source, previous, true);
+        if (isTransientBoundaryCancel(previous) && n < boundedMaxAttempts) {
+          attempt = n + 1;
+          continue;
+        }
+        return settle(id, source, previous, true);
+      }
+      const operationId = attemptOpId(attempt);
 
       const admission = {
         taskId: task.id,
@@ -106,6 +181,7 @@ function createTaskHandoffRefresh({ store, todos, refresh, delivery, waiting = (
         refreshPolicy: { ...(highContext ? { replaceEmpty: true } : {}), keepTerminal: true, continueScheduled: true },
       };
 
+      let scheduledRetry = false;
       delivery?.refreshPreparing?.set(id, source.id);
       try {
         let blockers;
@@ -149,12 +225,22 @@ function createTaskHandoffRefresh({ store, todos, refresh, delivery, waiting = (
           triggerRequestId: source.id,
           triggerHash: source.hash,
         }, admission);
+        if (isTransientBoundaryCancel(result) && attempt < boundedMaxAttempts) {
+          waiting(id, source, { ...result, status: "deferred", attempt, maxAttempts: boundedMaxAttempts });
+          scheduleRetry(id);
+          scheduledRetry = true;
+          return false;
+        }
         return settle(id, source, result);
       } finally {
         if (delivery?.refreshPreparing?.get(id) === source.id) delivery.refreshPreparing.delete(id);
+        if (!closed && !scheduledRetry && typeof delivery?.notify === "function") {
+          const remaining = typeof delivery.pending === "function" ? delivery.pending(id) : [];
+          if (remaining.some(item => item.id !== source.id)) setImmediate(() => { if (!closed) delivery.notify(id); });
+        }
       }
     },
   };
 }
 
-module.exports = { createTaskHandoffRefresh, alreadyHandled };
+module.exports = { createTaskHandoffRefresh, alreadyHandled, isTransientBoundaryCancel, DEFAULT_MAX_TASK_REFRESH_ATTEMPTS };
