@@ -1,13 +1,15 @@
 "use client";
 
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ComponentPropsWithoutRef, type FormEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { ArrowLeft, Check, ClipboardList, List, ListTree, MessageSquare, Pause, Play, Plus, RefreshCw, X } from "lucide-react";
+import { ArrowLeft, Check, ChevronDown, ClipboardList, List, ListTree, MessageSquare, Pause, Play, Plus, RefreshCw, Users, X } from "lucide-react";
+import { ChatMarkdown } from "@/components/chat-markdown";
 import { GatewayResponseError } from "@/lib/gateway/errors";
 import type { GatewayClient } from "@/lib/gateway/GatewayClient";
 import { departmentButtonLabel } from "@/lib/office/departments";
 import { taskWatcherIds } from "@/features/office/operations/agentDirectory";
 import { useUiText } from "@/lib/i18n/ui-language";
+import { normalizeLiteralNewlines } from "@/lib/text/literal-newlines";
 import "./task-board.css";
 
 type Execution = { agentId: string; turnId: string; role: string };
@@ -45,20 +47,120 @@ function TaskPhases({ phases, className, children }: { phases: Phase[]; classNam
   </>;
 }
 
+const taskMarkdownComponents = {
+  a: (props: ComponentPropsWithoutRef<"a">) => (
+    <a {...props} target="_blank" rel="noopener noreferrer" />
+  ),
+};
+
+function TaskMarkdown({ text, className = "todo-markdown" }: { text: string; className?: string }) {
+  const normalized = useMemo(() => normalizeLiteralNewlines(text), [text]);
+  return (
+    <div className={className}>
+      <ChatMarkdown components={taskMarkdownComponents}>{normalized}</ChatMarkdown>
+    </div>
+  );
+}
+
+function computeWatchersPopoverPos(trigger: HTMLButtonElement | null): { top: number; left: number; maxHeight: number } | null {
+  const rect = trigger?.getBoundingClientRect();
+  if (!rect) return null;
+  const vw = window.innerWidth || 1024;
+  const vh = window.innerHeight || 768;
+  const panelWidth = Math.min(340, Math.max(240, vw - 24));
+  const spaceBelow = vh - rect.bottom - 16;
+  const spaceAbove = rect.top - 16;
+  const placeAbove = spaceBelow < 220 && spaceAbove > spaceBelow;
+  const maxHeight = Math.max(160, Math.min(340, (placeAbove ? spaceAbove : spaceBelow) - 8));
+  const top = placeAbove ? Math.max(12, rect.top - maxHeight - 6) : Math.min(vh - 12 - maxHeight, rect.bottom + 6);
+  const left = Math.max(12, Math.min(rect.left, vw - panelWidth - 12));
+  return { top, left, maxHeight };
+}
+
 function TaskWatchers({ todo, agents, disabled, save }: { todo: OfficeTodo; agents: Snapshot["agents"]; disabled: boolean; save: (revision: number, ids: string[]) => Promise<unknown> }) {
   const t = useUiText();
+  const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<{ revision: number; ids: string[] } | null>(null);
+  const [pos, setPos] = useState<{ top: number; left: number; maxHeight: number } | null>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
+  const readOnly = disabled || (todo.archived && todo.status !== "done");
   const explicit = draft?.ids ?? todo.watcherIds ?? [];
   const ids = taskWatcherIds({ ownerId: todo.ownerId, watcherIds: explicit });
-  const options = [...new Map([...agents, ...ids.filter(id => !agents.some(a => a.id === id)).map(id => ({ id, name: id === todo.ownerId ? todo.ownerName || id : id, projectId: null }))].map(agent => [agent.id, agent])).values()];
-  return <fieldset className="todo-watchers" disabled={disabled || todo.archived && todo.status !== "done"}>
-    <legend>{t("Watchers")}</legend>
-    <div className="todo-watcher-choices">{options.map(agent => <label key={agent.id}>
-      <input type="checkbox" checked={ids.includes(agent.id)} disabled={agent.id === todo.ownerId} onChange={event => setDraft({ revision: draft?.revision ?? todo.revision, ids: event.target.checked ? [...explicit, agent.id] : explicit.filter(id => id !== agent.id) })} />
-      <span>{agent.name}{agent.id === todo.ownerId ? <small>{t("Automatic watcher (Owner)")}</small> : !agents.some(a => a.id === agent.id) ? <small>{t("Unavailable")}</small> : null}</span>
-    </label>)}</div>
-    {draft ? <div className="todo-actions"><button type="button" className="todo-primary" onClick={async () => { if (await save(draft.revision, draft.ids)) setDraft(null); }}>{t("Save watchers")}</button><button type="button" onClick={() => setDraft(null)}>{t("Cancel")}</button></div> : null}
-  </fieldset>;
+  const knownIds = [...new Set([...(todo.watcherIds ?? []), ...ids])];
+  const options = [...new Map([...agents, ...knownIds.filter(id => !agents.some(a => a.id === id)).map(id => ({ id, name: id === todo.ownerId ? todo.ownerName || id : id, projectId: null }))].map(agent => [agent.id, agent])).values()];
+  const summaryNames = ids.map(id => options.find(agent => agent.id === id)?.name || id);
+
+  useEffect(() => {
+    if (!open) return;
+    const updatePosition = () => setPos(computeWatchersPopoverPos(triggerRef.current));
+    const onOutside = (event: MouseEvent) => {
+      const path = event.composedPath?.();
+      if (path && ((rootRef.current && path.includes(rootRef.current)) || (popoverRef.current && path.includes(popoverRef.current)))) return;
+      const target = event.target as Node | null;
+      if (!target || !target.isConnected || rootRef.current?.contains(target) || popoverRef.current?.contains(target)) return;
+      setOpen(false);
+      setDraft(null);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(false);
+      setDraft(null);
+      triggerRef.current?.focus();
+    };
+    document.addEventListener("mousedown", onOutside);
+    document.addEventListener("click", onOutside);
+    document.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("resize", updatePosition);
+    window.addEventListener("scroll", updatePosition, true);
+    return () => {
+      document.removeEventListener("mousedown", onOutside);
+      document.removeEventListener("click", onOutside);
+      document.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("resize", updatePosition);
+      window.removeEventListener("scroll", updatePosition, true);
+    };
+  }, [open]);
+
+  return <div ref={rootRef} className="todo-watchers">
+    <button
+      ref={triggerRef}
+      type="button"
+      className="todo-watchers-trigger"
+      aria-expanded={open}
+      aria-haspopup="dialog"
+      title={summaryNames.length ? summaryNames.join(", ") : undefined}
+      onClick={() => {
+        if (open) { setOpen(false); setDraft(null); }
+        else { setPos(computeWatchersPopoverPos(triggerRef.current)); setOpen(true); }
+      }}
+    >
+      <Users size={14} aria-hidden="true" />
+      <span>{t("Watchers")}</span>
+      <span className="todo-watchers-count">{ids.length}</span>
+      <ChevronDown size={14} aria-hidden="true" className={open ? "todo-watchers-chevron open" : "todo-watchers-chevron"} />
+    </button>
+    {open ? <div
+      ref={popoverRef}
+      className="todo-watchers-popover"
+      style={pos ? { top: `${pos.top}px`, left: `${pos.left}px`, maxHeight: `${pos.maxHeight}px` } : undefined}
+    >
+      <fieldset className="todo-watchers-fieldset" disabled={readOnly}>
+        <legend>{t("Watchers")}</legend>
+        <div className="todo-watcher-choices">{options.map(agent => <label key={agent.id}>
+          <input type="checkbox" checked={ids.includes(agent.id)} disabled={agent.id === todo.ownerId} onChange={event => setDraft({ revision: draft?.revision ?? todo.revision, ids: event.target.checked ? [...explicit, agent.id] : explicit.filter(id => id !== agent.id) })} />
+          <span>{agent.name}{agent.id === todo.ownerId ? <small>{t("Automatic watcher (Owner)")}</small> : !agents.some(a => a.id === agent.id) ? <small>{t("Unavailable")}</small> : null}</span>
+        </label>)}</div>
+        <div className="todo-watchers-actions">
+          <button type="button" className="todo-primary" disabled={!draft} onClick={async () => { if (!draft) return; if (await save(draft.revision, draft.ids)) { setDraft(null); setOpen(false); } }}>{t("Save watchers")}</button>
+          <button type="button" onClick={() => { setDraft(null); setOpen(false); }}>{t("Cancel")}</button>
+        </div>
+      </fieldset>
+    </div> : null}
+  </div>;
 }
 
 export function TaskBoard({ open, departmentId, taskId, phaseId, onClose, onOpenSession, client, connected }: {
@@ -227,9 +329,9 @@ export function TaskBoard({ open, departmentId, taskId, phaseId, onClose, onOpen
               {detail.status === "done" ? <CompletionTime at={taskCompletionTime(detail)} kind="task" /> : null}
               <div className="todo-actions">{!detail.archived ? <><button type="button" disabled={disabled} onClick={() => edit(detail)}>{t("Edit")}</button>{detail.executionMode !== "phases" ? <>{detail.execution ? <button type="button" disabled={disabled} onClick={() => void stopExecution(detail.execution!)}>{t("Stop execution")}</button> : null}<button type="button" disabled={disabled || detail.status === "done"} onClick={() => action(detail.status === "running" ? "pause" : "start")}>{detail.status === "running" ? <Pause size={14} /> : <Play size={14} />}{t(detail.status === "running" ? "Pause follow-up" : "Start timer")}</button><button className="todo-primary" type="button" disabled={disabled || !(detail.handlingAgentAvailable ?? detail.assigneeAvailable) || detail.status === "done"} onClick={() => action("run")}><Play size={14} />{t(detail.reviewerId ? "Open review with manager" : "Start with agent")}</button></> : null}<button type="button" disabled={disabled || !!anyHandoff(detail)} onClick={() => action("archive")}>{t("Archive")}</button></> : detail.status === "done" ? <><button type="button" disabled={disabled} onClick={() => edit(detail)}>{t("Edit")}</button><button type="button" className="todo-primary" disabled={disabled} onClick={() => edit(detail, true)}><Plus size={14} />{t("Add follow-up")}</button></> : <button type="button" disabled={disabled} onClick={() => action("restore")}>{t("Restore")}</button>}
                 {detail.executionMode !== "phases" && detail.assigneeId ? <button type="button" disabled={!detail.assigneeAvailable} onClick={() => { onClose(); onOpenSession(detail.assigneeId!); }}><MessageSquare size={14} />{t("Open conversation")}</button> : null}</div>
-              <h3>{t("Phases")}</h3><TaskPhases key={detail.id} phases={detail.phases} className="todo-phase-list">{phase => <li key={phase.id} data-phase-id={phase.id} data-targeted={phase.id === phaseId || undefined} tabIndex={-1} data-current={phase.startedAt != null}><label><input type="checkbox" checked={phase.completedAt != null} disabled={(detail.executionMode === "phases" ? !online || phaseBusy.has(`${detail.id}:${phase.id}`) || !!openDelegation(detail, phase.id) : disabled) || (detail.archived && detail.status !== "done") || (detail.executionMode !== "phases" && !!openDelegation(detail) && phase.completedAt == null && detail.phases.filter(value => value.completedAt == null).length === 1)} onChange={() => action(phase.completedAt != null ? "reopen" : "complete", { phaseId: phase.id })} /><span>{phase.title}{phase.completedAt != null ? <CompletionTime at={phase.completedAt} kind="phase" /> : null}{phase.notes ? <small>{phase.notes}</small> : null}</span></label><time title={t("Cumulative phase time")}>{taskDuration(phaseTime(phase, now))}</time>{detail.executionMode === "phases" ? phaseControls(detail, phase) : null}</li>}</TaskPhases>
-              <h3>{t("Documentation")}</h3><p className="todo-documentation">{detail.documentation || t("No documentation yet.")}</p>
-              {detail.delegations?.length ? <section aria-label={t("Delegation and acceptance")}><h3>{t("Delegation and acceptance")}</h3>{detail.delegations.map(entry => <details key={entry.id} open={entry.state === "review"}><summary>{snapshot.agents.find(agent => agent.id === entry.managerId)?.name || entry.managerId} → {snapshot.agents.find(agent => agent.id === entry.workerId)?.name || entry.workerId} · {t(entry.state === "review" ? "Awaiting manager review" : entry.state === "accepted" ? "Accepted by manager" : entry.state === "recalled" ? "Recalled by manager" : "Delegated work")}</summary><p className="todo-documentation">{entry.instructions}</p>{entry.acceptanceCriteria?.trim() ? <><h4>{t("Acceptance criteria")}</h4><p className="todo-documentation">{entry.acceptanceCriteria}</p></> : null}{entry.report ? <><h4>{t("Delivery report")}</h4><p className="todo-documentation">{entry.report}</p></> : null}{entry.review ? <p className="todo-documentation">{entry.review.notes}</p> : null}{entry.delivery && ["uncertain", "sending"].includes(entry.delivery.state) ? <p className="todo-error">{t("Delivery outcome uncertain. Check the conversation before retrying.")}</p> : null}</details>)}</section> : null}
+              <h3>{t("Phases")}</h3><TaskPhases key={detail.id} phases={detail.phases} className="todo-phase-list">{phase => <li key={phase.id} data-phase-id={phase.id} data-targeted={phase.id === phaseId || undefined} tabIndex={-1} data-current={phase.startedAt != null}><div className="todo-phase-main"><label><input type="checkbox" checked={phase.completedAt != null} disabled={(detail.executionMode === "phases" ? !online || phaseBusy.has(`${detail.id}:${phase.id}`) || !!openDelegation(detail, phase.id) : disabled) || (detail.archived && detail.status !== "done") || (detail.executionMode !== "phases" && !!openDelegation(detail) && phase.completedAt == null && detail.phases.filter(value => value.completedAt == null).length === 1)} onChange={() => action(phase.completedAt != null ? "reopen" : "complete", { phaseId: phase.id })} /><span>{phase.title}{phase.completedAt != null ? <CompletionTime at={phase.completedAt} kind="phase" /> : null}</span></label>{phase.notes ? <TaskMarkdown text={phase.notes} className="todo-markdown todo-phase-notes" /> : null}</div><time title={t("Cumulative phase time")}>{taskDuration(phaseTime(phase, now))}</time>{detail.executionMode === "phases" ? phaseControls(detail, phase) : null}</li>}</TaskPhases>
+              <h3>{t("Documentation")}</h3>{detail.documentation ? <TaskMarkdown text={detail.documentation} className="todo-markdown todo-documentation" /> : <p className="todo-documentation">{t("No documentation yet.")}</p>}
+              {detail.delegations?.length ? <section aria-label={t("Delegation and acceptance")}><h3>{t("Delegation and acceptance")}</h3>{detail.delegations.map(entry => <details key={entry.id} open={entry.state === "review"}><summary>{snapshot.agents.find(agent => agent.id === entry.managerId)?.name || entry.managerId} → {snapshot.agents.find(agent => agent.id === entry.workerId)?.name || entry.workerId} · {t(entry.state === "review" ? "Awaiting manager review" : entry.state === "accepted" ? "Accepted by manager" : entry.state === "recalled" ? "Recalled by manager" : "Delegated work")}</summary><TaskMarkdown text={entry.instructions} className="todo-markdown todo-documentation" />{entry.acceptanceCriteria?.trim() ? <><h4>{t("Acceptance criteria")}</h4><TaskMarkdown text={entry.acceptanceCriteria} className="todo-markdown todo-documentation" /></> : null}{entry.report ? <><h4>{t("Delivery report")}</h4><TaskMarkdown text={entry.report} className="todo-markdown todo-documentation" /></> : null}{entry.review?.notes ? <TaskMarkdown text={entry.review.notes} className="todo-markdown todo-documentation" /> : null}{entry.delivery && ["uncertain", "sending"].includes(entry.delivery.state) ? <p className="todo-error">{t("Delivery outcome uncertain. Check the conversation before retrying.")}</p> : null}</details>)}</section> : null}
               <details className="todo-history"><summary>{t("Activity history")}</summary>{detail.events?.slice().reverse().map((event, index) => <p key={index}><time>{new Date(event.at).toLocaleString()}</time> · {event.actor.name || "Office"}<br />{event.message}</p>)}</details>
             </article>}
           </> : <>

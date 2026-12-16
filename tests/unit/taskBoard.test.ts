@@ -310,25 +310,118 @@ it("opens the selected completed phase without changing task data", async () => 
   expect(f.call.mock.calls.every(([method]) => ["todo.list", "todo.get"].includes(method))).toBe(true);
 });
 
-it("shows automatic Owner and saves only watcher metadata, retaining unavailable watchers", async () => {
+it("collapses watchers behind a compact button, saves only watcher metadata, and retains unavailable watchers", async () => {
   const f = fixture(undefined, { ownerId: "alice", ownerName: "Alice", watcherIds: ["unavailable"] }, "todo");
-  const group = await screen.findByRole("group", { name: "Watchers" });
+  const trigger = await screen.findByRole("button", { name: /Watchers\s*2/ });
+  expect(trigger).toHaveAttribute("aria-expanded", "false");
+  expect(trigger).toHaveAttribute("aria-haspopup", "dialog");
+  expect(screen.queryByRole("group", { name: "Watchers" })).toBeNull();
+
+  fireEvent.click(trigger);
+  expect(trigger).toHaveAttribute("aria-expanded", "true");
+  const group = screen.getByRole("group", { name: "Watchers" });
   expect(within(group).getByRole("checkbox", { name: /Alice/ })).toBeDisabled();
   const unavailable = within(group).getByRole("checkbox", { name: /unavailable/ });
-  expect(unavailable).toBeChecked(); fireEvent.click(unavailable);
+  expect(unavailable).toBeChecked();
+  fireEvent.click(unavailable);
   fireEvent.click(within(group).getByRole("button", { name: "Save watchers" }));
   await waitFor(() => expect(f.call).toHaveBeenCalledWith("todo.edit", { id: "todo", revision: 4, watcherIds: [], requestId: expect.any(String) }));
+  await waitFor(() => expect(screen.queryByRole("group", { name: "Watchers" })).toBeNull());
+  expect(trigger).toHaveAttribute("aria-expanded", "false");
 });
-it("keeps watcher changes visible after a rejected save and uses the captured revision", async () => {
+it("keeps watcher popover and draft open after a rejected save and closes on Cancel, Escape, and outside click", async () => {
   const f = fixture(undefined, { ownerId: null, watcherIds: [] }, "todo");
-  const group = await screen.findByRole("group", { name: "Watchers" });
+  const trigger = await screen.findByRole("button", { name: /Watchers\s*0/ });
+  fireEvent.click(trigger);
+  const group = screen.getByRole("group", { name: "Watchers" });
   fireEvent.click(within(group).getByRole("checkbox", { name: "Alice" }));
   f.call.mockImplementation(async method => { if (method === "todo.edit") throw new GatewayResponseError({ code: "INVALID_REQUEST", message: "This to-do changed. Refresh it before saving" }); return method === "todo.list" ? { todos: [f.todo], total: 1, agents: [{ id: "alice", name: "Alice" }], departments: [], serverTime: Date.now() } : { todo: { ...f.todo, revision: 5 }, serverTime: Date.now() }; });
   fireEvent.click(within(group).getByRole("button", { name: "Save watchers" }));
   await screen.findByText(/This to-do changed/);
+  expect(screen.getByRole("group", { name: "Watchers" })).toBeInTheDocument();
   expect(within(group).getByRole("checkbox", { name: "Alice" })).toBeChecked();
   expect(within(group).getByRole("button", { name: "Save watchers" })).toBeEnabled();
   expect(f.call).toHaveBeenCalledWith("todo.edit", expect.objectContaining({ revision: 4, watcherIds: ["alice"] }));
+
+  // Cancel closes and discards unsaved draft
+  fireEvent.click(within(group).getByRole("button", { name: "Cancel" }));
+  expect(screen.queryByRole("group", { name: "Watchers" })).toBeNull();
+
+  // Reopen -> Escape closes only the popover, not the task board dialog
+  fireEvent.click(trigger);
+  expect(screen.getByRole("checkbox", { name: "Alice" })).not.toBeChecked();
+  fireEvent.keyDown(document, { key: "Escape" });
+  expect(screen.queryByRole("group", { name: "Watchers" })).toBeNull();
+  expect(f.props.onClose).not.toHaveBeenCalled();
+
+  // Reopen -> outside click closes the popover
+  fireEvent.click(trigger);
+  expect(screen.getByRole("group", { name: "Watchers" })).toBeInTheDocument();
+  fireEvent.mouseDown(screen.getByRole("heading", { name: "Release app" }));
+  expect(screen.queryByRole("group", { name: "Watchers" })).toBeNull();
+});
+
+it("renders Markdown with literal \\n support across detail fields while keeping phase notes outside checkbox label", async () => {
+  const f = fixture(undefined, {
+    documentation: "- Stage: **verify**\\n- Link: [Docs](https://example.com/docs)\\n- Keep `\\n`, $a \\neq b$, \\nu, and C:\\new\\n\\n| Key | Val |\\n| --- | --- |\\n| mode | gfm |",
+    phases: [
+      {
+        id: "plan",
+        title: "Plan release",
+        notes: "- Item 1\\n- Check [spec](https://example.com/spec)",
+        elapsedMs: 3000,
+        startedAt: null,
+        completedAt: null,
+      },
+    ],
+    delegations: [
+      {
+        id: "handoff",
+        managerId: "alice",
+        workerId: "bob",
+        state: "review",
+        instructions: "- Inst 1\\n- Inst 2",
+        acceptanceCriteria: "- Crit **green**",
+        report: "- Done: `ok`\\n- Next: ship",
+        review: { accepted: true, notes: "- Reviewed: **approved**" },
+      },
+    ],
+  }, "todo");
+
+  await screen.findByRole("heading", { name: "Release app" });
+
+  // Phase checkbox accessible name matches phase.title and notes live outside <label>
+  const phaseCheckbox = screen.getByRole("checkbox", { name: "Plan release" });
+  const phaseRow = phaseCheckbox.closest("li")!;
+  const phaseLink = within(phaseRow).getByRole("link", { name: "spec" });
+  expect(phaseLink.closest("label")).toBeNull();
+  expect(phaseLink).toHaveAttribute("target", "_blank");
+  expect(phaseLink).toHaveAttribute("rel", "noopener noreferrer");
+  expect(within(phaseRow).getAllByRole("listitem").map(li => li.textContent)).toEqual(["Item 1", "Check spec"]);
+  // Clicking the link inside phase.notes must not trigger phase completion
+  fireEvent.click(phaseLink);
+  expect(f.call.mock.calls.some(([method]) => method === "todo.complete")).toBe(false);
+
+  // Documentation renders GFM list, strong, table, external link, KaTeX, and preserves code/LaTeX/Windows path
+  const docHeading = screen.getByRole("heading", { name: "Documentation" });
+  const docContainer = docHeading.nextElementSibling as HTMLElement;
+  expect(within(docContainer).getByRole("link", { name: "Docs" })).toHaveAttribute("target", "_blank");
+  expect(within(docContainer).getByRole("link", { name: "Docs" })).toHaveAttribute("rel", "noopener noreferrer");
+  expect(docContainer.querySelector("strong")?.textContent).toBe("verify");
+  expect(docContainer.querySelector("table")).toBeTruthy();
+  expect(docContainer.querySelector(".katex")).toBeTruthy();
+  expect(docContainer.querySelector("code")?.textContent).toBe("\\n");
+  expect(docContainer.textContent).toContain("\\nu");
+  expect(docContainer.textContent).toContain("C:\\new");
+  expect(within(docContainer).getAllByRole("listitem").length).toBe(3);
+
+  // Delegation fields render Markdown + literal \n lists
+  const region = screen.getByRole("region", { name: "Delegation and acceptance" });
+  expect(within(region).getByText("Inst 1").closest("li")).toBeTruthy();
+  expect(within(region).getByText("Inst 2").closest("li")).toBeTruthy();
+  expect(within(region).getByText("green").tagName).toBe("STRONG");
+  expect(within(region).getByText("ok").tagName).toBe("CODE");
+  expect(within(region).getByText("approved").tagName).toBe("STRONG");
 });
 
 
