@@ -538,7 +538,7 @@ describe("single-write phase bookkeeping", () => {
     expect(f.create(start).elapsedMs).toBe(300);
     expect(f.todos.raw(task.id).phases[0].activity.turnId).toBe("turn");
     const finish = {actorId: "alice", phaseId, notes: "Verified output"};
-    expect(() => f.change(task.id, "complete", {...finish, notes: "x".repeat(3001)})).toThrow(/3000/);
+    expect(() => f.change(task.id, "complete", {...finish, notes: "x".repeat(801)})).toThrow(/800/);
     expect(() => f.change(task.id, "complete", {...finish, actorId: "bob"})).toThrow();
     expect(() => f.change(task.id, "complete", {...finish, revision: 0})).toThrow(/changed/);
     expect(f.todos.raw(task.id).revision).toBe(1);
@@ -576,4 +576,172 @@ it("keeps unknown continuation IDs and filters archived cards across rollover", 
   expect(f.todos.isTaskActive(task.id)).toBe(false);
   expect(f.todos.isTaskActive(crypto.randomUUID())).toBe(true);
   expect(f.todos.isTaskActive("../meta")).toBe(true);
+});
+
+describe("T1011 concise task card write limits, legacy compatibility, and review sync", () => {
+  it("enforces shared field limits on create, edit, delegate, submit, review, and complete", () => {
+    const f = fixture();
+    expect(() => f.create({ executionMode: "phases", ownerId: "alice", documentation: "d".repeat(1501), phases: [{ title: "P1" }] })).toThrow(/0–1500/);
+    expect(() => f.create({ executionMode: "phases", ownerId: "alice", phases: [{ title: "P1", notes: "n".repeat(801) }] })).toThrow(/0–800/);
+
+    const task = f.create({
+      executionMode: "phases",
+      ownerId: "alice",
+      documentation: "d".repeat(1500),
+      phases: [{ title: "P1", notes: "n".repeat(800), assigneeId: "alice" }],
+    });
+    const phaseId = task.phases[0].id;
+
+    expect(() => f.change(task.id, "edit", { actorId: "alice", appendPhases: [{ title: "P2", notes: "n".repeat(801) }] })).toThrow(/0–800/);
+    expect(() => f.change(task.id, "edit", { actorId: "alice", phasePatch: { id: phaseId, notes: "n".repeat(801) } })).toThrow(/0–800/);
+
+    expect(() => f.change(task.id, "delegate", { actorId: "alice", phaseId, assigneeId: "bob", instructions: "i".repeat(2001) })).toThrow(/1–2000/);
+    expect(() => f.change(task.id, "delegate", { actorId: "alice", phaseId, assigneeId: "bob", instructions: "ok", acceptanceCriteria: "a".repeat(801) })).toThrow(/0–800/);
+
+    const delegated = f.change(task.id, "delegate", {
+      actorId: "alice",
+      phaseId,
+      assigneeId: "bob",
+      instructions: "i".repeat(2000),
+      acceptanceCriteria: "a".repeat(800),
+    });
+    const handoffId = delegated.delegations.at(-1).id;
+
+    expect(() => f.change(task.id, "submit", { actorId: "bob", phaseId, handoffId, report: "r".repeat(2001) })).toThrow(/1–2000/);
+    f.change(task.id, "submit", { actorId: "bob", phaseId, handoffId, report: "r".repeat(2000) });
+
+    expect(() => f.change(task.id, "review", { actorId: "alice", phaseId, handoffId, accept: true, notes: "v".repeat(801) })).toThrow(/1–800/);
+    const reviewed = f.change(task.id, "review", { actorId: "alice", phaseId, handoffId, accept: true, notes: "v".repeat(800) });
+    expect(reviewed.phases[0].status).toBe("done");
+    expect(reviewed.phases[0].notes).toBe("v".repeat(800));
+  });
+
+  it("preserves legacy oversized documentation and phase.notes on unchanged edits and restorePhase <= 3000", () => {
+    const f = fixture();
+    const longDoc = "D".repeat(4500);
+    const longNotes = "N".repeat(2500);
+    const id = crypto.randomUUID();
+    const p1 = crypto.randomUUID();
+    const p2 = crypto.randomUUID();
+    writeFileSync(path.join(f.directory, "todos", `${id}.json`), JSON.stringify({
+      version: 1,
+      executionMode: "phases",
+      id,
+      code: "T90",
+      revision: 1,
+      priority: null,
+      title: "Legacy phase card",
+      documentation: longDoc,
+      departmentId: null,
+      departmentName: "Open Workspace",
+      assigneeId: null,
+      assigneeName: null,
+      ownerId: "alice",
+      ownerName: "Alice",
+      status: "queued",
+      archived: false,
+      completedAt: null,
+      acceptanceManagerId: null,
+      createdAt: 1000,
+      updatedAt: 1000,
+      events: [],
+      phases: [
+        { id: p1, title: "Keep", notes: longNotes, assigneeId: "alice", assigneeName: "Alice", acceptanceManagerId: "alice", status: "queued", elapsedMs: 0, startedAt: null, completedAt: null },
+        { id: p2, title: "Removable", notes: longNotes, assigneeId: null, assigneeName: null, acceptanceManagerId: null, status: "queued", elapsedMs: 0, startedAt: null, completedAt: null },
+      ],
+    }));
+
+    const reloaded = new OfficeTodos(f.directory, f.deps);
+    expect(reloaded.get({ id }).todo.documentation).toBe(longDoc);
+
+    // Passing back identical legacy documentation and phase.notes, or omitting them, succeeds.
+    const sameDocAndNotes = reloaded.change({
+      id,
+      revision: reloaded.raw(id).revision,
+      actorId: "alice",
+      title: "Renamed legacy card",
+      documentation: longDoc,
+      phases: [
+        { id: p1, title: "Keep renamed", notes: longNotes, assigneeId: "alice", acceptanceManagerId: "alice" },
+        { id: p2, title: "Removable", assigneeId: null, acceptanceManagerId: null },
+      ],
+    }, "edit").todo;
+    expect(sameDocAndNotes.documentation).toBe(longDoc);
+    expect(sameDocAndNotes.phases[0].notes).toBe(longNotes);
+    expect(sameDocAndNotes.phases[1].notes).toBe(longNotes);
+
+    // phasePatch touching only title preserves legacy oversized notes.
+    const patchedTitle = reloaded.change({
+      id,
+      revision: reloaded.raw(id).revision,
+      actorId: "alice",
+      phasePatch: { id: p1, title: "Keep patched" },
+    }, "edit").todo;
+    expect(patchedTitle.phases[0].notes).toBe(longNotes);
+
+    // Modifying legacy documentation or phase.notes to a new oversized value still fails.
+    expect(() => reloaded.change({ id, revision: reloaded.raw(id).revision, actorId: "alice", documentation: `${longDoc}!` }, "edit")).toThrow(/0–1500/);
+    expect(() => reloaded.change({ id, revision: reloaded.raw(id).revision, actorId: "alice", phasePatch: { id: p1, notes: `${longNotes}!` } }, "edit")).toThrow(/0–800/);
+
+    // Removing and restoring a legacy phase with 2500-char notes succeeds (restorePhase keeps 3000 limit).
+    const snapshotPhase = structuredClone(reloaded.raw(id).phases[1]);
+    reloaded.change({
+      id,
+      revision: reloaded.raw(id).revision,
+      actorId: "alice",
+      phases: [{ id: p1, title: "Keep patched", assigneeId: "alice", acceptanceManagerId: "alice" }],
+      removedPhaseIds: [p2],
+    }, "edit");
+    const restored = reloaded.change({
+      id,
+      revision: reloaded.raw(id).revision,
+      actorId: "alice",
+      restorePhase: { index: 1, phase: snapshotPhase },
+    }, "edit").todo;
+    expect(restored.phases[1].notes).toBe(longNotes);
+  });
+
+  it("syncs review.notes to phase.notes only on final phase acceptance and clips review event summaries to <=240 chars", () => {
+    const f = fixture();
+    f.agents.push({ id: "carol", name: "Carol", projectId: "alpha" });
+    const task = f.create({
+      executionMode: "phases",
+      ownerId: "alice",
+      phases: [{ title: "Deliver", notes: "Initial phase note", assigneeId: "alice" }],
+    });
+    const phaseId = task.phases[0].id;
+
+    // Nested delegation: alice -> bob -> carol
+    const d1 = f.change(task.id, "delegate", { actorId: "alice", phaseId, assigneeId: "bob", instructions: "Lead delivery" }).delegations.at(-1).id;
+    const d2 = f.change(task.id, "delegate", { actorId: "bob", phaseId, assigneeId: "carol", instructions: "Implement" }).delegations.at(-1).id;
+    f.change(task.id, "submit", { actorId: "carol", phaseId, handoffId: d2, report: "Draft ready" });
+
+    // Return (accept: false) does not overwrite phase.notes and clips event summary to <=240 chars.
+    const longReturnNotes = `Return feedback: ${"R".repeat(350)}`;
+    const returned = f.change(task.id, "review", { actorId: "bob", phaseId, handoffId: d2, accept: false, notes: longReturnNotes });
+    expect(returned.phases[0].notes).toBe("Initial phase note");
+    expect(returned.delegations.find((d: { id: string }) => d.id === d2).review.notes).toBe(longReturnNotes);
+    const returnEventMsg = returned.events.at(-1).message as string;
+    const returnSummary = returnEventMsg.slice(`Manager returned phase Deliver: `.length);
+    expect(returnSummary.length).toBeLessThanOrEqual(240);
+    expect(returnSummary.endsWith("…")).toBe(true);
+
+    // Nested accept (parent delegation d1 still open) does not overwrite phase.notes or close phase.
+    f.change(task.id, "submit", { actorId: "carol", phaseId, handoffId: d2, report: "Fixed draft" });
+    const nestedAccept = f.change(task.id, "review", { actorId: "bob", phaseId, handoffId: d2, accept: true, notes: "Nested check passed" });
+    expect(nestedAccept.phases[0].status).toBe("paused");
+    expect(nestedAccept.phases[0].notes).toBe("Initial phase note");
+
+    // Final accept closes phase, syncs full review.notes into phase.notes, keeps entry.review.notes intact, and clips event summary <= 240.
+    f.change(task.id, "submit", { actorId: "bob", phaseId, handoffId: d1, report: "Ready for final acceptance" });
+    const longFinalNotes = `Final acceptance: ${"A".repeat(400)}`;
+    const finalAccept = f.change(task.id, "review", { actorId: "alice", phaseId, handoffId: d1, accept: true, notes: longFinalNotes });
+    expect(finalAccept.phases[0].status).toBe("done");
+    expect(finalAccept.phases[0].notes).toBe(longFinalNotes);
+    expect(finalAccept.delegations.find((d: { id: string }) => d.id === d1).review.notes).toBe(longFinalNotes);
+    const finalEventMsg = finalAccept.events.at(-1).message as string;
+    const finalSummary = finalEventMsg.slice(`Manager accepted phase Deliver: `.length);
+    expect(finalSummary.length).toBeLessThanOrEqual(240);
+    expect(finalSummary.endsWith("…")).toBe(true);
+  });
 });

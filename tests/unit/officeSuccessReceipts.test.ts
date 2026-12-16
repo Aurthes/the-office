@@ -17,9 +17,9 @@ for (const backend of ["codex", "antigravity"]) {
 
   it(backend + " preserves authority and recovers the end of active and closed submissions", async () => {
     const replyContext = { questions: [{ id: "origin", summary: "private source" }] };
-    const report = "a".repeat(5992) + "END_LINK";
+    const report = "a".repeat(1992) + "END_LINK";
     const phase = { id: "p", title: "Check", status: "review", reviewerId: "manager", handlingAgentId: "manager",
-      assigneeId: "worker", acceptanceManagerId: "owner", notes: "x".repeat(3000), handoffId: "h" };
+      assigneeId: "worker", acceptanceManagerId: "owner", notes: "x".repeat(800), handoffId: "h" };
     const handoff = { id: "h", managerId: "manager", workerId: "worker", phaseId: "p", state: "review", report, replyContext };
     const raw = { todo: { id: "t", code: "T12", title: "Task", revision: 8, replyContext, documentation: "spec",
       phases: [phase], delegations: [handoff, { ...handoff, id: "previous", state: "accepted" }] } };
@@ -31,14 +31,16 @@ for (const backend of ["codex", "antigravity"]) {
       delegations: [{ id: "h", managerId: "manager", workerId: "worker", state: "review" }] });
     expect(JSON.stringify(brief)).not.toMatch(/END_LINK|private source|previous/);
     const normal = await get({});
-    expect(normal.delegations[0].reportTruncated).toBe(true);
+    expect(normal.delegations[0].report).toBe(report);
+    const unscopedHistory = await get({ includeHistory: true });
+    expect(unscopedHistory.delegations[0].reportTruncated).toBe(true);
     const scoped = await get({ phaseId: "p" });
     expect(scoped.documentation).toBe("spec");
     expect(scoped.delegations[0].report).toBe(report);
     const history = await get({ phaseId: "p", includeHistory: true });
     expect(history.delegations[1]).toMatchObject({ id: "previous", report });
     expect(history.phases[0].notes).toBe(phase.notes);
-    expect(JSON.stringify([normal, scoped, history])).not.toContain("private source");
+    expect(JSON.stringify([normal, unscopedHistory, scoped, history])).not.toContain("private source");
     expect(raw).toEqual(before);
   });
 

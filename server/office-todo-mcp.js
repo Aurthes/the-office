@@ -6,8 +6,15 @@ const { performance } = require("node:perf_hooks");
 const crypto = require("node:crypto");
 const { candidateMutation, createMcpReporter, bytes, digest, component } = require("./office-management-measurements");
 const { compactCompanyContext } = require("./office-company");
+const { TASK_FIELD_LIMITS } = require("./office-task-authoring");
+const { bookkeeping } = require("./office-todo-progress");
 const { WebSocket } = require("ws");
 const nullableString = description => ({ type: "string", nullable: true, ...(description ? { description } : {}) });
+const phaseNotesProperty = {
+  type: "string",
+  maxLength: TASK_FIELD_LIMITS.phaseNotes,
+  description: "Clear, dense bullets (readable, no filler or prose paragraphs): brief outcome or blockers. Skip status-mirror edits.",
+};
 const properties = {
   id: { type: "string" },
   revision: { type: "integer" },
@@ -19,7 +26,11 @@ const properties = {
   name: { type: "string" },
   templateId: nullableString(),
   title: { type: "string" },
-  documentation: { type: "string" },
+  documentation: {
+    type: "string",
+    maxLength: TASK_FIELD_LIMITS.documentation,
+    description: "Clear, dense bullets (readable, no filler or prose paragraphs): goal, scope, constraints. Put long plans/logs in files and link.",
+  },
   allDepartments: { type: "boolean" },
   priority: { type: "integer", nullable: true, minimum: 1, maximum: 999 },
   watcherIds: { type: "array", items: { type: "string" } },
@@ -31,14 +42,14 @@ const properties = {
   phases: {
     type: "array",
     items: { type: "object", properties: {
-      id: { type: "string" }, title: { type: "string" }, notes: { type: "string" },
+      id: { type: "string" }, title: { type: "string" }, notes: phaseNotesProperty,
       assigneeId: nullableString(), acceptanceManagerId: nullableString(),
     }, required: ["title"] },
   },
   appendPhases: {
     type: "array", minItems: 1, maxItems: 20,
     items: { type: "object", properties: {
-      title: { type: "string" }, notes: { type: "string" },
+      title: { type: "string" }, notes: phaseNotesProperty,
       assigneeId: nullableString(), acceptanceManagerId: nullableString(),
     }, required: ["title"] },
   },
@@ -46,7 +57,7 @@ const properties = {
   phasePatch: {
     type: "object",
     properties: {
-      id: { type: "string" }, title: { type: "string" }, notes: { type: "string" },
+      id: { type: "string" }, title: { type: "string" }, notes: phaseNotesProperty,
       assigneeId: nullableString(), acceptanceManagerId: nullableString(),
     }, required: ["id"],
   },
@@ -59,11 +70,11 @@ const properties = {
   query: { type: "string" },
   offset: { type: "integer" },
   limit: { type: "integer", maximum: 25 },
-  instructions: { type: "string", minLength: 1, maxLength: 6000, description: "Say what you need and why, only firm limits, cite shared context on the card. The executor chooses implementation." },
-  acceptanceCriteria: { type: "string", maxLength: 3000, description: "Optional additional observable result. Keep test steps on the card." },
-  report: { type: "string", minLength: 1, maxLength: 6000, description: "Result, material limits and evidence link for the requester. Keep status headings on the card. Follow up with new facts only." },
+  instructions: { type: "string", minLength: 1, maxLength: TASK_FIELD_LIMITS.instructions, description: "Clear, dense bullets (readable, no filler or prose paragraphs): incremental scope & firm limits. Cite card doc, do not repeat it; executor chooses implementation." },
+  acceptanceCriteria: { type: "string", maxLength: TASK_FIELD_LIMITS.acceptanceCriteria, description: "Optional observable checks as clear, dense bullets (readable, no filler or prose paragraphs). Link long test steps." },
+  report: { type: "string", minLength: 1, maxLength: TASK_FIELD_LIMITS.report, description: "Conclusion first as clear, dense bullets (readable, no filler or prose paragraphs) with evidence links and material limits. Follow up with new facts only." },
   accept: { type: "boolean" },
-  notes: { type: "string", minLength: 1, maxLength: 6000, description: "Verification conclusion and evidence link or remaining gap." },
+  notes: { type: "string", minLength: 1, maxLength: TASK_FIELD_LIMITS.reviewNotes, description: "Clear, dense bullets (readable, no filler or prose paragraphs): verification conclusion, evidence link or remaining gap." },
 };
 const definitions = [
   ["organization", "Read reporting lines.", ["actorId", "departmentId", "allDepartments"], ["actorId"]],
@@ -87,7 +98,12 @@ properties.urgency = { type: "string", enum: ["normal", "urgent"] };
 properties.urgentReason = { type: "string", maxLength: 500 };
 for (const definition of definitions) if (["delegate", "submit", "review"].includes(definition[0])) definition[2].push("urgency", "urgentReason");
 const editPhasesProperty = { ...properties.phases, description: "Complete plan; keep IDs unless in removedPhaseIds (prefer phasePatch)." };
-const completeNotes = { type: "string", minLength: 1, maxLength: 3000 };
+const completeNotes = {
+  type: "string",
+  minLength: 1,
+  maxLength: TASK_FIELD_LIMITS.phaseNotes,
+  description: "Clear, dense bullets (readable, no filler or prose paragraphs): brief verified outcome and evidence links.",
+};
 const tools = definitions.map(([name, description, keys, required]) => ({ name: `todo_${name}`, description, annotations: { readOnlyHint: ["list", "get", "organization"].includes(name) }, inputSchema: { type: "object", properties: Object.fromEntries(keys.map(key => [key, name === "complete" && key === "notes" ? completeNotes : name === "edit" && key === "status" ? { type: "string", enum: ["running", "paused"] } : name === "edit" && key === "phases" ? editPhasesProperty : properties[key]])), required } }));
 tools.push({ name: "todo_department_assets", description: "Read department assets.", annotations: { readOnlyHint: true }, inputSchema: { type: "object", properties: {
   actorId: properties.actorId, departmentId: { type: "string" }, assetId: { type: "string" }, kind: { type: "string", enum: ["guideline", "workflow", "tool"] }, query: { type: "string" }, offset: { type: "integer" }, limit: { type: "integer", maximum: 25 },
@@ -417,12 +433,12 @@ function compactDeliveryStatus(result) {
   return out;
 }
 
-const DEFAULT_DOC_MAX_CHARS = 8000;
-const DEFAULT_FIELD_MAX_CHARS = 4000;
-const HISTORY_DOC_MAX_CHARS = 12000;
-const HISTORY_FIELD_MAX_CHARS = 2000;
-const HISTORY_MAX_EVENTS = 20;
-const HISTORY_MAX_DELEGATIONS = 10;
+const DEFAULT_DOC_MAX_CHARS = 2000;
+const DEFAULT_FIELD_MAX_CHARS = 2000;
+const HISTORY_DOC_MAX_CHARS = 3000;
+const HISTORY_FIELD_MAX_CHARS = 1000;
+const HISTORY_MAX_EVENTS = 15;
+const HISTORY_MAX_DELEGATIONS = 8;
 
 function clipText(value, maxChars) {
   return `${value.slice(0, maxChars)}…`;
@@ -447,16 +463,26 @@ function boundPhase(phase, maxNotesChars) {
 function boundDelegation(entry, maxFieldChars) {
   if (!entry || typeof entry !== "object") return entry;
   const clipInstructions = typeof entry.instructions === "string" && entry.instructions.length > maxFieldChars;
+  const clipAcceptance = typeof entry.acceptanceCriteria === "string" && entry.acceptanceCriteria.length > maxFieldChars;
   const clipReport = typeof entry.report === "string" && entry.report.length > maxFieldChars;
+  const clipReviewNotes = entry.review && typeof entry.review === "object"
+    && typeof entry.review.notes === "string" && entry.review.notes.length > maxFieldChars;
   const out = { ...entry };
   delete out.replyContext;
   if (clipInstructions) {
     out.instructions = clipText(entry.instructions, maxFieldChars);
     out.instructionsTruncated = true;
   }
+  if (clipAcceptance) {
+    out.acceptanceCriteria = clipText(entry.acceptanceCriteria, maxFieldChars);
+    out.acceptanceCriteriaTruncated = true;
+  }
   if (clipReport) {
     out.report = clipText(entry.report, maxFieldChars);
     out.reportTruncated = true;
+  }
+  if (clipReviewNotes) {
+    out.review = { ...entry.review, notes: clipText(entry.review.notes, maxFieldChars), notesTruncated: true };
   }
   return out;
 }
@@ -526,21 +552,21 @@ function modelResult(name, args, result) {
       }, serverTime: result.serverTime };
     }
     // Source links remain on the stored card. Never echo nested conversation
-    // context to the model. A scoped read fits a complete 6k submission.
+    // context to the model. A scoped read fits a complete submission.
     const details = { ...todo };
     delete details.replyContext;
     if (args?.includeHistory) {
       applyDocBound(details, HISTORY_DOC_MAX_CHARS);
       if (Array.isArray(todo.events)) {
-        if (todo.events.length > HISTORY_MAX_EVENTS) {
-          details.events = todo.events.slice(-HISTORY_MAX_EVENTS);
-          details.eventsOmitted = todo.events.length - HISTORY_MAX_EVENTS;
-        } else {
-          details.events = todo.events.slice();
-        }
+        const filtered = todo.events.filter(e => !bookkeeping(e?.message));
+        const kept = filtered.length > HISTORY_MAX_EVENTS ? filtered.slice(-HISTORY_MAX_EVENTS) : filtered;
+        details.events = kept;
+        const omitted = todo.events.length - kept.length;
+        if (omitted > 0) details.eventsOmitted = omitted;
       }
       if (Array.isArray(todo.phases)) {
-        details.phases = todo.phases.map(p => boundPhase(p, p.id === targetPhaseId ? completeNotes.maxLength : HISTORY_FIELD_MAX_CHARS));
+        const targetPhaseLimit = Math.max(completeNotes.maxLength, HISTORY_FIELD_MAX_CHARS);
+        details.phases = todo.phases.map(p => boundPhase(p, p.id === targetPhaseId ? targetPhaseLimit : HISTORY_FIELD_MAX_CHARS));
       }
       if (Array.isArray(todo.delegations)) {
         const scoped = targetPhaseId ? todo.delegations.filter(e => e && e.phaseId === targetPhaseId) : todo.delegations;

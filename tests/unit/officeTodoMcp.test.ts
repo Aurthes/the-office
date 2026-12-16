@@ -16,21 +16,45 @@ it("exposes bounded append independently from total plan length", () => {
   expect(edit.inputSchema.properties.appendPhases.items.properties).not.toHaveProperty("id");
   expect(edit.inputSchema.properties.phases).not.toHaveProperty("maxItems");
 });
-it("guides colleague-style handoffs without changing delegation or submission schemas", () => {
+it("guides colleague-style handoffs and aligns MCP schema limits with shared TASK_FIELD_LIMITS", () => {
   const { tools } = createRequire(import.meta.url)("../../server/office-todo-mcp.js");
+  const { TASK_FIELD_LIMITS } = createRequire(import.meta.url)("../../server/office-task-authoring.js");
+  const create = tools.find((tool: { name: string }) => tool.name === "todo_create");
+  const edit = tools.find((tool: { name: string }) => tool.name === "todo_edit");
+  const complete = tools.find((tool: { name: string }) => tool.name === "todo_complete");
   const delegate = tools.find((tool: { name: string }) => tool.name === "todo_delegate");
   const submit = tools.find((tool: { name: string }) => tool.name === "todo_submit");
   const review = tools.find((tool: { name: string }) => tool.name === "todo_review");
   expect(delegate.description).toContain("phaseId for phases");
   expect(submit.description).toContain("Include active handoffId or submit to acceptance manager");
   expect(review.description).toContain("exact handoffId");
-  expect(review.inputSchema.properties.notes.description).toContain("Verification conclusion");
+  expect(create.inputSchema.properties.documentation).toMatchObject({ type: "string", maxLength: TASK_FIELD_LIMITS.documentation });
+  expect(edit.inputSchema.properties.documentation).toMatchObject({ type: "string", maxLength: TASK_FIELD_LIMITS.documentation });
+  expect(create.inputSchema.properties.phases.items.properties.notes).toMatchObject({ type: "string", maxLength: TASK_FIELD_LIMITS.phaseNotes });
+  expect(edit.inputSchema.properties.phases.items.properties.notes).toMatchObject({ type: "string", maxLength: TASK_FIELD_LIMITS.phaseNotes });
+  expect(edit.inputSchema.properties.appendPhases.items.properties.notes).toMatchObject({ type: "string", maxLength: TASK_FIELD_LIMITS.phaseNotes });
+  expect(edit.inputSchema.properties.phasePatch.properties.notes).toMatchObject({ type: "string", maxLength: TASK_FIELD_LIMITS.phaseNotes });
+  expect(complete.inputSchema.properties.notes).toMatchObject({ type: "string", minLength: 1, maxLength: TASK_FIELD_LIMITS.phaseNotes });
+  expect(review.inputSchema.properties.notes).toMatchObject({ type: "string", minLength: 1, maxLength: TASK_FIELD_LIMITS.reviewNotes });
+  expect(review.inputSchema.properties.notes.description).toMatch(/verification conclusion/i);
   expect(review.inputSchema.properties.notes.description).toContain("evidence link");
-  expect(delegate.inputSchema.properties.instructions).toMatchObject({ minLength: 1, maxLength: 6000, description: expect.stringContaining("executor chooses implementation") });
-  expect(delegate.inputSchema.properties.instructions.description).toContain("cite shared context");
-  expect(delegate.inputSchema.properties.acceptanceCriteria).toMatchObject({ type: "string", maxLength: 3000, description: expect.stringContaining("Optional additional") });
+  expect(delegate.inputSchema.properties.instructions).toMatchObject({ minLength: 1, maxLength: TASK_FIELD_LIMITS.instructions, description: expect.stringContaining("executor chooses implementation") });
+  expect(delegate.inputSchema.properties.instructions.description).toMatch(/Cite card doc/i);
+  expect(delegate.inputSchema.properties.acceptanceCriteria).toMatchObject({ type: "string", maxLength: TASK_FIELD_LIMITS.acceptanceCriteria, description: expect.stringContaining("Optional observable") });
   expect(delegate.inputSchema.properties.acceptanceCriteria).not.toHaveProperty("minLength");
-  expect(submit.inputSchema.properties.report).toMatchObject({ minLength: 1, maxLength: 6000, description: expect.stringContaining("new facts only") });
+  expect(submit.inputSchema.properties.report).toMatchObject({ minLength: 1, maxLength: TASK_FIELD_LIMITS.report, description: expect.stringContaining("new facts only") });
+  for (const desc of [
+    create.inputSchema.properties.documentation.description,
+    create.inputSchema.properties.phases.items.properties.notes.description,
+    complete.inputSchema.properties.notes.description,
+    delegate.inputSchema.properties.instructions.description,
+    delegate.inputSchema.properties.acceptanceCriteria.description,
+    submit.inputSchema.properties.report.description,
+    review.inputSchema.properties.notes.description,
+  ]) {
+    expect(desc).toMatch(/clear, dense bullets/i);
+    expect(desc).toMatch(/no .*prose paragraphs/i);
+  }
   expect(delegate.inputSchema.required).toEqual(["id", "revision", "actorId", "assigneeId", "instructions", "requestId"]);
   expect(submit.inputSchema.required).toEqual(["id", "revision", "actorId", "report", "requestId"]);
 });
@@ -116,8 +140,8 @@ describe("compact model-facing Office information", () => {
         fullReplies.push(result); reply(ws, frame, result);
       } catch (error) { ws.send(JSON.stringify({ type: "res", id: frame.id, ok: false, error: { message: String(error) } })); }
     });
-    const call = await mcp(f.url), documentation = "Scope and restrictions. ".repeat(300).trim();
-    let result = await call("todo_create", { actorId: "alice", assigneeId: "alice", requestId: "compact-create", title: "Implement one change", documentation, phases: [{ title: "Implement", notes: "Plan detail. ".repeat(100) }, { title: "Acceptance" }] });
+    const call = await mcp(f.url), documentation = "Scope and restrictions. ".repeat(60).trim();
+    let result = await call("todo_create", { actorId: "alice", assigneeId: "alice", requestId: "compact-create", title: "Implement one change", documentation, phases: [{ title: "Implement", notes: "Plan detail. ".repeat(60) }, { title: "Acceptance" }] });
     const id = result.todo.id, phaseIds = result.todo.phases.map((p: { id: string }) => p.id);
     expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThan(Buffer.byteLength(JSON.stringify(fullReplies[0])) * 0.15);
     expect(result.todo).not.toHaveProperty("documentation"); expect(result.todo).not.toHaveProperty("events");
@@ -638,11 +662,11 @@ it.each(["codex", "antigravity"])("gives %s a conversational brief and preserves
   const { handle } = createRequire(import.meta.url)("../../server/office-todo-mcp.js");
   const catalog = await handle({ method: "tools/list" }, { backend, verify: null });
   const brief = catalog.tools.find((tool: { name: string }) => tool.name === "todo_delegate").inputSchema.properties;
-  expect(brief.instructions.description).toMatch(/what you need.*why.*only firm limits.*context on the card/);
-  expect(brief.acceptanceCriteria.description).toMatch(/observable result.*test steps on the card/);
+  expect(brief.instructions.description).toMatch(/clear, dense bullets.*incremental scope.*firm limits.*Cite card doc/i);
+  expect(brief.acceptanceCriteria.description).toMatch(/observable checks.*clear, dense bullets/i);
   const field = (name: string, key: string) => catalog.tools.find((tool: { name: string }) => tool.name === name).inputSchema.properties[key].description;
   expect(field("session_send", "message")).toMatch(/Bundle related inputs.*link details.*Do not resend assignments or reports/);
-  expect(field("todo_submit", "report")).toMatch(/Result.*material limits.*evidence link.*requester.*status headings.*on the card/);
+  expect(field("todo_submit", "report")).toMatch(/Conclusion first.*clear, dense bullets.*evidence links.*material limits/i);
   for (const state of ["uncertain", "failed"]) {
     const call = async () => ({ todo: { id: "task", delegations: [{ id: "h", workerId: "bob", state: "working", delivery: { state } }] } });
     const reply = await handle({ method: "tools/call", params: { name: "todo_delegate", arguments: { assigneeId: "bob" } } }, { backend, call });
@@ -874,13 +898,14 @@ describe("R2-C compact todo_* MCP mutation receipts", () => {
       });
     }
     expect(pruned.todo.phases[5]).toEqual(phases[5]);
-    expect(full.todo.events).toEqual(raw10Phase.todo.events);
+    expect(full.todo.events).toEqual(raw10Phase.todo.events.slice(-15));
+    expect(full.todo.eventsOmitted).toBe(5);
     expect(full.todo.phases).toEqual(raw10Phase.todo.phases);
     expect(full.todo.delegations).toHaveLength(6);
     for (let i = 0; i < 5; i += 1) {
-      expect(full.todo.delegations[i].instructions).toBe(`${delegations[i].instructions.slice(0, 2000)}…`);
+      expect(full.todo.delegations[i].instructions).toBe(`${delegations[i].instructions.slice(0, 1000)}…`);
       expect(full.todo.delegations[i].instructionsTruncated).toBe(true);
-      expect(full.todo.delegations[i].report).toBe(`${delegations[i].report!.slice(0, 2000)}…`);
+      expect(full.todo.delegations[i].report).toBe(`${delegations[i].report!.slice(0, 1000)}…`);
       expect(full.todo.delegations[i].reportTruncated).toBe(true);
     }
     expect(full.todo.delegations[5]).toEqual(delegations[5]);

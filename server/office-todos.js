@@ -7,9 +7,13 @@ const crypto = require("node:crypto");
 const { isDeepStrictEqual } = require("node:util");
 const { taskReplyContext } = require("./office-reply-context");
 const { taskTracking, bookkeeping } = require("./office-todo-progress");
+const { TASK_FIELD_LIMITS } = require("./office-task-authoring");
 const uuid = () => crypto.randomUUID();
 const DEFAULT_MAX_HOT_ARCHIVED = 200;
-const MAX_DOCUMENTATION_LENGTH = 8000;
+const MAX_DOCUMENTATION_LENGTH = TASK_FIELD_LIMITS.documentation;
+const reviewEventSummary = value => value.length > TASK_FIELD_LIMITS.reviewEventNotesSummary
+  ? `${value.slice(0, TASK_FIELD_LIMITS.reviewEventNotesSummary - 1)}…`
+  : value;
 const UUID_JSON_RE = /^[a-f0-9-]{36}\.json$/;
 const taskCodeNumber = code => typeof code === "string" && /^T[1-9]\d*$/.test(code) && Number.isSafeInteger(Number(code.slice(1))) ? Number(code.slice(1)) : 0;
 const parseMaxHotArchived = value => {
@@ -254,7 +258,10 @@ class OfficeTodos {
       if (mode && old && old.completedAt != null && (assigneeId !== old.assigneeId || phase.acceptanceManagerId !== undefined && phase.acceptanceManagerId !== old.acceptanceManagerId)) throw new Error("Reopen the phase before changing its recorded assignment");
       if (phase.acceptanceManagerId !== undefined && (!mode || phase.acceptanceManagerId !== null && (typeof phase.acceptanceManagerId !== "string" ||
         !this.agents().some(a => a.id === phase.acceptanceManagerId && !a.archived) && phase.acceptanceManagerId !== old?.acceptanceManagerId))) throw new Error("Choose an existing phase acceptance manager or Unassigned");
-      return { ...(old || {}), ...(mode && phase.acceptanceManagerId !== undefined ? { acceptanceManagerId: phase.acceptanceManagerId } : {}), ...(mode ? { ...(assigneeId !== undefined ? { assigneeId, assigneeName: agent?.name || old?.assigneeName || null } : {}), status: old?.status || (old?.completedAt != null ? "done" : "queued") } : {}), id, title: text(phase.title, "Phase title", 160), notes: text(phase.notes ?? old?.notes ?? "", "Phase notes", 3000, true),
+      const notes = old && (phase.notes === undefined || phase.notes === old.notes)
+        ? (old.notes ?? "")
+        : text(phase.notes ?? "", "Phase notes", TASK_FIELD_LIMITS.phaseNotes, true);
+      return { ...(old || {}), ...(mode && phase.acceptanceManagerId !== undefined ? { acceptanceManagerId: phase.acceptanceManagerId } : {}), ...(mode ? { ...(assigneeId !== undefined ? { assigneeId, assigneeName: agent?.name || old?.assigneeName || null } : {}), status: old?.status || (old?.completedAt != null ? "done" : "queued") } : {}), id, title: text(phase.title, "Phase title", 160), notes,
         elapsedMs: old?.elapsedMs || 0, startedAt: old?.startedAt ?? null, completedAt: old?.completedAt ?? null };
     });
   }
@@ -305,7 +312,7 @@ class OfficeTodos {
       || Object.keys(p).some(k => ![...keys, "acceptanceManagerId"].includes(k)) || p.acceptanceManagerId !== undefined && p.acceptanceManagerId !== null && typeof p.acceptanceManagerId !== "string" || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(p.id || "") || p.status !== "queued" || p.elapsedMs !== 0 || p.startedAt !== null || p.completedAt !== null
       || !(p.assigneeId === null && p.assigneeName === null || typeof p.assigneeId === "string" && typeof p.assigneeName === "string" && this.agents().some(a => a.id === p.assigneeId))
       || !Number.isInteger(recovery.index) || recovery.index < 0 || recovery.index > previous.phases.length) throw new Error("Restore the exact queued, zero-time, unstarted original phase and its position");
-    text(p.title, "Phase title", 160); text(p.notes, "Phase notes", 3000, true);
+    text(p.title, "Phase title", 160); text(p.notes, "Phase notes", TASK_FIELD_LIMITS.legacyRestorePhaseNotes, true);
     if (previous.phases.some(phase => phase.id === p.id)) throw new Error("This phase already exists; no duplicate was restored");
     if ((previous.delegations || []).some(e => e.phaseId === p.id)) throw new Error("Cannot restore a phase with execution or handoff history");
     const deleted = [...previous.events].reverse().find(e => e.removedPhase?.phase.id === p.id || !e.removedPhase && e.message === `Removed phase: ${p.title} (0s)`);
@@ -562,7 +569,7 @@ class OfficeTodos {
     if (action === "edit") {
       if (input.priority !== undefined) row.priority = priorityValue(input.priority);
       if (input.title !== undefined) row.title = text(input.title, "To-do title", 200);
-      if (input.documentation !== undefined) row.documentation = text(input.documentation, "Documentation", MAX_DOCUMENTATION_LENGTH, true);
+      if (input.documentation !== undefined && input.documentation !== row.documentation) row.documentation = text(input.documentation, "Documentation", MAX_DOCUMENTATION_LENGTH, true);
       Object.assign(row, this.references(input, row));
       if (input.phases !== undefined) {
         const next = this.plan(input.phases, row.phases, true);
@@ -589,7 +596,7 @@ class OfficeTodos {
       if (!entry && manager !== handlingAgentId(row, phase.id) && phase.startedAt != null) throw new Error("Pause this phase before changing its execution handoff");
       if (entry?.state === "review") throw new Error("Review this phase's submitted result before delegating again");
       if (!input.assigneeId || input.assigneeId === manager || openDelegations(row).some(e => e.phaseId === phase.id && e.managerId === input.assigneeId)) throw new Error("Choose another employee outside this phase's handoff chain");
-      const instructions = text(input.instructions, "Delegation scope", 6000), acceptanceCriteria = text(input.acceptanceCriteria === undefined ? "" : input.acceptanceCriteria, "Acceptance criteria", 3000, true);
+      const instructions = text(input.instructions, "Delegation scope", TASK_FIELD_LIMITS.instructions), acceptanceCriteria = text(input.acceptanceCriteria === undefined ? "" : input.acceptanceCriteria, "Acceptance criteria", TASK_FIELD_LIMITS.acceptanceCriteria, true);
       this.stopClock(row, this.now(), phase.id); delete phase.activity;
       const candidate = actor.id ? this.replyContext(actor.id) : null;
       if (!row.replyContext && candidate && (!candidate.taskId || candidate.taskId === row.id)) row.replyContext = candidate;
@@ -613,7 +620,7 @@ class OfficeTodos {
         (row.delegations ||= []).push(entry);
       }
       if (!initialSubmission && entry.state !== "working" || actor.id !== entry.workerId) throw new Error("Only this handoff's worker can submit");
-      entry.report = text(input.report, "Delivery report and evidence", 6000); entry.submittedAt = this.now(); entry.state = "review";
+      entry.report = text(input.report, "Delivery report and evidence", TASK_FIELD_LIMITS.report); entry.submittedAt = this.now(); entry.state = "review";
       entry.delivery = { recipientId: entry.managerId, requestId: `delegation-${uuid()}`, state: "pending", sender: actor, ...urgency(input) };
       this.stopClock(row, this.now(), phase.id); delete phase.activity; phase.status = "review";
       message = `Submitted phase for manager acceptance: ${phase.title}`;
@@ -637,13 +644,13 @@ class OfficeTodos {
         }
       } else {
         if (entry.state !== "review" || typeof input.accept !== "boolean") throw new Error("Choose whether to accept this phase's submitted result");
-        const notes = text(input.notes, "Acceptance evidence or return feedback", 6000);
+        const notes = text(input.notes, "Acceptance evidence or return feedback", TASK_FIELD_LIMITS.reviewNotes);
         entry.review = { accepted: input.accept, notes, at: this.now(), managerId: entry.managerId, actor };
         entry.state = input.accept ? "accepted" : "working";
         phase.status = input.accept ? "paused" : "queued";
         if (!input.accept) entry.delivery = { recipientId: entry.workerId, requestId: `delegation-${uuid()}`, state: "pending", sender: actor, ...urgency(input) };
-        else if (!activeDelegation(row, phase.id)) { phase.completedAt = this.now(); phase.status = "done"; }
-        message = `Manager ${input.accept ? "accepted" : "returned"} phase ${phase.title}: ${notes}`;
+        else if (!activeDelegation(row, phase.id)) { phase.completedAt = this.now(); phase.status = "done"; phase.notes = notes; }
+        message = `Manager ${input.accept ? "accepted" : "returned"} phase ${phase.title}: ${reviewEventSummary(notes)}`;
       }
     } else if (action === "start") {
       this.beginPhase(row, phase, entry, input);
@@ -666,7 +673,7 @@ class OfficeTodos {
         if (actor.id && actor.id !== manager) throw new Error("Only this phase's responsible manager can complete it");
         if (input.notes !== undefined) {
           if (phase.completedAt != null) throw new Error("Cannot replace notes on a completed phase");
-          phase.notes = text(input.notes, "Phase notes", 3000);
+          phase.notes = text(input.notes, "Phase notes", TASK_FIELD_LIMITS.phaseNotes);
         }
       }
       this.stopClock(row, this.now(), phase.id); delete phase.activity;
@@ -811,7 +818,7 @@ class OfficeTodos {
       if (input.status === undefined && !input.phasePatch && !input.appendPhases) this.stopClock(row);
       if (input.priority !== undefined) row.priority = priorityValue(input.priority);
       if (input.title !== undefined) row.title = text(input.title, "To-do title", 200);
-      if (input.documentation !== undefined) row.documentation = text(input.documentation, "Documentation", MAX_DOCUMENTATION_LENGTH, true);
+      if (input.documentation !== undefined && input.documentation !== row.documentation) row.documentation = text(input.documentation, "Documentation", MAX_DOCUMENTATION_LENGTH, true);
       if (input.assigneeId !== undefined && input.assigneeId !== row.assigneeId) row.acceptanceManagerId = null;
       Object.assign(row, this.references(input, row));
       if (input.phases !== undefined) {
@@ -830,7 +837,7 @@ class OfficeTodos {
       if (actor.id !== handlingAgentId(row) || !actor.id) throw new Error("Only the current responsible agent can delegate this task");
       if (delegation?.state === "review") throw new Error("Review the submitted result before delegating again");
       if (!input.assigneeId || input.assigneeId === actor.id || (row.delegations || []).some(entry => !["accepted", "recalled"].includes(entry.state) && entry.managerId === input.assigneeId)) throw new Error("Choose another employee outside the active handoff chain");
-      const instructions = text(input.instructions, "Delegation scope", 6000), acceptanceCriteria = text(input.acceptanceCriteria === undefined ? "" : input.acceptanceCriteria, "Acceptance criteria", 3000, true);
+      const instructions = text(input.instructions, "Delegation scope", TASK_FIELD_LIMITS.instructions), acceptanceCriteria = text(input.acceptanceCriteria === undefined ? "" : input.acceptanceCriteria, "Acceptance criteria", TASK_FIELD_LIMITS.acceptanceCriteria, true);
       this.stopClock(row);
       if (!delegation) row.acceptanceManagerId = actor.id;
       const candidate = this.replyContext(actor.id);
@@ -849,14 +856,14 @@ class OfficeTodos {
       message = `Manager recalled delegation: ${reason}`;
     } else if (action === "submit") {
       if (!delegation || delegation.state !== "working" || actor.id !== delegation.workerId) throw new Error("Only the assigned worker can submit the active delegation");
-      delegation.report = text(input.report, "Delivery report and evidence", 6000); delegation.submittedAt = this.now(); delegation.state = "review";
+      delegation.report = text(input.report, "Delivery report and evidence", TASK_FIELD_LIMITS.report); delegation.submittedAt = this.now(); delegation.state = "review";
       delegation.delivery = { recipientId: delegation.managerId, requestId: `delegation-${uuid()}`, state: "pending", sender: actor, ...urgency(input) };
       this.stopClock(row); row.status = "running";
       message = `Submitted for manager acceptance: ${delegation.report}`;
     } else if (action === "review") {
       if (!delegation || delegation.state !== "review" || actor.id !== delegation.managerId) throw new Error("Only the delegating manager can review this submission");
       if (typeof input.accept !== "boolean") throw new Error("Choose whether to accept the submitted result");
-      const notes = text(input.notes, "Acceptance evidence or return feedback", 6000);
+      const notes = text(input.notes, "Acceptance evidence or return feedback", TASK_FIELD_LIMITS.reviewNotes);
       this.stopClock(row); delegation.review = { accepted: input.accept, notes, at: this.now(), managerId: actor.id };
       delegation.state = input.accept ? "accepted" : "working";
       delete delegation.delivery;
@@ -864,7 +871,7 @@ class OfficeTodos {
         delegation.delivery = { recipientId: delegation.workerId, requestId: `delegation-${uuid()}`, state: "pending", sender: actor, ...urgency(input) };
       }
       row.status = input.accept ? "running" : "queued";
-      message = `${input.accept ? "Manager accepted" : "Manager returned for changes"}: ${notes}`;
+      message = `${input.accept ? "Manager accepted" : "Manager returned for changes"}: ${reviewEventSummary(notes)}`;
     } else if (action === "start") {
       if (row.phases.every(p => p.completedAt != null)) throw new Error("Reopen a completed phase before starting");
       if ((input.execute === true || actor.id) && delegation?.state === "working") Object.assign(row, this.references({ assigneeId: handlingAgentId(row) }, row));
