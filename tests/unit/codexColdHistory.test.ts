@@ -7,7 +7,8 @@ import { randomUUID } from "node:crypto";
 import { afterEach, expect, it } from "vitest";
 
 const require = createRequire(import.meta.url);
-const { coldCodexHistory } = require("../../server/codex-cold-history");
+const { coldCodexHistory, reconcileColdCodexQueues } = require("../../server/codex-cold-history");
+const { CodexOfficeStore } = require("../../server/codex-office-store");
 const roots: string[] = [];
 afterEach(() => roots.splice(0).forEach(root => rmSync(root, { recursive: true, force: true })));
 function fixture() {
@@ -73,4 +74,39 @@ it("accepts newer Codex CLI versions when rollout structure is valid and still f
   );
   await expect(coldCodexHistory(f.home, { codexThreadId: incompatibleId, hasTurns: true, lastTurnId: "t1" }))
     .rejects.toThrow("cannot be verified");
+});
+
+it("reconciles terminal queued Codex turns from closed rollouts while keeping unfinished or unseen entries", async () => {
+  const f = fixture(), oldThread = randomUUID(), currentThread = randomUUID();
+  writeFileSync(
+    path.join(f.home, "sessions", `rollout-2026-12-11T00-00-00-${oldThread}.jsonl`),
+    [
+      { type: "session_meta", payload: { id: oldThread, cli_version: "0.177.3" } },
+      { type: "event_msg", payload: { type: "task_started", turn_id: "done-turn" } },
+      { type: "event_msg", payload: { type: "task_complete", turn_id: "done-turn" } },
+      { type: "event_msg", payload: { type: "task_started", turn_id: "aborted-turn" } },
+      { type: "event_msg", payload: { type: "turn_aborted", turn_id: "aborted-turn" } },
+      { type: "event_msg", payload: { type: "task_started", turn_id: "still-open" } },
+    ].map(row => JSON.stringify(row)).join("\n") + "\n",
+  );
+  const row = {
+    id: "office-head",
+    codexThreadId: currentThread,
+    queuedInputs: {
+      done: { turnId: "done-turn", binding: { nativeThreadId: oldThread } },
+      aborted: { turnId: "aborted-turn", binding: { nativeThreadId: oldThread } },
+      open: { turnId: "still-open", binding: { nativeThreadId: oldThread } },
+      unseen: { turnId: "missing-turn", binding: { nativeThreadId: oldThread } },
+    },
+  };
+  let saved = 0;
+  const store = {
+    data: { sessions: [row] },
+    nativeQueueOutstanding: CodexOfficeStore.prototype.nativeQueueOutstanding,
+    settleQueuedTurn: CodexOfficeStore.prototype.settleQueuedTurn,
+    save: () => { saved++; },
+  };
+  expect(await reconcileColdCodexQueues(f.home, store)).toBe(true);
+  expect(Object.keys(row.queuedInputs)).toEqual(["open", "unseen"]);
+  expect(saved).toBe(1);
 });

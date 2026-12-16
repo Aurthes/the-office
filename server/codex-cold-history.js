@@ -80,4 +80,70 @@ async function readRollout(home, binding) {
   if (binding.hasTurns && !messages.length) throw unavailableContext();
   return [...new Map(messages.map(item => [JSON.stringify([item.turnId, item.id]), item])).values()];
 }
-module.exports = { coldCodexHistory };
+async function readTerminalTurns(home, threadIds) {
+  const wanted = [...new Set([...threadIds].filter(id => /^[a-f0-9-]{36}$/i.test(id ?? "")))];
+  const outcomes = new Map();
+  if (!wanted.length) return outcomes;
+  const realHome = await fs.realpath(home).catch(() => null);
+  if (!realHome) return outcomes;
+  const root = path.join(realHome, "sessions");
+  if (await fs.realpath(root).catch(() => null) !== root) return outcomes;
+  const byThread = new Map(wanted.map(id => [id.toLowerCase(), []]));
+  const matcher = new RegExp(`(${wanted.join("|")})(?:_[a-f0-9-]{36})?\\.jsonl$`, "i");
+  for await (const entry of await fs.opendir(root, { recursive: true })) {
+    if (!entry.isFile() || !entry.name.startsWith("rollout-")) continue;
+    const hit = matcher.exec(entry.name);
+    if (hit) byThread.get(hit[1].toLowerCase())?.push(path.join(entry.parentPath, entry.name));
+  }
+  for (const id of wanted) {
+    const matches = (byThread.get(id.toLowerCase()) || []).sort((a, b) => path.basename(a).localeCompare(path.basename(b)));
+    if (!matches.length) continue;
+    const turns = new Map();
+    let valid = true, active = null;
+    for (const file of matches) {
+      if (await fs.realpath(file).catch(() => null) !== file) { valid = false; break; }
+      let identity = null;
+      const lines = createInterface({ input: createReadStream(file), crlfDelay: Infinity });
+      try {
+        for await (const line of lines) {
+          const { type, payload } = JSON.parse(line);
+          if (type === "session_meta" && !identity) {
+            identity = payload.id;
+            if (identity !== id) { valid = false; break; }
+          }
+          if (type !== "event_msg") continue;
+          if (payload.type === "task_started" && payload.turn_id) { active = payload.turn_id; turns.delete(active); }
+          if (["task_complete", "turn_aborted"].includes(payload.type) && payload.turn_id) {
+            if (active === payload.turn_id) active = null;
+            turns.set(payload.turn_id, payload.type === "task_complete" ? "completed" : "interrupted");
+          }
+        }
+      } catch { valid = false; }
+      if (!valid || identity !== id) { valid = false; break; }
+    }
+    if (valid && turns.size) outcomes.set(id, turns);
+  }
+  return outcomes;
+}
+async function reconcileColdCodexQueues(home, store) {
+  if (!store?.nativeQueueOutstanding?.()) return false;
+  const threadIds = [];
+  for (const row of store.data?.sessions || []) {
+    for (const queued of Object.values(row.queuedInputs || {})) {
+      if (queued?.turnId && queued?.binding?.nativeThreadId) threadIds.push(queued.binding.nativeThreadId);
+    }
+  }
+  if (!threadIds.length) return false;
+  const outcomes = await readTerminalTurns(home, threadIds);
+  let changed = false;
+  for (const row of store.data?.sessions || []) {
+    for (const queued of Object.values(row.queuedInputs || {})) {
+      const nativeId = queued?.binding?.nativeThreadId;
+      const status = nativeId && queued?.turnId ? outcomes.get(nativeId)?.get(queued.turnId) : null;
+      if (status && store.settleQueuedTurn(row, queued.turnId, status, nativeId)) changed = true;
+    }
+  }
+  if (changed) store.save({ durable: true });
+  return changed;
+}
+module.exports = { coldCodexHistory, reconcileColdCodexQueues };

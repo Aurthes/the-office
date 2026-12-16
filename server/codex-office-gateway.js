@@ -264,7 +264,7 @@ function openSelectedRuntime(provider) {
       journalUnavailable: id => { controls.state(id).version++; stream.changed(id); } },
   });
 }
-const { coldCodexHistory } = require("./codex-cold-history");
+const { coldCodexHistory, reconcileColdCodexQueues } = require("./codex-cold-history");
 const { binding: runtimeBinding } = require("./office-runtime-handoff");
 const { coldAntigravityHistory, coldAntigravityState } = require("./antigravity-cold-history");
 let lastRuntimeStatus;
@@ -1115,9 +1115,11 @@ async function close(code = 0) {
 for (const signal of ["SIGTERM", "SIGINT"]) process.on(signal, () => void close());
 runtime.start().then(() => {
   void runtime.target().canAuthenticateInput().catch(() => {});
-  restoredSessionStates = Promise.resolve(runtime.restore(() => stopping)).then(changed).catch(error => {
-    console.warn("Could not restore Office runtime:", error.message);
-  });
+  restoredSessionStates = Promise.resolve(runtime.restore(() => stopping))
+    .then(() => (runtime.backend !== "codex" && !stopping ? reconcileColdCodexQueues(nativeHome, store) : false))
+    .then(changed).catch(error => {
+      console.warn("Could not restore Office runtime:", error.message);
+    });
   server.listen(listenPort, "127.0.0.1", () => {
     boundPort = server.address()?.port || listenPort;
     schedules.start();
