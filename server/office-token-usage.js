@@ -2,7 +2,7 @@
 const { cleanScopeRecord } = require("./codex-scope-metadata");
 const { ManagementMeasurements } = require("./office-management-measurements");
 const { ActionIndex, actionSummary, PURPOSES: ACTION_PURPOSES } = require("./office-action-purpose");
-// Read-only compatibility projection for Codex 0.166.0 Office rollouts.
+// Read-only projection for Codex Office rollouts (validated against the current Codex 0.177.3 record schema).
 // This is observed response telemetry, not a billing API or a complete HTTP log.
 const fs = require("node:fs/promises");
 const path = require("node:path");
@@ -14,9 +14,10 @@ const isDictation = row => row.source?.kind === "dictation";
 const DICTATION_PROVIDERS = ["openaiApi", "chatgptSubscription", "geminiApi"];
 const responseKeys = row => isDictation(row) ? [`dictation:${row.providerKind}:attempt:${row.attemptId}`, ...(row.providerRequestId ? [`dictation:${row.providerKind}:request:${row.providerRequestId}`] : [])] : [`codex:${row.responseId}`];
 const yieldLoop = () => new Promise(resolve => setImmediate(resolve));
-const VERSION = "0.166.0", FORMAT = 1, DAY = 86400000;
+const VERSION = "0.177.3", FORMAT = 1, DAY = 86400000;
 const id = value => typeof value === "string" && /^[a-zA-Z0-9_.:-]{1,160}$/.test(value) && !["__proto__", "constructor", "prototype"].includes(value) ? value : null;
 const label = value => typeof value === "string" && /^[a-zA-Z0-9_.:/-]{1,120}$/.test(value) ? value : null;
+const cliVersionOf = value => { const v = label(value); return v && v !== "unknown" && v !== "unsupported" ? v : null; };
 const keyOf = row => isDictation(row) ? `dictation:${row.providerKind}:${row.attemptId}` : `${row.nativeThreadId || "sample"}:${row.responseId}`;
 const utcDay = time => new Date(time).toISOString().slice(0, 10);
 const dateShift = (date, days) => utcDay(Date.parse(date + "T12:00:00Z") + days * DAY);
@@ -109,11 +110,11 @@ class OfficeTokenUsage {
     this.actions = new ActionIndex(this.directory, now, reason => this.gap(reason));
     this.management = new ManagementMeasurements({ directory, now });
     this.scopeQueue = [];
-    this.nativeVersion = nativeVersion;
+    this.nativeVersion = cliVersionOf(nativeVersion);
     this.unavailable = runtimePending;
-    if (!runtimePending && nativeVersion !== VERSION) { this.unavailable = true; this.gap("unsupportedRuntimeVersion"); }
+    if (!runtimePending && !this.nativeVersion) { this.unavailable = true; this.gap("unsupportedRuntimeVersion"); }
   }
-  setRuntimeVersion(version) { this.nativeVersion = version; this.unavailable = version !== VERSION || Boolean(this.gaps.indexUnavailable); if (version !== VERSION) this.gap("unsupportedRuntimeVersion"); }
+  setRuntimeVersion(version) { this.nativeVersion = cliVersionOf(version); this.unavailable = !this.nativeVersion || Boolean(this.gaps.indexUnavailable); if (!this.nativeVersion) this.gap("unsupportedRuntimeVersion"); }
   gap(reason, source) { if (source) source.gaps[reason] = (source.gaps[reason] || 0) + 1; else this.gaps[reason] = (this.gaps[reason] || 0) + 1; }
   known() {
     const roots = new Map(this.sessions().filter(s => id(s.id)).flatMap(s =>
@@ -127,7 +128,7 @@ class OfficeTokenUsage {
       seen.add(nativeId);
       const parent = source.parentNativeThreadId && visit(source.parentNativeThreadId, seen);
       if (parent) { roots.set(nativeId, parent); return parent; }
-      if (!source.parentNativeThreadId && source.helperKind && source.trusted && source.version === VERSION && source.ownershipBasis === "officeRuntimeHelper") {
+      if (!source.parentNativeThreadId && source.helperKind && source.trusted && cliVersionOf(source.version) && source.ownershipBasis === "officeRuntimeHelper") {
         const helper = { id: null, name: "Unattributed native helper" }; roots.set(nativeId, helper); return helper;
       }
       return null;
@@ -263,7 +264,7 @@ class OfficeTokenUsage {
             const enrichedSample = sample && row.sourceKinds?.includes("nativeRollout") ? usageOf({ input_tokens: row.usage?.input, cached_input_tokens: row.usage?.cachedInput, cache_write_input_tokens: row.usage?.cacheWriteInput, output_tokens: row.usage?.output, reasoning_output_tokens: row.usage?.reasoningOutput, total_tokens: row.usage?.total }) : null;
             const usage = dictation ? dictationUsageOf(row) : sample ? enrichedSample || sampleUsageOf({ inputTokens: row.usage?.input, cachedInputTokens: row.usage?.cachedInput, outputTokens: row.usage?.output })
               : usageOf({ input_tokens: row.usage?.input, cached_input_tokens: row.usage?.cachedInput, cache_write_input_tokens: row.usage?.cacheWriteInput, output_tokens: row.usage?.output, reasoning_output_tokens: row.usage?.reasoningOutput, total_tokens: row.usage?.total });
-            if ((!dictation && !id(row.responseId)) || (!id(row.officeAgentId) && !(row.officeAgentId === null && ["parentThread", "officeRuntimeHelper"].includes(row.ownershipBasis))) || !Number.isFinite(Date.parse(row.observedAt)) || utcDay(row.observedAt) !== day || row.source?.version !== VERSION || !usage
+            if ((!dictation && !id(row.responseId)) || (!id(row.officeAgentId) && !(row.officeAgentId === null && ["parentThread", "officeRuntimeHelper"].includes(row.ownershipBasis))) || !Number.isFinite(Date.parse(row.observedAt)) || utcDay(row.observedAt) !== day || !cliVersionOf(row.source?.version) || !usage
               || (dictation ? !id(row.attemptId) || row.providerRequestId != null && !id(row.providerRequestId) || !DICTATION_PROVIDERS.includes(row.providerKind) || !id(row.officeAgentId) || row.nativeThreadId !== null || row.turnId !== null : sample ? row.nativeThreadId !== null || row.turnId !== null || !id(row.contextNativeThreadId) || !id(row.sourceTurnId)
                 : !id(row.nativeThreadId) || !id(row.turnId) || ![undefined, "nativeRollout"].includes(row.source?.kind))) throw new Error("Invalid row");
             row.usage = usage;
@@ -450,7 +451,8 @@ class OfficeTokenUsage {
     await handle.read(prefix, 0, prefix.length, 0);
     let metadata;
     try { metadata = sessionMetadata(prefix.toString("utf8")); } catch (error) { await handle.close(); throw error; }
-    if (metadata?.id !== nativeId || metadata.cli_version !== VERSION) { state.version = metadata?.id === nativeId ? "unsupported" : "unknown"; await handle.close(); throw new Error("Source identity/version mismatch"); }
+    const cliVersion = cliVersionOf(metadata?.cli_version);
+    if (metadata?.id !== nativeId || !cliVersion) { state.version = metadata?.id === nativeId ? "unsupported" : "unknown"; await handle.close(); throw new Error("Source identity/version mismatch"); }
     return { handle, stat, relative };
   }
   async collect(nativeId, native) {
@@ -488,7 +490,7 @@ class OfficeTokenUsage {
           if (!oversize && length <= this.lineBytes) pieces.push(Buffer.from(part)); else { if (!oversize) pieces.push(Buffer.from(part.subarray(0, Math.max(0, this.lineBytes - length + part.length)))); oversize = true; }
           if (oversize) {
             const prefix = Buffer.concat(pieces).toString("utf8");
-            if (state.version === VERSION) this.actions.consume(prefix, nativeId, state, start, true);
+            if (cliVersionOf(state.version)) this.actions.consume(prefix, nativeId, state, start, true);
             if (!this.meta(prefix, nativeId, state) && /"type"\s*:\s*"(turn_context|token_usage_record)"/.test(prefix.slice(0, 320))) this.gap("oversizeMetadataLine", state);
           }
           else if (!this.line(Buffer.concat(pieces).toString("utf8"), nativeId, state, start)) break;
@@ -506,7 +508,7 @@ class OfficeTokenUsage {
       }
       await this.anchor(handle, state);
       state.partialLine = position > state.offset; state.indexedAt = this.now(); state.size = stat.size;
-      state.status = this.storageLimit ? "storageLimit" : state.version === VERSION ? "ready" : "unsupported";
+      state.status = this.storageLimit ? "storageLimit" : cliVersionOf(state.version) ? "ready" : "unsupported";
       await this.flush();
     } finally { await handle.close(); }
   }
@@ -519,15 +521,16 @@ class OfficeTokenUsage {
     try { metadata = sessionMetadata(prefix); } catch { this.gap("malformedLine", state); return true; }
     if (!metadata) return false;
     if (metadata.id !== nativeId) { this.gap("sourceIdentity", state); state.version = "unknown"; return true; }
-    state.version = metadata.cli_version === VERSION ? VERSION : "unsupported";
-    if (state.version !== VERSION) this.gap("unsupportedVersion", state);
+    const cliVersion = cliVersionOf(metadata.cli_version);
+    state.version = cliVersion || "unsupported";
+    if (!cliVersion) this.gap("unsupportedVersion", state);
     else this.readOwners = this.known();
     return true;
   }
   line(text, nativeId, state, offset) {
     if (!text.trim()) return true;
     if (this.meta(text, nativeId, state)) return true;
-    if (state.version === VERSION) this.actions.consume(text, nativeId, state, offset);
+    if (cliVersionOf(state.version)) this.actions.consume(text, nativeId, state, offset);
     // The separate bounded action adapter projects ordinary identities/status only.
     // This numeric reader never parses prompt/tool/reasoning bodies.
     const header = /^\{\s*"timestamp"\s*:\s*"[^"\\]+"\s*,\s*(?:"ordinal"\s*:\s*\d+\s*,\s*)?"type"\s*:\s*"([a-z_]+)"/.exec(text.slice(0, 320));
@@ -535,7 +538,7 @@ class OfficeTokenUsage {
     if (!["turn_context", "token_usage_record"].includes(header[1])) return true;
     let event; try { event = JSON.parse(text); } catch { this.gap("malformedLine", state); return true; }
     const p = event.payload;
-    if (state.version !== VERSION) { if (event.type === "token_usage_record") this.gap("unsupportedVersion", state); return true; }
+    if (!cliVersionOf(state.version)) { if (event.type === "token_usage_record") this.gap("unsupportedVersion", state); return true; }
     if (event.type === "turn_context") {
       state.context = { turnId: id(p?.turn_id), model: label(p?.model), effort: label(p?.effort) }; return true;
     }
@@ -547,7 +550,7 @@ class OfficeTokenUsage {
     const context = state.context?.turnId === turnId ? state.context : null;
     return this.add({ nativeThreadId: origin, officeAgentId: owner.id, ownershipBasis: this.sources[origin]?.ownershipBasis || "officeRoot", responseId, turnId, rootTurnId: id(p.root_turn_id), observedAt: new Date(time).toISOString(), usage,
       configuredModel: context?.model || null, configuredEffort: context?.effort || null, modelBasis: context?.model ? "turnContext" : "unknown",
-      source: { relativeFile: state.file, offset, ordinal: event.ordinal, version: VERSION, kind: "nativeRollout" }, totalBasis: "reported", conflict: false });
+      source: { relativeFile: state.file, offset, ordinal: event.ordinal, version: state.version, kind: "nativeRollout" }, totalBasis: "reported", conflict: false });
   }
   bindTurn(value) {
     if (this.closed || this.unavailable || this.storageLimit || !id(value.nativeThreadId) || !id(value.turnId)) return;
@@ -635,14 +638,14 @@ class OfficeTokenUsage {
     for (const value of this.dictationQueue.splice(0)) {
       if (!this.sessions().some(s => s.id === value.officeAgentId) || !value.attemptId || !DICTATION_PROVIDERS.includes(value.providerKind) || !dictationUsageOf(value)) { this.gap("invalidDictationUsage"); continue; }
       if (!this.add({ ...value, nativeThreadId: null, turnId: null, rootTurnId: null, responseId: null, sourceTurnId: null,
-        configuredEffort: null, modelBasis: "requestConfiguration", totalBasis: value.usage.total === null ? "unknown" : "reported", source: { kind: "dictation", version: VERSION }, conflict: false })) this.gap("dictationStorageLimit");
+        configuredEffort: null, modelBasis: "requestConfiguration", totalBasis: value.usage.total === null ? "unknown" : "reported", source: { kind: "dictation", version: this.nativeVersion || VERSION }, conflict: false })) this.gap("dictationStorageLimit");
     }
     for (const value of this.sampleQueue.splice(0)) {
       const owner = known.get(value.contextNativeThreadId), usage = sampleUsageOf(value);
       if (!owner || owner.id !== value.officeAgentId || !value.responseId || !value.sourceTurnId || !usage) { this.gap("invalidSampleUsage"); continue; }
       if (!this.add({ nativeThreadId: null, turnId: null, rootTurnId: null, officeAgentId: owner.id, contextNativeThreadId: value.contextNativeThreadId, sourceTurnId: value.sourceTurnId,
         responseId: value.responseId, observedAt: value.observedAt, usage, configuredModel: null, configuredEffort: "low", modelBasis: "unknown", totalBasis: "derivedInputOutput",
-        source: { kind: "threadSample", version: VERSION }, conflict: false })) { this.gap("sampleStorageLimit"); break; }
+        source: { kind: "threadSample", version: this.nativeVersion || VERSION }, conflict: false })) { this.gap("sampleStorageLimit"); break; }
       if (++count % 256 === 0) await yieldLoop();
     }
   }

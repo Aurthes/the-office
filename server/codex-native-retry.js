@@ -1,5 +1,4 @@
 "use strict";
-const supported = new Set(["0.166.0", "0.172.0"]);
 const id = value => typeof value === "string" && /^[a-zA-Z0-9_.:/-]{1,256}$/.test(value);
 // Error metadata, not a request/response body. Never retain structured payloads,
 // credentials, URLs, terminal escapes or an arbitrary JSON envelope.
@@ -31,4 +30,4 @@ function nativeRetryMetadata(log, generation) {
   if (!Number.isFinite(emittedAt)) return null;
   return { generation, turnId: f.turn_id, kind, attempt, maxAttempts, emittedAt, timestamp: log.timestamp, reason: reason || "Native retry reason is unavailable", observedAt: Date.now() };
 }
-module.exports = { nativeRetryMetadata, modelErrorDetails, supportedNativeRetryVersion: version => supported.has(version) };
+module.exports = { nativeRetryMetadata, modelErrorDetails, supportedNativeRetryVersion: version => id(version) };

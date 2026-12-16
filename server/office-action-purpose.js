@@ -7,7 +7,7 @@ const { emptyCostSummary, addCost, estimateResponseCost } = require("./office-to
 const { commandSummary, cleanSummary } = require("./office-operation-summary");
 const { actionHeader, toolResultHeader } = require("./office-action-header");
 const { commandHint, ordinaryHint, cleanHint, primaryEstimate } = require("./office-response-purpose");
-const VERSION = "0.166.0", RULE = "turn-goal-purpose-4", DAY = 86400000;
+const VERSION = "0.177.3", RULE = "turn-goal-purpose-4", DAY = 86400000;
 const PURPOSES = ["execution", "coordination", "workflow", "mixed", "unknown"];
 const safe = x => typeof x === "string" && /^[a-zA-Z0-9_.:/-]{1,256}$/.test(x) ? x : null;
 const key = (thread, call) => `${thread}:${call}`;
@@ -217,7 +217,7 @@ class ActionIndex {
     if(type==="response_item"&&["custom_tool_call_output","function_call_output"].includes(p.type)&&safe(p.call_id)){
         // Only the fixed native envelope's first status line is inspected. No body retained.
         const first=Array.isArray(p.output)?p.output[0]?.text:typeof p.output==="string"?p.output:null;
-        const match=typeof first==="string"&&/^(Script completed|Script failed|Script terminated|Script running with cell ID [a-zA-Z0-9-]+)\nWall time /.exec(first.slice(0,200));
+        const match=typeof first==="string"&&/^(Script completed|Script failed|Script terminated|Script running with cell ID [a-zA-Z0-9_.:-]+)\nWall time /.exec(first.slice(0,200));
         this.finish(thread,p.call_id,match?match[1]==="Script completed"?"completed":match[1]==="Script failed"?"failed":match[1]==="Script terminated"?"terminated":"running":"unknown");
       return;
     }

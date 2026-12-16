@@ -10,8 +10,8 @@ afterEach(() => { controls.close(); vi.useRealTimers(); });
 const raw = (turn = "turn-a", extra = {}) => ({ timestamp: new Date().toISOString(), level: "WARN", target: "codex_core::responses_retry", fields: { turn_id: turn, retries: 1, max_retries: 5, sampling_error: "Selected model is at capacity. Please try a different model", ...extra }, span: { prompt: "PRIVATE" }, arguments: "PRIVATE" });
 const start = (id = "a", turn = "turn-a") => controls.handle({ method: "turn/started", params: { threadId: id, turn: { id: turn } } });
 const retry = (turn = "turn-a", extra = {}) => nativeRetryMetadata(raw(turn, extra), "child-1");
-it("projects the observed 0.166/0.172 schema, never arbitrary WARN, body or code; ignores unsupported versions", () => {
- expect(supportedNativeRetryVersion("0.166.0")).toBe(true); expect(supportedNativeRetryVersion("0.172.0")).toBe(true); expect(supportedNativeRetryVersion("0.173.0")).toBe(false);
+it("projects the observed retry log schema without a hardcoded CLI version allowlist, rejecting invalid versions and arbitrary WARN/body", () => {
+ expect(supportedNativeRetryVersion("0.177.3")).toBe(true); expect(supportedNativeRetryVersion("0.178.0")).toBe(true); expect(supportedNativeRetryVersion("")).toBe(false); expect(supportedNativeRetryVersion(null)).toBe(false);
  const value = retry(); expect(value).toMatchObject({ generation: "child-1", turnId: "turn-a", attempt: 1, maxAttempts: 5 }); expect(JSON.stringify(value)).not.toContain("PRIVATE");
  for (const log of [{ ...raw(), level: "INFO" }, { ...raw(), target: "other" }, raw("", {}), raw("turn-a", { retries: true }), raw("turn-a", { retries: 6 }), raw("turn-a", { sampling_error: { body: "PRIVATE" } })]) expect(nativeRetryMetadata(log, "child-1")).toBeNull();
  expect(modelErrorDetails('HTTP 429; response body: {"private":"PRIVATE"}')).toBe("HTTP 429;");

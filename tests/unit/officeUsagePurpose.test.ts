@@ -14,7 +14,7 @@ async function fixture() {
   const root = await mkdtemp(path.join(tmpdir(), "office-purpose-test-")); roots.push(root);
   const home = path.join(root, "codex"); await mkdir(path.join(home, "sessions"), { recursive: true });
   const file = path.join(home, "sessions", "rollout-test-native.jsonl");
-  await writeFile(file, line("session_meta", { id: "native", cli_version: "0.166.0" }));
+  await writeFile(file, line("session_meta", { id: "native", cli_version: "0.177.3" }));
   const config = { directory: root, home, sessions: () => [{ id: "agent", codexThreadId: "native", name: "Worker" }], resolveSource: async () => file, now: () => NOW };
   const create = () => { const c = new OfficeTokenUsage(config); instances.push(c); return c; }; const c = create();
   const read = (p: Record<string, unknown> = {}, index = c): Promise<UsageDetail> => index.detail({ date: day, timeZone: "UTC", ...p });

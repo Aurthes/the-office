@@ -10,7 +10,7 @@ const roots: string[] = [], collectors: { close(): Promise<void> }[] = [];
 const NOW = Date.parse("2026-11-08T12:00:00Z"), DATE = "2026-11-08", TS = "2026-11-08T01:00:00Z";
 const usage = { input_tokens: 100, cached_input_tokens: 60, cache_write_input_tokens: 0, output_tokens: 20, reasoning_output_tokens: 5, total_tokens: 120 };
 const event = (type: string, payload: unknown, timestamp = TS, ordinal = 1) => JSON.stringify({ timestamp, ordinal, type, payload }) + "\n";
-const meta = (thread = "native-one", version = "0.166.0") => event("session_meta", { creator_account_id: "DO_NOT_EXPORT", id: thread, runtime_workspace_roots: ["/fixture"], cli_version: version, base_instructions: { text: "PRIVATE_INSTRUCTIONS".repeat(10000) } });
+const meta = (thread = "native-one", version: unknown = "0.177.3") => event("session_meta", { creator_account_id: "DO_NOT_EXPORT", id: thread, runtime_workspace_roots: ["/fixture"], cli_version: version, base_instructions: { text: "PRIVATE_INSTRUCTIONS".repeat(10000) } });
 const context = (turn = "turn-one", model = "model-a") => event("turn_context", { turn_id: turn, model, effort: "high", summary: "PRIVATE_CONTEXT" });
 const record = (response = "resp-one", extra: Record<string, unknown> = {}, timestamp = TS, ordinal = 2) => event("token_usage_record", { thread_id: "native-one", turn_id: "turn-one", root_turn_id: "root", response_id: response, usage, turn_token_usage: { ...usage, total_tokens: 999999 }, thread_token_usage: { total_tokens: 9999999 }, ...extra }, timestamp, ordinal);
 async function fixture(options: Record<string, unknown> = {}) {
@@ -88,14 +88,14 @@ describe("observed response projection", () => {
     const result = await f.detail({}, resumed); expect(result.count).toBe(2); expect(result.totals?.total).toBe(240); expect(result.coverage.knownGaps.conflictingResponse).toBeGreaterThan(0);
     expect(result.rows.find(r => r.responseId === "child-own")?.officeAgentId).toBe("agent-two");
   });
-  it("does not fill missing or invalid usage with zeros, and gates unsupported source versions", async () => {
+  it("does not fill missing or invalid usage with zeros, and gates missing or invalid source metadata", async () => {
     const f = await fixture();
     await writeFile(f.file, meta() + record("missing", { usage: null }) + record("bad-subset", { usage: { ...usage, cached_input_tokens: 101 } }) + record("no-id", { response_id: null }) + record("foreign", { thread_id: "foreign" }) + record("good", { status: "failed", model: "guessed-model" }));
     await f.collect(); const result = await f.detail();
     expect(result.count).toBe(1); expect(result.rows[0]).toMatchObject({ configuredModel: null, status: "unknown", actualModel: null });
     expect(result.coverage.knownGaps).toMatchObject({ invalidRecord: 3, unknownOrigin: 1 });
     const folder = path.dirname(f.file); f.paths["native-two"] = path.join(folder, "rollout-old-native-two.jsonl");
-    await writeFile(f.paths["native-two"], meta("native-two", "9.0.0") + record("unsupported", { thread_id: "native-two" }));
+    await writeFile(f.paths["native-two"], meta("native-two", "") + record("unsupported", { thread_id: "native-two" }));
     await f.collect("native-two"); expect((await f.detail()).coverage.unsupportedSources).toBe(1);
     expect((await f.detail({ agentId: "agent-two" })).totals).toBeNull();
     expect(usageOf({ ...usage, reasoning_output_tokens: 21 })).toBeNull();
@@ -213,11 +213,11 @@ describe("detail date, capacity and stable pagination", () => {
     expect(result.count).toBe(1); expect(result.coverage).toMatchObject({ retainedFrom: "2026-11-02", retainedFromUtc: "2026-11-02", retainedFromPartial: true, capacityLimited: true });
     expect((await f.detail({ date: "2026-11-01", timeZone: "Asia/Shanghai" }, resumed)).outsideRetention).toBe(true);
   });
-  it("returns unknown totals on numeric overflow, and refuses unsupported runtime versions without source reads", async () => {
+  it("returns unknown totals on numeric overflow, and refuses missing or invalid runtime versions without source reads", async () => {
     const f = await fixture();
     await writeFile(f.file, meta() + record("one", { usage: { ...usage, input_tokens: Number.MAX_SAFE_INTEGER - 20, total_tokens: Number.MAX_SAFE_INTEGER } }) + record("two"));
     await f.collect(); const result = await f.detail(); expect(result.count).toBe(2); expect(result.totals).toBeNull(); expect(result.coverage.knownGaps.aggregateOverflow).toBe(1);
-    const other = await fixture({ nativeVersion: "0.167.0" }); const unavailable = await other.detail({ refresh: true });
+    const other = await fixture({ nativeVersion: "" }); const unavailable = await other.detail({ refresh: true });
     expect(unavailable.coverage.unavailable).toBe(true); expect(unavailable.coverage.knownGaps.unsupportedRuntimeVersion).toBe(1); expect(other.reads()).toBe(0);
   });
   it("yields while backfilling large source bodies, and recovers partial derived writes without duplicating", async () => {
@@ -384,12 +384,50 @@ it('invalidates at real steer while preserving an automatic same-turn retry',asy
  f.collector.bindTurn({nativeThreadId:'native-one',turnId:'turn-one',mode:'steer',usage:{entryId:'new-input',trigger:'userMessage'}});expect(invalidate).toHaveBeenCalledWith('native-one');invalidate.mockClear();
  f.collector.bindTurn({nativeThreadId:'native-one',turnId:'turn-one',usage:{trigger:'automaticRetry'}});expect(invalidate).not.toHaveBeenCalled();
 });
-it("uses the initialized executable identity and never treats a newer runtime as the pinned rollout format", async () => {
-  const f=await fixture({nativeVersion:null,runtimePending:true});
-  expect(f.collector.unavailable).toBe(true);expect(f.collector.gaps.unsupportedRuntimeVersion).toBeUndefined();
-  f.collector.setRuntimeVersion("0.166.0");expect(f.collector.unavailable).toBe(false);
-  f.collector.setRuntimeVersion("0.172.0");expect(f.collector.unavailable).toBe(true);
-  const detail=await f.detail();expect(detail.coverage.nativeVersion).toBe("0.172.0");expect(detail.coverage.knownGaps.unsupportedRuntimeVersion).toBe(1);
+it("accepts Codex 0.177.3 and newer valid runtime versions, and fails closed when runtime identity is missing or invalid", async () => {
+  const f = await fixture({ nativeVersion: null, runtimePending: true });
+  expect(f.collector.unavailable).toBe(true); expect(f.collector.gaps.unsupportedRuntimeVersion).toBeUndefined();
+  f.collector.setRuntimeVersion("0.177.3"); expect(f.collector.unavailable).toBe(false);
+  f.collector.setRuntimeVersion("0.178.0"); expect(f.collector.unavailable).toBe(false);
+  f.collector.setRuntimeVersion(null); expect(f.collector.unavailable).toBe(true);
+  const detail = await f.detail(); expect(detail.coverage.nativeVersion).toBeNull(); expect(detail.coverage.knownGaps.unsupportedRuntimeVersion).toBe(1);
+});
+
+it("meters Codex 0.177.3 rollouts across cold start, restart reread, deduplication, and still records gaps on invalid structure", async () => {
+  const f = await fixture({ nativeVersion: "0.177.3" });
+  const rollout = [
+    event("session_meta", { account_scoped: true, creator_user_id: "PRIVATE_USER", creator_account_id: "PRIVATE_ACCT", session_id: "native-one", id: "native-one", timestamp: TS, cwd: "/fixture", runtime_workspace_roots: ["/fixture"], cli_version: "0.177.3", base_instructions: { text: "PRIVATE_INSTRUCTIONS".repeat(500) } }, TS, 0),
+    event("turn_context", { turn_id: "turn-177", root_turn_id: "root-177", model: "gpt-5.4", effort: "medium", cwd: "/fixture" }, TS, 1),
+    event("event_msg", { type: "task_started", turn_id: "turn-177" }, TS, 2),
+    event("response_item", { type: "custom_tool_call", id: "item-1", call_id: "call-1", name: "exec", namespace: "code_mode", turn_id: "turn-177" }, TS, 3),
+    event("response_item", { type: "custom_tool_call_output", call_id: "call-1", output: [{ type: "input_text", text: "Script running with cell ID cell-1:108\nWall time 0.1s" }] }, TS, 4),
+    event("token_usage_record", { thread_id: "native-one", session_id: "native-one", turn_id: "turn-177", root_turn_id: "root-177", response_id: "resp-177-a", model: "gpt-5.4", usage: { input_tokens: 1000, cached_input_tokens: 600, cache_write_input_tokens: 0, output_tokens: 200, reasoning_output_tokens: 50, total_tokens: 1200 }, turn_token_usage: { total_tokens: 999999 }, thread_token_usage: { total_tokens: 9999999 } }, TS, 5),
+    // Duplicate response_id should be deduplicated
+    event("token_usage_record", { thread_id: "native-one", session_id: "native-one", turn_id: "turn-177", root_turn_id: "root-177", response_id: "resp-177-a", model: "gpt-5.4", usage: { input_tokens: 1000, cached_input_tokens: 600, cache_write_input_tokens: 0, output_tokens: 200, reasoning_output_tokens: 50, total_tokens: 1200 } }, TS, 6),
+    // Invalid structure on 0.177.3 still records a gap and never fabricates zeros
+    event("token_usage_record", { thread_id: "native-one", turn_id: "turn-177", response_id: "resp-177-bad", usage: { input_tokens: 100, cached_input_tokens: 200, cache_write_input_tokens: 0, output_tokens: 10, reasoning_output_tokens: 0, total_tokens: 110 } }, TS, 7),
+  ].join("");
+  await writeFile(f.file, rollout);
+  await f.collect();
+  const cold = await f.detail({ schemaVersion: 2 });
+  expect(cold.coverage.unavailable).toBe(false);
+  expect(cold.coverage.knownGaps.unsupportedRuntimeVersion).toBeUndefined();
+  expect(cold.coverage.knownGaps.invalidRecord).toBe(1);
+  expect(cold.count).toBe(1);
+  expect(cold.totals).toMatchObject({ input: 1000, cachedInput: 600, uncachedInput: 400, output: 200, reasoningOutput: 50, total: 1200 });
+  expect(cold.rows[0]).toMatchObject({ responseId: "resp-177-a", configuredModel: "gpt-5.4", configuredEffort: "medium", modelBasis: "turnContext" });
+  expect(cold.rows[0].action?.outputs[0]).toMatchObject({ callId: "call-1", status: "running" });
+  expect(JSON.stringify(cold)).not.toContain("PRIVATE_");
+
+  // Append a second response and restart collector to verify persisted shard reload + incremental reread
+  await appendFile(f.file, event("token_usage_record", { thread_id: "native-one", session_id: "native-one", turn_id: "turn-177", root_turn_id: "root-177", response_id: "resp-177-b", model: "gpt-5.4", usage: { input_tokens: 500, cached_input_tokens: 100, cache_write_input_tokens: 0, output_tokens: 100, reasoning_output_tokens: 20, total_tokens: 600 } }, TS, 8));
+  await f.collector.close();
+  const restarted = f.create();
+  await f.collect("native-one", restarted);
+  const afterRestart = await f.detail({ schemaVersion: 2 }, restarted);
+  expect(afterRestart.coverage.unavailable).toBe(false);
+  expect(afterRestart.count).toBe(2);
+  expect(afterRestart.totals).toMatchObject({ input: 1500, cachedInput: 700, output: 300, total: 1800 });
 });
 
 it("keeps original usage attributed to the stable employee when its native conversation is refreshed", async () => {
