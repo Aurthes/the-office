@@ -96,7 +96,9 @@ class CodexSessionRefresh {
         continue;
       }
       if (fence.mode === "idle") {
-        if (row && taskBlocksRefresh(row, fence.employeeId)) fence.cancelled = true;
+        const hasOpenWorking = row && !row.archived && row.status !== "done"
+          && (row.delegations || []).some(h => h.state === "working" && h.workerId === fence.employeeId);
+        if (row && (hasOpenWorking || taskBlocksRefresh(row, fence.employeeId))) fence.cancelled = true;
         continue;
       }
       if (fence.taskIds.has(taskId) || this.context.taskRelated?.(row, fence.employeeId)) fence.cancelled = true;

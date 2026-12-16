@@ -802,4 +802,151 @@ describe("P1: two-stage worker idle pre-clean (Codex & local-journal)", () => {
     expect((h.row.previousConversations as unknown[]).length).toBe(1);
     preclean.close();
   });
+
+  it("Regression 4: does not spin setImmediate when head pending delegation defers on a transient blocker with >=2 pending items", async () => {
+    const t1 = {
+      id: "task-spin-1",
+      code: "T701",
+      executionMode: "phases",
+      phases: [{ id: "p1", status: "queued", assigneeId: "worker-1", completedAt: null }],
+      delegations: [{ id: "h1", phaseId: "p1", managerId: "head-1", workerId: "worker-1", state: "working", createdAt: 1000, delivery: { requestId: "req-spin-1", state: "pending" } }],
+    };
+    const t2 = {
+      id: "task-spin-2",
+      code: "T702",
+      executionMode: "phases",
+      phases: [{ id: "p2", status: "queued", assigneeId: "worker-1", completedAt: null }],
+      delegations: [{ id: "h2", phaseId: "p2", managerId: "head-1", workerId: "worker-1", state: "working", createdAt: 2000, delivery: { requestId: "req-spin-2", state: "pending" } }],
+    };
+    const src1 = { id: "req-spin-1", hash: "hash-1", taskId: t1.id, phaseId: "p1", handoffId: "h1", recipient: "worker-1", state: "pending", message: "m1", context: { role: "worker", returnedForChanges: false } };
+    const src2 = { id: "req-spin-2", hash: "hash-2", taskId: t2.id, phaseId: "p2", handoffId: "h2", recipient: "worker-1", state: "pending", message: "m2", context: { role: "worker", returnedForChanges: false } };
+    const row: Record<string, unknown> = { id: "worker-1", conversationVersion: 1, refreshOperations: {} };
+    const notify = vi.fn();
+    const blockers = vi.fn(async () => ["Current execution is active or unconfirmed"]);
+    const handoff = createTaskHandoffRefresh({
+      store: { get: () => row },
+      todos: { rows: new Map([[t1.id, t1], [t2.id, t2]]), raw: (id: string) => (id === t1.id ? t1 : t2) },
+      refresh: {
+        inputBoundary: () => ({ version: 1, stop: 0, generation: 1 }),
+        assertInputBoundary: () => {},
+        blockers,
+        contextUsage: () => ({ totalContextTokens: 20_000, highContextThreshold: 150_000, highContext: false }),
+        put: (r: Record<string, unknown>, op: Record<string, unknown>) => { (r.refreshOperations as Record<string, unknown>)[String(op.id)] = op; return op; },
+        now: () => 5000,
+        refresh: vi.fn(),
+      },
+      delivery: { refreshPreparing: new Map(), pending: () => [src1, src2], notify },
+      waiting: vi.fn(),
+    });
+
+    expect(await handoff.delivery("worker-1", src1, src1.message, () => src1)).toBe(false);
+    await new Promise(resolve => setImmediate(resolve));
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(notify).not.toHaveBeenCalled();
+    expect(blockers).toHaveBeenCalledTimes(1);
+    handoff.close();
+  });
+
+  it("Regression 5: Stop-held head pending delegation does not permanently strand subsequent queued delegations", async () => {
+    const t1 = {
+      id: "task-stop-1",
+      code: "T703",
+      executionMode: "phases",
+      phases: [{ id: "p1", status: "queued", assigneeId: "worker-1", completedAt: null }],
+      delegations: [{ id: "h1", phaseId: "p1", managerId: "head-1", workerId: "worker-1", state: "working", createdAt: 1000, delivery: { requestId: "req-stop-1", state: "pending" } }],
+    };
+    const t2 = {
+      id: "task-stop-2",
+      code: "T704",
+      executionMode: "phases",
+      phases: [{ id: "p2", status: "queued", assigneeId: "worker-1", completedAt: null }],
+      delegations: [{ id: "h2", phaseId: "p2", managerId: "head-1", workerId: "worker-1", state: "working", createdAt: 2000, delivery: { requestId: "req-stop-2", state: "pending" } }],
+    };
+    const src1 = { id: "req-stop-1", hash: "hash-s1", taskId: t1.id, phaseId: "p1", handoffId: "h1", recipient: "worker-1", state: "pending", message: "m1", context: { role: "worker", returnedForChanges: false } };
+    const src2 = { id: "req-stop-2", hash: "hash-s2", taskId: t2.id, phaseId: "p2", handoffId: "h2", recipient: "worker-1", state: "pending", message: "m2", context: { role: "worker", returnedForChanges: false } };
+    const row: Record<string, unknown> = { id: "worker-1", conversationVersion: 1, refreshOperations: {} };
+    let stopCount = 0;
+    const refreshMock = {
+      inputBoundary: () => ({ version: Number(row.conversationVersion), stop: stopCount, generation: 1 }),
+      assertInputBoundary: (_id: string, boundary: { stop: number }) => {
+        if (stopCount !== boundary.stop) {
+          throw Object.assign(new Error("Stop cancelled this pending input. Nothing was sent; keep your draft."), { code: "SESSION_REFRESH_CANCELLED" });
+        }
+      },
+      blockers: vi.fn(async (_id: string, trigger: { requestId: string }) => {
+        if (trigger.requestId === "req-stop-1") stopCount++;
+        return [];
+      }),
+      contextUsage: () => ({ totalContextTokens: 80_000, highContextThreshold: 150_000, highContext: false }),
+      put: (r: Record<string, unknown>, op: Record<string, unknown>) => { (r.refreshOperations as Record<string, unknown>)[String(op.id)] = op; return op; },
+      now: () => 5000,
+      refresh: vi.fn(async (p: { requestId: string; expectedVersion: number }) => {
+        row.conversationVersion = p.expectedVersion + 1;
+        const op = { id: p.requestId, status: "completed", conversationVersion: row.conversationVersion };
+        (row.refreshOperations as Record<string, unknown>)[p.requestId] = op;
+        return op;
+      }),
+    };
+    const handoff = createTaskHandoffRefresh({
+      store: { get: () => row },
+      todos: { rows: new Map([[t1.id, t1], [t2.id, t2]]), raw: (id: string) => (id === t1.id ? t1 : t2) },
+      refresh: refreshMock,
+      delivery: { refreshPreparing: new Map(), pending: () => [src1, src2], notify: vi.fn() },
+      waiting: vi.fn(),
+    });
+
+    // H1 is cancelled by Stop -> held with triggerCancelled: true.
+    expect(await handoff.delivery("worker-1", src1, src1.message, () => src1)).toBe(false);
+    // H2 is NOT stranded behind Stop-held H1; it becomes the active head and refreshes cleanly.
+    expect(await handoff.delivery("worker-1", src2, src2.message, () => src2)).toBe(true);
+    expect(refreshMock.refresh).toHaveBeenCalledTimes(1);
+    expect(row.conversationVersion).toBe(2);
+    handoff.close();
+  });
+
+  it("Regression 6: workChanged() cancels an in-flight mode=idle refresh early when a new working delegation arrives", async () => {
+    const h = makeRefreshHarness({ provider: "codex", tokenUsage: { last: { inputTokens: 80_000 } } });
+    const nativeCalls: string[] = [];
+    let releaseTurnsList!: () => void;
+    const turnsListGate = new Promise<void>(resolve => { releaseTurnsList = resolve; });
+    h.native.call.mockImplementation(async (method: string) => {
+      nativeCalls.push(method);
+      if (method === "thread/turns/list") {
+        await turnsListGate;
+        return { data: [{ id: "turn-1" }], nextCursor: null };
+      }
+      if (method === "thread/resume") return { model: "gpt-5.4", modelProvider: "openai", reasoningEffort: "high" };
+      if (method === "thread/start") return { thread: { id: "should-not-start" }, model: "gpt-5.4", modelProvider: "openai", reasoningEffort: "high" };
+      throw new Error(`unexpected ${method}`);
+    });
+
+    const idlePromise = h.refresh.refresh({
+      threadId: "worker-1",
+      requestId: "idle-early-cancel",
+      mode: "idle",
+      expectedVersion: 1,
+      refreshPolicy: { keepTerminal: true, continueScheduled: true },
+    });
+
+    // Wait until idle refresh has entered thread/turns/list.
+    await vi.waitFor(() => expect(nativeCalls).toContain("thread/turns/list"));
+
+    // New pending worker delegation arrives -> workChanged cancels the in-flight idle fence early.
+    const incomingTask = {
+      id: "task-new-1",
+      code: "T705",
+      executionMode: "phases",
+      ownerId: "head-1",
+      phases: [{ id: "p1", status: "queued", assigneeId: "worker-1", completedAt: null }],
+      delegations: [{ id: "h-new", phaseId: "p1", managerId: "head-1", workerId: "worker-1", state: "working", delivery: { requestId: "req-new", state: "pending" } }],
+    };
+    h.refresh.workChanged(incomingTask.id, incomingTask);
+    releaseTurnsList();
+
+    const result = await idlePromise;
+    expect(result.status).toBe("failed");
+    expect(result.errorCode).toBe("SESSION_REFRESH_CANCELLED");
+    // Must abort before wasting thread/start!
+    expect(nativeCalls).not.toContain("thread/start");
+  });
 });
