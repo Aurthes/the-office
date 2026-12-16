@@ -7,6 +7,9 @@ export const ZH_CN: Record<string, string> = {
   "Waiting reason": "等待原因",
   "Load earlier received messages": "加载更早收到的消息",
   "Could not load received messages": "无法加载收到的消息",
+  "Dismiss": "忽略",
+  "Dismissing…": "正在忽略…",
+  "Could not dismiss unconfirmed message": "无法忽略未确认消息",
   "Native accepted": "模型已确认接入",
   "Colleague": "同事",
 

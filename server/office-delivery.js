@@ -93,7 +93,7 @@ class OfficeDelivery {
       .map(({ id, recipient, state, members, result, error }) => ({ batchId: id, recipient, status: state,
         deliveryIds: members.map(member => member.id), result, error }));
   }
-  dismissUnconfirmed(batchIds) {
+  dismissUnconfirmed(batchIds, { recipient } = {}) {
     if (!Array.isArray(batchIds) || !batchIds.length || batchIds.length > 20 ||
         new Set(batchIds).size !== batchIds.length || batchIds.some(id => typeof id !== "string" || !/^delivery-[0-9a-f-]{36}$/.test(id))) {
       throw new Error("Specify exact delivery batch IDs");
@@ -102,7 +102,13 @@ class OfficeDelivery {
     const recipients = new Set();
     for (const id of batchIds) {
       const batch = this.data.batches[id];
-      if (!batch && this.archive.get("batch", id)?.state === "dismissed") continue;
+      if (!batch) {
+        const archived = this.archive.get("batch", id);
+        if (archived?.state === "dismissed" && (!recipient || archived.recipient === recipient)) continue;
+      }
+      if (batch && recipient && batch.recipient !== recipient) {
+        throw new Error("Delivery batch does not belong to this conversation");
+      }
       if (!batch || batch.state !== "uncertain" || batch.appliedState !== "uncertain" || batch.result ||
           this.inflight.has(batch.recipient) || !batch.members.length) {
         throw new Error("Only fully recorded, unconfirmed deliveries without native acknowledgements can be dismissed");
@@ -179,7 +185,9 @@ class OfficeDelivery {
     return { recipient, settled, messages: page.map(row => ({ uid: row.id, message: row.message,
       sender: row.sender, state: row.state, result: row.result || this.data.batches[row.batchId]?.result, timestamp: row.createdAt,
       taskId: row.taskId, phaseId: row.phaseId, handoffId: row.handoffId,
-      batchId: row.sender?.source === "user" ? row.id : row.batchId, lastWait: this.waitFor(recipient, row.id), error: row.error })),
+      batchId: row.sender?.source === "user" ? row.id : row.batchId,
+      ...(row.batchId ? { deliveryBatchId: row.batchId } : {}),
+      lastWait: this.waitFor(recipient, row.id), error: row.error })),
       nextCursor: start + page.length < rows.length ? page.at(-1)?.id : null };
   }
   summary(recipient) {
@@ -380,7 +388,7 @@ class OfficeDelivery {
   async reconcile(recipient) {
     for (const batch of Object.values(this.data.batches).filter(row => row.recipient === recipient)) {
       if (["queued", "uncertain"].includes(batch.state)) {
-        const result = await this.receipt(recipient, batch.id);
+        const result = await this.receipt(recipient, batch.id, batch);
         if (result) this.observe(recipient, batch.id, result);
         else if (batch.state === "queued") { batch.state = "uncertain"; batch.error = "Native queue no longer lists this original; turn receipt not confirmed. Do not resend."; this.save(); }
       }

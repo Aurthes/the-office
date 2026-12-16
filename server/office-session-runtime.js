@@ -411,7 +411,7 @@ class OfficeSessionRuntime {
     if (migrating) this.inflight.set(id, { requestId, fingerprint, promise });
     return promise;
   }
-  receipt(id, requestId) { return this.forId(id).receipt?.(id, requestId) ?? null; }
+  receipt(id, requestId, batch) { return this.forId(id).receipt?.(id, requestId, batch) ?? null; }
   stop(id, turnId) {
     this.store.get(id);
     this.stops.set(id, (this.stops.get(id) || 0) + 1);

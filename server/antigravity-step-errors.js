@@ -12,7 +12,9 @@ try {
 }
 
 const DEFAULT_CONVERSATIONS_DIR = path.join(os.homedir(), ".gemini", "antigravity-cli", "conversations");
+const DEFAULT_BRAIN_DIR = path.join(os.homedir(), ".gemini", "antigravity-cli", "brain");
 const VALID_NATIVE_ID_RE = /^[A-Za-z0-9._-]+$/;
+const OFFICE_IDENTITIES_PREFIX = "Original Office message identities: ";
 const STEP_TYPE_PLANNER_RESPONSE = 15;
 const STEP_TYPE_ERROR_MESSAGE = 17;
 const STEP_STATUS_ERROR = 7;
@@ -344,8 +346,130 @@ function inspectAgyTurnOutcome(nativeId, stepBefore, { conversationsDir } = {}) 
   }
 }
 
+function resolveBrainLogsDir(nativeId, { conversationsDir, brainDir } = {}) {
+  if (typeof nativeId !== "string" || !nativeId || nativeId === "." || nativeId === ".." || !VALID_NATIVE_ID_RE.test(nativeId)) {
+    return null;
+  }
+  const baseBrainDir = brainDir || (conversationsDir ? path.join(path.dirname(conversationsDir), "brain") : DEFAULT_BRAIN_DIR);
+  return path.join(baseBrainDir, nativeId, ".system_generated", "logs");
+}
+
+function extractTrailingOfficeIdentities(content) {
+  if (typeof content !== "string" || !content) return null;
+  let body = content;
+  const openIdx = content.indexOf("<USER_REQUEST>");
+  if (openIdx >= 0) {
+    const closeIdx = content.lastIndexOf("</USER_REQUEST>");
+    if (closeIdx > openIdx) {
+      body = content.slice(openIdx + "<USER_REQUEST>".length, closeIdx);
+    }
+  }
+  const trimmed = body.trimEnd();
+  if (!trimmed) return null;
+  const lastNewline = trimmed.lastIndexOf("\n");
+  const lastLine = lastNewline >= 0 ? trimmed.slice(lastNewline + 1) : trimmed;
+  if (!lastLine.startsWith(OFFICE_IDENTITIES_PREFIX)) return null;
+  try {
+    const parsed = JSON.parse(lastLine.slice(OFFICE_IDENTITIES_PREFIX.length));
+    return Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function identitiesMatch(actualList, expectedList) {
+  if (!Array.isArray(actualList) || !Array.isArray(expectedList) || !expectedList.length) return false;
+  return expectedList.every(expected => {
+    if (!expected || typeof expected.uid !== "string" || !expected.uid) return false;
+    return actualList.some(entry => {
+      if (!entry || typeof entry !== "object") return false;
+      if (entry.uid !== expected.uid) return false;
+      if (expected.sourceKind && entry.sourceKind !== expected.sourceKind) return false;
+      if (expected.senderId && entry.senderId !== expected.senderId) return false;
+      return true;
+    });
+  });
+}
+
+function statPart(filePath) {
+  try {
+    const st = fs.statSync(filePath);
+    return `${st.mtimeMs}:${st.size}`;
+  } catch {
+    return "missing";
+  }
+}
+
+function readAgyTranscriptSignature(nativeId, { conversationsDir, brainDir } = {}) {
+  const logsDir = resolveBrainLogsDir(nativeId, { conversationsDir, brainDir });
+  if (!logsDir) return null;
+  return `${statPart(path.join(logsDir, "transcript.jsonl"))}|${statPart(path.join(logsDir, "transcript_full.jsonl"))}`;
+}
+
+function scanTranscriptFileForReceipt(filePath, expectedIdentities, { onlyStepIndices = null } = {}) {
+  if (!fs.existsSync(filePath)) return { exists: false, match: null, truncatedStepIndices: new Set(), hasTruncated: false };
+  let raw;
+  try {
+    raw = fs.readFileSync(filePath, "utf8");
+  } catch {
+    return { exists: true, match: null, truncatedStepIndices: new Set(), hasTruncated: false };
+  }
+  const truncatedStepIndices = new Set();
+  let hasTruncated = false;
+  for (const line of raw.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    let step;
+    try {
+      step = JSON.parse(trimmed);
+    } catch {
+      continue;
+    }
+    if (!step || step.type !== "USER_INPUT" || typeof step.content !== "string") continue;
+    const stepIndex = Number.isSafeInteger(step.step_index) ? step.step_index : null;
+    if (onlyStepIndices && onlyStepIndices.size > 0 && stepIndex !== null && !onlyStepIndices.has(stepIndex)) continue;
+    const identities = extractTrailingOfficeIdentities(step.content);
+    if (identitiesMatch(identities, expectedIdentities)) {
+      return {
+        exists: true,
+        match: {
+          matched: true,
+          stepIndex,
+          createdAt: typeof step.created_at === "string" ? step.created_at : null,
+        },
+        truncatedStepIndices,
+        hasTruncated,
+      };
+    }
+    if (Array.isArray(step.truncated_fields) && step.truncated_fields.includes("content")) {
+      hasTruncated = true;
+      if (stepIndex !== null) truncatedStepIndices.add(stepIndex);
+    }
+  }
+  return { exists: true, match: null, truncatedStepIndices, hasTruncated };
+}
+
+function findAgyTranscriptUserInputReceipt(nativeId, expectedIdentities, { conversationsDir, brainDir } = {}) {
+  if (!Array.isArray(expectedIdentities) || !expectedIdentities.length) return null;
+  if (expectedIdentities.some(item => !item || typeof item.uid !== "string" || !item.uid)) return null;
+  const logsDir = resolveBrainLogsDir(nativeId, { conversationsDir, brainDir });
+  if (!logsDir) return null;
+  const compactPath = path.join(logsDir, "transcript.jsonl");
+  const compact = scanTranscriptFileForReceipt(compactPath, expectedIdentities);
+  if (compact.match) return { ...compact.match, source: "transcript" };
+  if (!compact.exists || compact.hasTruncated) {
+    const fullPath = path.join(logsDir, "transcript_full.jsonl");
+    const full = scanTranscriptFileForReceipt(fullPath, expectedIdentities, {
+      onlyStepIndices: compact.exists && compact.truncatedStepIndices.size > 0 ? compact.truncatedStepIndices : null,
+    });
+    if (full.match) return { ...full.match, source: "transcript_full" };
+  }
+  return null;
+}
+
 module.exports = {
   DEFAULT_CONVERSATIONS_DIR,
+  DEFAULT_BRAIN_DIR,
   STEP_TYPE_PLANNER_RESPONSE,
   STEP_TYPE_ERROR_MESSAGE,
   STEP_STATUS_ERROR,
@@ -354,4 +478,7 @@ module.exports = {
   classifyCanonicalError,
   readLatestAgyStepIndex,
   inspectAgyTurnOutcome,
+  extractTrailingOfficeIdentities,
+  readAgyTranscriptSignature,
+  findAgyTranscriptUserInputReceipt,
 };

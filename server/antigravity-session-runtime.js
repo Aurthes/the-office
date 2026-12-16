@@ -20,6 +20,8 @@ const {
   classifyCanonicalError,
   readLatestAgyStepIndex,
   inspectAgyTurnOutcome,
+  readAgyTranscriptSignature,
+  findAgyTranscriptUserInputReceipt,
 } = require("./antigravity-step-errors");
 const {
   RETRY_DELAY_MS,
@@ -312,12 +314,12 @@ class AntigravitySessionRuntime {
   id = "antigravity";
   label = "Antigravity";
   templates = false;
-  constructor({ command, directory, store, publish, disconnected, mcpForSession, replyContext, taskScope, instructions, workContext, mcpServers = [], queueUser = null, hasQueued = null, queuedReceipt = null, maintenanceHeld = () => false, canRetry = null, resumed = null, dictationStatus = null, agyConversationsDir = DEFAULT_CONVERSATIONS_DIR, retryDelayMs = RETRY_DELAY_MS, maxAutoRetries = MAX_AUTO_RETRIES, createClient = null }) {
+  constructor({ command, directory, store, publish, disconnected, mcpForSession, replyContext, taskScope, instructions, workContext, mcpServers = [], queueUser = null, hasQueued = null, queuedReceipt = null, maintenanceHeld = () => false, canRetry = null, resumed = null, dictationStatus = null, agyConversationsDir = DEFAULT_CONVERSATIONS_DIR, agyBrainDir = null, retryDelayMs = RETRY_DELAY_MS, maxAutoRetries = MAX_AUTO_RETRIES, createClient = null }) {
     this.command = command;
     this.directory = path.join(directory, "antigravity");
     this.store = store;
     this.publish = publish; this.disconnected = disconnected;
-    Object.assign(this, { mcpServers, mcpForSession, replyContext, taskScope, instructions, workContext, queueUser, hasQueued, queuedReceipt, maintenanceHeld, canRetry, resumed, dictationStatus, agyConversationsDir });
+    Object.assign(this, { mcpServers, mcpForSession, replyContext, taskScope, instructions, workContext, queueUser, hasQueued, queuedReceipt, maintenanceHeld, canRetry, resumed, dictationStatus, agyConversationsDir, agyBrainDir });
     this.createClient = createClient || ((cmd, onMessage, onClose, options) => new AntigravityAcpClient(cmd, onMessage, onClose, options));
     this.sessions = new Map();
     this.minVersions = new Map();
@@ -885,9 +887,62 @@ class AntigravitySessionRuntime {
   }
   attach() {}
   synchronize() {}
-  // Only the result of the live ACP request can acknowledge an inbox input.
-  // A fresh ACP connection has no original-ID lookup.
-  receipt() { return null; }
+  receipt(id, requestId, batch) {
+    if (this.id !== "antigravity") return null;
+    if (!batch || !Array.isArray(batch.members) || !batch.members.length) return null;
+    let row, state;
+    try {
+      row = this.store.get(id);
+      state = this.data(row);
+    } catch {
+      return null;
+    }
+    if (!state?.nativeId) return null;
+    const expected = batch.members.map(member => ({
+      uid: member?.id,
+      sourceKind: member?.sender?.source === "agent" ? "agent" : member?.sender?.source === "user" ? "human" : "office",
+      ...(member?.sender?.id ? { senderId: member.sender.id } : {}),
+    }));
+    const match = findAgyTranscriptUserInputReceipt(state.nativeId, expected, {
+      conversationsDir: this.agyConversationsDir,
+      brainDir: this.agyBrainDir,
+    });
+    if (!match) return null;
+
+    const first = batch.members[0];
+    const clientId = first?.sender?.source === "user" && typeof first.id === "string" && first.id ? first.id : requestId;
+    const message = typeof first?.message === "string" ? first.message : null;
+    let matchedItem = state.items.find(item => item.role === "user" && item.clientId === clientId) || null;
+    if (!matchedItem && message !== null) {
+      for (let i = state.items.length - 1; i >= 0; i--) {
+        const candidate = state.items[i];
+        if (candidate.role === "user" && candidate.inboxPending && !candidate.clientId && candidate.content === message) {
+          matchedItem = candidate;
+          break;
+        }
+      }
+    }
+    if (!matchedItem && message !== null) {
+      const minTs = Number.isFinite(batch.createdAt) ? batch.createdAt - 5000 : null;
+      for (let i = state.items.length - 1; i >= 0; i--) {
+        const candidate = state.items[i];
+        if (candidate.role === "user" && !candidate.clientId && candidate.content === message &&
+            (minTs === null || !Number.isFinite(candidate.timestamp) || candidate.timestamp >= minTs)) {
+          matchedItem = candidate;
+          break;
+        }
+      }
+    }
+    if (matchedItem && (matchedItem.inboxPending || matchedItem.clientId !== clientId)) {
+      delete matchedItem.inboxPending;
+      matchedItem.clientId = clientId;
+      matchedItem.version = ++state.version;
+      try { this.save(state); } catch {}
+      this.update(row, state);
+    }
+    const turnId = matchedItem?.turnId || state.lastTurnId || `agy-step-${match.stepIndex ?? "verified"}`;
+    return { status: "accepted", turnId };
+  }
 
   readArchivedItems(nativeThreadId) {
     if (typeof nativeThreadId !== "string" || !nativeThreadId || nativeThreadId.includes("/") || nativeThreadId.includes("\\") || nativeThreadId === "." || nativeThreadId === "..") {
@@ -1361,6 +1416,7 @@ class AntigravitySessionRuntime {
       ].filter(Boolean);
       operation.runtimeDispatch?.onDispatch?.();
       written = true;
+      operation.written = true;
       turn.written = true;
       if (this.id === "antigravity" && turn.agyStepBefore === undefined) {
         turn.agyStepBefore = readLatestAgyStepIndex(state.nativeId, { conversationsDir: this.agyConversationsDir });
@@ -1393,6 +1449,9 @@ class AntigravitySessionRuntime {
       if (!turn.latest || operation.order > turn.latest.order) turn.latest = { order: operation.order, reason: result.stopReason };
     } catch (error) {
       failure = error;
+      if (written && !operation.confirmed && this.id === "antigravity" && operation.originalInputs?.length) {
+        this.confirmOperationFromTranscript(row, state, turn, operation);
+      }
       operation.reject?.(error);
       if (!written) error.nativeDispatchPrevented = true;
       if (!turn.stopped) state.error = error.message;
@@ -1446,8 +1505,49 @@ class AntigravitySessionRuntime {
     }
     operation.confirm?.({ status: "started", turnId: turn.id });
   }
+  expectedIdentitiesFor(operation) {
+    if (!Array.isArray(operation?.originalInputs) || !operation.originalInputs.length) return null;
+    return operation.originalInputs.map(({ uid, sourceKind, senderId }) => ({
+      uid,
+      ...(sourceKind ? { sourceKind } : {}),
+      ...(senderId ? { senderId } : {}),
+    }));
+  }
+  confirmOperationFromTranscript(row, state, turn, operation) {
+    if (this.id !== "antigravity" || !state?.nativeId || !operation || operation.confirmed || !operation.written) return false;
+    const expected = this.expectedIdentitiesFor(operation);
+    if (!expected) return false;
+    const match = findAgyTranscriptUserInputReceipt(state.nativeId, expected, {
+      conversationsDir: this.agyConversationsDir,
+      brainDir: this.agyBrainDir,
+    });
+    if (!match) return false;
+    this.confirm(row, turn, operation, false);
+    return true;
+  }
+  confirmSteersFromTranscript(row, state, turn) {
+    if (this.id !== "antigravity" || !state?.nativeId || !turn || turn.sequence <= 1) return;
+    const candidates = [];
+    for (const op of turn.pending) {
+      if (op.order > 1 && !op.confirmed && op.written && op.originalInputs?.length) candidates.push(op);
+    }
+    if (!candidates.length) return;
+    const sig = readAgyTranscriptSignature(state.nativeId, {
+      conversationsDir: this.agyConversationsDir,
+      brainDir: this.agyBrainDir,
+    });
+    if (!sig || sig === turn.lastTranscriptSignature) return;
+    turn.lastTranscriptSignature = sig;
+    for (const op of candidates) {
+      this.confirmOperationFromTranscript(row, state, turn, op);
+    }
+  }
   confirmSingle(row, turn) {
     if (turn.sequence === 1) this.confirm(row, turn, turn.pending.values().next().value, true);
+  }
+  confirmLiveFrame(row, state, turn) {
+    if (turn.sequence === 1) this.confirmSingle(row, turn);
+    else this.confirmSteersFromTranscript(row, state, turn);
   }
   finish(row, state, turn) {
     const reason = turn.latest?.reason;
@@ -1606,7 +1706,7 @@ class AntigravitySessionRuntime {
     const turn = state?.turn;
     if (frame.method === "session/request_permission" && frame.id !== undefined) {
       if (!turn || turn.stopped) return source.answer(frame.id, { outcome: { outcome: "cancelled" } });
-      this.confirmSingle(row, turn);
+      this.confirmLiveFrame(row, state, turn);
       const automatic = autoOfficePermission({ capabilities: this.capabilitiesForWire(source), settings: state.nativeSettings,
         bridge: state.bridge, actorId: row.id, request: params });
       if (automatic) return source.answer(frame.id, { outcome: { outcome: "selected", optionId: automatic.optionId } });
@@ -1624,7 +1724,7 @@ class AntigravitySessionRuntime {
     }
     if (frame.method === "elicitation/create" && frame.id !== undefined) {
       if (!turn || turn.stopped) return source.answer(frame.id, { action: "cancel" });
-      this.confirmSingle(row, turn);
+      this.confirmLiveFrame(row, state, turn);
       const requestId = crypto.randomUUID();
       const parsed = parseElicitationRequest(params, requestId);
       if (!parsed) return source.answer(frame.id, { action: "decline" });
@@ -1646,7 +1746,7 @@ class AntigravitySessionRuntime {
       return;
     }
     if (!turn) return;
-    if (["agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update"].includes(update.sessionUpdate)) this.confirmSingle(row, turn);
+    if (["agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update"].includes(update.sessionUpdate)) this.confirmLiveFrame(row, state, turn);
     const version = state.version + 1;
     if (update.sessionUpdate === "agent_message_chunk" && update.content?.type === "text" && typeof update.content.text === "string") {
       if (!update.content.text) return;

@@ -123,3 +123,50 @@ it('renders queued human inbox entries cleanly without colleague framing, report
  expect(screen.getByText('From teammate')).toBeVisible();
  expect(onOwnedIds).toHaveBeenLastCalledWith('target',['agent-batch']);
 });
+
+it('shows timestamp, error, and Dismiss action on uncertain cards only and calls session.inbox.dismiss', async () => {
+ const { fireEvent } = await import('@testing-library/react');
+ const uncertainBatch = 'delivery-11111111-1111-4111-8111-111111111111';
+ const pendingBatch = 'delivery-22222222-2222-4222-8222-222222222222';
+ const sendingBatch = 'delivery-33333333-3333-4333-8333-333333333333';
+ const queuedBatch = 'delivery-44444444-4444-4444-8444-444444444444';
+ let dismissed = false;
+ const call = vi.fn(async (method: string, params?: unknown) => {
+  if (method === 'session.inbox.dismiss') {
+   expect(params).toEqual({ threadId: 'target', batchId: uncertainBatch });
+   dismissed = true;
+   return { dismissedBatchIds: [uncertainBatch] };
+  }
+  return {
+   recipient: 'target',
+   messages: [
+    ...(dismissed ? [] : [{
+     uid: 'u-uncertain',
+     batchId: uncertainBatch,
+     deliveryBatchId: uncertainBatch,
+     message: 'Stuck steer message',
+     sender: { source: 'agent', name: 'Office-Head' },
+     state: 'uncertain',
+     timestamp: Date.UTC(2026, 11, 16, 10, 5, 0),
+     error: 'Antigravity runtime disconnected',
+    }]),
+    { uid: 'u-pending', batchId: pendingBatch, deliveryBatchId: pendingBatch, message: 'Pending msg', state: 'pending', timestamp: Date.UTC(2026, 11, 16, 10, 6, 0) },
+    { uid: 'u-sending', batchId: sendingBatch, deliveryBatchId: sendingBatch, message: 'Sending msg', state: 'sending' },
+    { uid: 'u-queued', batchId: queuedBatch, deliveryBatchId: queuedBatch, message: 'Queued msg', state: 'queued' },
+   ],
+  };
+ });
+
+ render(React.createElement(SessionInbox, { client: { call }, threadId: 'target', nativeClientIds: [] }));
+ await screen.findByText('Stuck steer message');
+ expect(screen.getByText('Antigravity runtime disconnected')).toBeVisible();
+ expect(document.querySelector('time[datetime="2026-12-16T10:05:00.000Z"]')).not.toBeNull();
+
+ const dismissButtons = screen.getAllByRole('button', { name: 'Dismiss' });
+ expect(dismissButtons).toHaveLength(1);
+
+ fireEvent.click(dismissButtons[0]);
+ await vi.waitFor(() => expect(screen.queryByText('Stuck steer message')).toBeNull());
+ expect(call).toHaveBeenCalledWith('session.inbox.dismiss', { threadId: 'target', batchId: uncertainBatch });
+ expect(screen.getByText('Pending msg')).toBeVisible();
+});
