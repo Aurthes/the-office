@@ -13,8 +13,8 @@ afterEach(() => roots.splice(0).forEach(root => rmSync(root, { recursive: true, 
 function fixture() {
   const home = mkdtempSync(path.join(tmpdir(), "office-cold-history-")); roots.push(home);
   mkdirSync(path.join(home, "sessions"));
-  function rollout(id: string, turns: string[], open = false, suffix = "") {
-    const rows = [{ type: "session_meta", payload: { id, cli_version: "0.173.0" } }];
+  function rollout(id: string, turns: string[], open = false, suffix = "", cliVersion = "0.173.0") {
+    const rows = [{ type: "session_meta", payload: { id, cli_version: cliVersion } }];
     for (const turn of turns) {
       rows.push({ type: "event_msg", payload: { type: "task_started", turn_id: turn } } as never);
       rows.push({ type: "event_msg", payload: { type: "item_completed", turn_id: turn, item: {
@@ -56,4 +56,14 @@ it("reads retained context when the refreshed current conversation has no turns"
 it("refuses context from an unfinished source turn", async () => {
   const f = fixture(), id = randomUUID(); f.rollout(id, ["unfinished"], true);
   await expect(coldCodexHistory(f.home, { codexThreadId: id, hasTurns: true })).rejects.toThrow("cannot be verified");
+});
+
+it("accepts verified 0.177.3 rollouts and rejects unverified CLI versions", async () => {
+  const f = fixture(), supportedId = randomUUID(), unsupportedId = randomUUID();
+  f.rollout(supportedId, ["v177-turn"], false, "", "0.177.3");
+  f.rollout(unsupportedId, ["v999-turn"], false, "", "0.999.0");
+  expect(await coldCodexHistory(f.home, { codexThreadId: supportedId, hasTurns: true, lastTurnId: "v177-turn" }))
+    .toMatchObject([{ content: "v177-turn", clientId: "request-v177-turn" }]);
+  await expect(coldCodexHistory(f.home, { codexThreadId: unsupportedId, hasTurns: true, lastTurnId: "v999-turn" }))
+    .rejects.toThrow("cannot be verified");
 });

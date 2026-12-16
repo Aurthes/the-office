@@ -8,8 +8,8 @@ const { clipText } = require("./codex-session-items");
 const { unavailableContext } = require("./office-runtime-handoff");
 const { conversations } = require("./codex-conversations");
 
-// Both versions were verified from real, closed Office app-server rollouts.
-const supportedRolloutVersions = new Set(["0.166.0", "0.173.0"]);
+// All listed versions were verified from real, closed Office app-server rollouts.
+const supportedRolloutVersions = new Set(["0.166.0", "0.173.0", "0.177.3"]);
 
 // Read only the exact Office-owned rollout. The file's own CLI version, not
 // today's installed binary, must match a known public-item record schema.
