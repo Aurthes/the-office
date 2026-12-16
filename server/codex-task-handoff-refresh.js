@@ -35,11 +35,12 @@ const DEFAULT_RETRY_DELAY_MS = 100;
 
 function isTransientBoundaryCancel(result) {
   if (!result || result.triggerCancelled || result.status !== "failed") return false;
-  if (result.errorCode === "SESSION_REFRESH_CANCELLED") return true;
+  if (result.errorCode === "SESSION_REFRESH_CANCELLED" || result.errorCode === "SESSION_VERSION_CHANGED") return true;
   const reason = String(result.reason || "");
   return reason.includes("Refresh boundary changed")
     || reason.includes("Refresh was cancelled before preparation")
-    || reason.includes("Task admission changed");
+    || reason.includes("Task admission changed")
+    || reason.includes("Conversation changed before input admission");
 }
 
 function headPendingWorkerDelegation(todos, id) {
@@ -190,18 +191,26 @@ function createTaskHandoffRefresh({ store, todos, refresh, delivery, waiting = (
           refresh.assertInputBoundary(id, boundary);
         } catch (failure) {
           if (!["SESSION_REFRESH_CANCELLED", "SESSION_VERSION_CHANGED"].includes(failure.code)) throw failure;
-          const cancelled = refresh.put(row, {
+          const isStopCancel = failure.code === "SESSION_REFRESH_CANCELLED";
+          const failedOp = refresh.put(row, {
             id: operationId,
             mode: "task",
             taskId: task.id,
             triggerRequestId: admission.requestId,
             status: "failed",
-            triggerCancelled: true,
+            errorCode: failure.code,
+            ...(isStopCancel ? { triggerCancelled: true } : {}),
             reason: failure.message,
             finishedAt: refresh.now(),
             oldConversationUsable: true,
           });
-          return settle(id, source, cancelled);
+          if (!isStopCancel && attempt < boundedMaxAttempts) {
+            waiting(id, source, { ...failedOp, status: "deferred", attempt, maxAttempts: boundedMaxAttempts });
+            scheduleRetry(id);
+            scheduledRetry = true;
+            return false;
+          }
+          return settle(id, source, failedOp);
         }
 
         if (blockers.length) {

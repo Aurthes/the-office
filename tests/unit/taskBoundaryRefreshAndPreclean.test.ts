@@ -616,4 +616,190 @@ describe("P1: two-stage worker idle pre-clean (Codex & local-journal)", () => {
     expect(preclean.timerCount()).toBe(0);
     expect(scheduled[2].cleared).toBe(true);
   });
+
+  it("Regression 1: wakes up pending delivery queue when a new task arrives while idle pre-clean is in flight", async () => {
+    const h = makeRefreshHarness({ provider: "codex", tokenUsage: { last: { inputTokens: 80_000 } } });
+    const pendingTask = {
+      id: "task-arrived-mid-preclean",
+      code: "T601",
+      executionMode: "phases",
+      ownerId: "head-1",
+      phases: [{ id: "p1", status: "queued", assigneeId: "worker-1", elapsedMs: 0, lastStartedAt: null }],
+      delegations: [{ id: "h1", phaseId: "p1", managerId: "head-1", workerId: "worker-1", state: "working", createdAt: 1000, delivery: { requestId: "deliv-mid", state: "pending" } }],
+    };
+    const pendingSource = {
+      id: "deliv-mid",
+      hash: "hash-mid",
+      taskId: pendingTask.id,
+      phaseId: "p1",
+      handoffId: "h1",
+      recipient: "worker-1",
+      state: "pending",
+      createdAt: 1000,
+      message: "New task during idle pre-clean",
+      context: { role: "worker", returnedForChanges: false },
+    };
+
+    const origCall = h.native.call.getMockImplementation()!;
+    h.native.call.mockImplementation(async (method: string, params: Record<string, unknown>) => {
+      const res = await origCall(method, params);
+      if (method === "thread/start") {
+        // While idle pre-clean holds the refresh fence, a new task delegation arrives in pending.
+        expect(h.refresh.held("worker-1")).toBe(true);
+        h.factsDeps.todos.rows.set(pendingTask.id, pendingTask);
+        h.factsDeps.delivery.sources = () => [pendingSource];
+      }
+      return res;
+    });
+
+    const notify = vi.fn();
+    const delivery = Object.assign(h.factsDeps.delivery, {
+      pending: (id: string) => (id === "worker-1" ? h.factsDeps.delivery.sources().filter((s: { state: string }) => s.state === "pending") : []),
+      notify,
+    });
+    const preclean = createIdlePreclean({
+      store: h.store,
+      todos: h.factsDeps.todos,
+      refresh: h.refresh,
+      delivery,
+      env: {},
+    });
+
+    // Idle pre-clean hits pending inbox in final blockers and fails/exits without committing.
+    const result = await preclean.onClosed("worker-1", { reason: "accepted", taskId: "old-task" });
+    expect(result.status).toBe("failed");
+    expect(h.refresh.held("worker-1")).toBe(false);
+
+    // Must wake up delivery.notify("worker-1") so the pending task is never stranded.
+    await new Promise(resolve => setImmediate(resolve));
+    expect(notify).toHaveBeenCalledWith("worker-1");
+    preclean.close();
+  });
+
+  it("Regression 2: treats SESSION_VERSION_CHANGED as a transient boundary retry rather than permanent triggerCancelled", async () => {
+    const task = {
+      id: "task-ver-race",
+      code: "T602",
+      executionMode: "phases",
+      ownerId: "head-1",
+      phases: [{ id: "p1", status: "queued", assigneeId: "worker-1", elapsedMs: 0, lastStartedAt: null }],
+      delegations: [{ id: "h1", phaseId: "p1", managerId: "head-1", workerId: "worker-1", state: "working", createdAt: 1000, delivery: { requestId: "deliv-ver", state: "pending" } }],
+    };
+    const source = {
+      id: "deliv-ver",
+      hash: "hash-ver",
+      taskId: task.id,
+      phaseId: "p1",
+      handoffId: "h1",
+      recipient: "worker-1",
+      state: "pending",
+      message: "Race with concurrent version bump",
+      context: { role: "worker", returnedForChanges: false },
+    };
+    const row: Record<string, unknown> = { id: "worker-1", conversationVersion: 2, refreshOperations: {} };
+    let blockerCalls = 0;
+    const seenVersions: number[] = [];
+    const notify = vi.fn();
+    const refreshMock = {
+      inputBoundary: () => ({ version: Number(row.conversationVersion), stop: 0, generation: 1 }),
+      assertInputBoundary: (_id: string, boundary: { version: number }) => {
+        if (Number(row.conversationVersion) !== boundary.version) {
+          throw Object.assign(new Error("Conversation changed before input admission. Nothing was sent; keep your draft."), { code: "SESSION_VERSION_CHANGED" });
+        }
+      },
+      blockers: vi.fn(async () => {
+        blockerCalls++;
+        if (blockerCalls === 1) {
+          // Concurrent idlePreclean commits between blockers() and assertInputBoundary().
+          row.conversationVersion = 3;
+        }
+        return [];
+      }),
+      contextUsage: () => ({ totalContextTokens: 80_000, highContextThreshold: 150_000, highContext: false }),
+      put: (r: Record<string, unknown>, op: Record<string, unknown>) => {
+        (r.refreshOperations as Record<string, unknown>)[String(op.id)] = op;
+        return op;
+      },
+      now: () => 5000,
+      refresh: vi.fn(async (p: { requestId: string; expectedVersion: number }) => {
+        seenVersions.push(p.expectedVersion);
+        const op = { id: p.requestId, status: "completed", conversationVersion: p.expectedVersion + 1 };
+        (row.refreshOperations as Record<string, unknown>)[p.requestId] = op;
+        return op;
+      }),
+    };
+    const waiting = vi.fn();
+    const handoff = createTaskHandoffRefresh({
+      store: { get: () => row },
+      todos: { rows: new Map([[task.id, task]]), raw: () => task },
+      refresh: refreshMock,
+      delivery: { refreshPreparing: new Map(), notify },
+      waiting,
+      maxAttempts: 3,
+      retryDelayMs: 5,
+    });
+
+    // Attempt 1 hits SESSION_VERSION_CHANGED -> deferred (not permanently triggerCancelled), retry scheduled.
+    expect(await handoff.delivery("worker-1", source, source.message, () => source)).toBe(false);
+    const ops1 = Object.values(row.refreshOperations as Record<string, Record<string, unknown>>);
+    expect(ops1).toHaveLength(1);
+    expect(ops1[0].triggerCancelled).toBeUndefined();
+    expect(ops1[0].errorCode).toBe("SESSION_VERSION_CHANGED");
+
+    // Attempt 2 re-evaluates against the fresh conversationVersion (3) and succeeds!
+    expect(await handoff.delivery("worker-1", source, source.message, () => source)).toBe(true);
+    expect(seenVersions).toEqual([3]);
+    handoff.close();
+  });
+
+  it("Regression 3: defers onSubmit timer to pendingImmediate if submit turn is still busy when delay elapses", async () => {
+    const scheduled: Array<{ fn: () => void; ms: number; cleared: boolean }> = [];
+    const setTimer = (fn: () => void, ms: number) => {
+      const entry = { fn, ms, cleared: false };
+      scheduled.push(entry);
+      return entry;
+    };
+    const clearTimer = (entry: { cleared: boolean }) => { entry.cleared = true; };
+
+    const h = makeRefreshHarness({ provider: "codex", tokenUsage: { last: { inputTokens: 75_000 } } });
+    // Worker is still finishing the submit turn when the short delay fires.
+    h.state.activeTurnId = "turn-submitting";
+    h.state.busy = true;
+    h.state.turnStatus = "inProgress";
+    h.factsDeps.todos.rows.set("t-sub-busy", {
+      id: "t-sub-busy",
+      code: "T603",
+      executionMode: "phases",
+      ownerId: "head-1",
+      phases: [{ id: "p1", status: "review", assigneeId: "worker-1", completedAt: null }],
+      delegations: [{ id: "h1", phaseId: "p1", managerId: "head-1", workerId: "worker-1", state: "review" }],
+    });
+
+    const preclean = createIdlePreclean({
+      store: h.store,
+      todos: h.factsDeps.todos,
+      refresh: h.refresh,
+      delivery: h.factsDeps.delivery,
+      env: { OFFICE_SUBMIT_PRECLEAN_DELAY_MS: "100" },
+      setTimer,
+      clearTimer,
+    });
+
+    preclean.onSubmit("worker-1", { taskId: "t-sub-busy", phaseId: "p1" });
+    expect(scheduled).toHaveLength(1);
+    // Fire timer while submit turn is still busy -> transitions to pendingImmediate (does not drop!).
+    scheduled[0].fn();
+    expect(preclean.hasPendingImmediate("worker-1")).toBe(true);
+    expect(h.row.conversationVersion).toBe(1);
+
+    // Submit turn finishes -> onTurnEnded runs the deferred pre-clean cleanly.
+    h.state.activeTurnId = null;
+    h.state.busy = false;
+    h.state.turnStatus = "completed";
+    const done = await preclean.onTurnEnded("worker-1");
+    expect(done.status).toBe("completed");
+    expect(h.row.conversationVersion).toBe(2);
+    expect((h.row.previousConversations as unknown[]).length).toBe(1);
+    preclean.close();
+  });
 });

@@ -132,6 +132,10 @@ function createIdlePreclean({
       reason: String(error?.message || error || "Idle pre-clean failed"),
     })).finally(() => {
       if (inflight.get(workerId) === job) inflight.delete(workerId);
+      if (!closed && !stopping() && typeof delivery?.notify === "function") {
+        const hasPending = typeof delivery.pending === "function" ? delivery.pending(workerId).length > 0 : true;
+        if (hasPending) setImmediate(() => { if (!closed && !stopping()) delivery.notify(workerId); });
+      }
     });
 
     inflight.set(workerId, job);
@@ -162,6 +166,15 @@ function createIdlePreclean({
         if (!current || current.token !== token) return;
         timers.delete(workerId);
         if (closed || stopping()) return;
+        if (!isEligibleWorker(workerId)) return;
+        const state = readState(workerId);
+        if (state.stopped) return;
+        if (isBusyState(state)) {
+          if (!hasWorkingHandoff(todos, workerId) && activeTaskWorkReasons(todos, workerId).length === 0) {
+            pendingImmediate.set(workerId, { ...meta, stage: "submit_idle", at: now() });
+          }
+          return;
+        }
         void runPreclean(workerId, "submit", meta);
       }, delayMs);
       timer?.unref?.();
@@ -173,7 +186,7 @@ function createIdlePreclean({
       const meta = pendingImmediate.get(workerId);
       if (!meta) return Promise.resolve({ status: "noop" });
       pendingImmediate.delete(workerId);
-      return runPreclean(workerId, "closed_idle", meta);
+      return runPreclean(workerId, meta.stage || "closed_idle", meta);
     },
     cancel,
     hasTimer(workerId) { return timers.has(workerId); },
