@@ -376,7 +376,12 @@ async function modelDefaults(provider, input) {
     : (await target.adapter.modelCatalog()).models;
   guard();
   const result = await store.modelDefaults(provider, models, input);
-  if (input !== undefined) stream.refresh();
+  if (input !== undefined) {
+    if (provider === "antigravity") {
+      await target.adapter.applyAutoCompactOverride?.(result.autoCompactOverride);
+    }
+    stream.refresh();
+  }
   return result;
 }
 function usageUnavailable() {

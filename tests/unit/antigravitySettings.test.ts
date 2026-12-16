@@ -306,4 +306,226 @@ describe("shared Office model defaults", () => {
     await expect(f.run()).rejects.toThrow("did not confirm");
     expect(f.paramsByCall.some(call => call.method === "session/prompt")).toBe(false);
   });
+
+  it("persists antigravity autoCompactOverride in store, rejects malformed values without mutation, and leaves codex/deepseek untouched", async () => {
+    const f = configured();
+    const models = (await f.choices()).models;
+    const initial = await f.store.modelDefaults("antigravity", models);
+    expect(initial.autoCompactOverride).toBeNull();
+    expect(f.store.antigravityAutoCompactOverride()).toBeNull();
+
+    const updated = await f.store.modelDefaults("antigravity", models, {
+      leadership: f.leadership,
+      others: f.others,
+      autoCompactOverride: "200k",
+    });
+    expect(updated.autoCompactOverride).toBe("200K");
+    expect(f.store.antigravityAutoCompactOverride()).toBe("200K");
+
+    // Reload from office.json on disk to verify persistence.
+    const reloaded = new CodexOfficeStore(f.row.workspace, {});
+    reloaded.configureModelDefaults(() => false);
+    expect(reloaded.antigravityAutoCompactOverride()).toBe("200K");
+    expect((await reloaded.modelDefaults("antigravity", models)).autoCompactOverride).toBe("200K");
+
+    // Malformed value rejects without mutating saved defaults.
+    await expect(f.store.modelDefaults("antigravity", models, {
+      leadership: f.leadership,
+      others: f.others,
+      autoCompactOverride: "101%",
+    })).rejects.toThrow(/Auto-compact threshold/);
+    expect(f.store.antigravityAutoCompactOverride()).toBe("200K");
+
+    // Omitting autoCompactOverride preserves saved override; empty/null clears it.
+    const preserved = await f.store.modelDefaults("antigravity", models, {
+      leadership: f.leadership,
+      others: f.others,
+    });
+    expect(preserved.autoCompactOverride).toBe("200K");
+
+    const cleared = await f.store.modelDefaults("antigravity", models, {
+      leadership: f.leadership,
+      others: f.others,
+      autoCompactOverride: "",
+    });
+    expect(cleared.autoCompactOverride).toBeNull();
+    expect(f.store.antigravityAutoCompactOverride()).toBeNull();
+
+    // Codex and DeepSeek defaults do not expose autoCompactOverride.
+    const deepseekDefaults = await f.store.modelDefaults("deepseek", [
+      { id: "deepseek-v4-flash[1m]", name: "DeepSeek", efforts: ["high", "max"] },
+    ]);
+    expect(deepseekDefaults).not.toHaveProperty("autoCompactOverride");
+  });
+
+  it("passes autoCompactOverride to workspace wires, recycles idle wires immediately, and defers busy wires until all sessions are idle", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "agy-autocompact-rt-"));
+    dirs.push(dir);
+    const store = new CodexOfficeStore(dir, {});
+    store.configureModelDefaults(() => false);
+    const rowA = { id: "agent-a", name: "Agent A", workspace: dir, settings: { accessMode: ":workspace" }, runtimeProvider: "antigravity" };
+    const rowB = { id: "agent-b", name: "Agent B", workspace: dir, settings: { accessMode: ":workspace" }, runtimeProvider: "antigravity" };
+    store.data.sessions.push(rowA, rowB);
+
+    const createdClients: Array<{
+      id: number;
+      options: { autoCompactOverride?: string | null } | undefined;
+      closed: boolean;
+      failure: Error | null;
+      pending: Map<number, unknown>;
+      hasPrompt: (sessionId: string) => boolean;
+      releasePrompt: (sessionId: string) => void;
+    }> = [];
+    let nextWireId = 0;
+    let nextNativeId = 0;
+    const wireConfig = () => ({
+      configOptions: [
+        select("model", "gemini-4-neon", ["gemini-4-neon"]),
+        select("thought_level", "medium", ["medium", "high"]),
+        select("mode", "auto", ["default", "auto"]),
+      ],
+    });
+
+    const createClient = (_cmd: string, _onMessage: unknown, onClose: (client: unknown) => void, options?: { autoCompactOverride?: string | null }) => {
+      const wireId = ++nextWireId;
+      const pendingPrompts = new Map<string, () => void>();
+      const client = {
+        id: wireId,
+        options,
+        closed: false,
+        failure: null as Error | null,
+        pending: new Map<number, unknown>(),
+        hasPrompt(sessionId: string) { return pendingPrompts.has(sessionId); },
+        releasePrompt(sessionId: string) {
+          const resolve = pendingPrompts.get(sessionId);
+          if (!resolve) throw new Error(`No pending prompt for ${sessionId}`);
+          pendingPrompts.delete(sessionId);
+          resolve();
+        },
+        call(method: string, params: { sessionId?: string }) {
+          if (method === "initialize") {
+            return Promise.resolve({
+              protocolVersion: 1,
+              agentCapabilities: { sessionCapabilities: { resume: {}, close: {} } },
+            });
+          }
+          if (method === "session/new") {
+            return Promise.resolve({ sessionId: `native-${++nextNativeId}`, ...wireConfig() });
+          }
+          if (method === "session/resume") {
+            return Promise.resolve({ sessionId: params.sessionId, ...wireConfig() });
+          }
+          if (method === "session/set_config_option") {
+            return Promise.resolve(wireConfig());
+          }
+          if (method === "session/prompt") {
+            const callId = Math.random();
+            client.pending.set(callId, true);
+            return new Promise(resolve => {
+              pendingPrompts.set(params.sessionId!, () => {
+                client.pending.delete(callId);
+                resolve({ stopReason: "end_turn" });
+              });
+            });
+          }
+          return Promise.resolve({});
+        },
+        notify() {},
+        answer() {},
+        async close() {
+          if (client.closed) return;
+          client.closed = true;
+          client.failure = new Error("closed");
+          onClose(client);
+        },
+      };
+      createdClients.push(client);
+      return client;
+    };
+
+    const runtime = new AntigravitySessionRuntime({
+      command: process.execPath,
+      directory: dir,
+      store,
+      publish: () => {},
+      mcpForSession: () => ({ server: { name: "office_tasks", command: "node", args: [], env: [] }, close: () => {} }),
+      replyContext: { prepare: () => {}, record: () => {} },
+      taskScope: () => ({}),
+      createClient,
+    });
+    runtime.available = () => true;
+    runtime.started = true;
+    runtime.agentCapabilities = { sessionCapabilities: { resume: {}, close: {} } };
+
+    // 1. First turn on Agent A creates wire 1 with default override (null).
+    const t1 = runtime.prompt(rowA.id, "Turn 1", "req-1", {});
+    expect(t1.status).toBe("submitted");
+    await vi.waitFor(() => expect(createdClients).toHaveLength(1));
+    expect(createdClients[0].options).toEqual({ autoCompactOverride: null });
+    await vi.waitFor(() => expect(createdClients[0].hasPrompt("native-1")).toBe(true));
+    createdClients[0].releasePrompt("native-1");
+    await vi.waitFor(() => expect(runtime.data(rowA).turn).toBeNull());
+
+    // 2. Wire 1 is now idle -> updating autoCompactOverride recycles it immediately.
+    store.data.antigravityDefaults.autoCompactOverride = "200K";
+    const idleResult = await runtime.applyAutoCompactOverride("200K");
+    expect(idleResult.recycled).toHaveLength(1);
+    expect(idleResult.deferred).toHaveLength(0);
+    expect(createdClients[0].closed).toBe(true);
+
+    // 3. Next turns on Agent A and Agent B share wire 2 created with "200K".
+    runtime.prompt(rowA.id, "Turn 2A", "req-2a", {});
+    runtime.prompt(rowB.id, "Turn 2B", "req-2b", {});
+    await vi.waitFor(() => expect(createdClients).toHaveLength(2));
+    expect(createdClients[1].options).toEqual({ autoCompactOverride: "200K" });
+    await vi.waitFor(() => expect(createdClients[1].hasPrompt("native-1") && createdClients[1].hasPrompt("native-2")).toBe(true));
+
+    // 4. Updating autoCompactOverride while wire 2 is busy defers recycling (neither turn interrupted).
+    store.data.antigravityDefaults.autoCompactOverride = "30%";
+    const busyResult = await runtime.applyAutoCompactOverride("30%");
+    expect(busyResult.recycled).toHaveLength(0);
+    expect(busyResult.deferred).toHaveLength(1);
+    expect(createdClients[1].closed).toBe(false);
+
+    // 5. Finishing Agent A while Agent B is still active keeps wire 2 alive.
+    createdClients[1].releasePrompt("native-1");
+    await vi.waitFor(() => expect(runtime.data(rowA).turn).toBeNull());
+    expect(createdClients[1].closed).toBe(false);
+    expect(runtime.data(rowB).turn).not.toBeNull();
+
+    // 6. Finishing Agent B makes the wire idle -> wire 2 recycles automatically.
+    createdClients[1].releasePrompt("native-2");
+    await vi.waitFor(() => expect(runtime.data(rowB).turn).toBeNull());
+    await vi.waitFor(() => expect(createdClients[1].closed).toBe(true));
+
+    // 7. Next turn on Agent A spawns wire 3 with "30%" and resumes native-1.
+    runtime.prompt(rowA.id, "Turn 3A", "req-3a", {});
+    await vi.waitFor(() => expect(createdClients).toHaveLength(3));
+    expect(createdClients[2].options).toEqual({ autoCompactOverride: "30%" });
+    await vi.waitFor(() => expect(createdClients[2].hasPrompt("native-1")).toBe(true));
+    createdClients[2].releasePrompt("native-1");
+    await vi.waitFor(() => expect(runtime.data(rowA).turn).toBeNull());
+
+    // 8. Pending approval or question on an otherwise idle session still defers recycle.
+    runtime.data(rowA).approvals.set("req-approval", { id: 1, options: [], ui: {} });
+    store.data.antigravityDefaults.autoCompactOverride = "250000";
+    const approvalResult = await runtime.applyAutoCompactOverride("250000");
+    expect(approvalResult.recycled).toHaveLength(0);
+    expect(approvalResult.deferred).toHaveLength(1);
+    expect(createdClients[2].closed).toBe(false);
+    runtime.data(rowA).approvals.clear();
+
+    runtime.data(rowA).questions.set("req-q", { id: 2, fields: [], ui: {} });
+    const questionResult = await runtime.applyAutoCompactOverride("250000");
+    expect(questionResult.recycled).toHaveLength(0);
+    expect(questionResult.deferred).toHaveLength(1);
+    expect(createdClients[2].closed).toBe(false);
+    runtime.data(rowA).questions.clear();
+
+    const nowIdle = await runtime.applyAutoCompactOverride("250000");
+    expect(nowIdle.recycled).toHaveLength(1);
+    expect(createdClients[2].closed).toBe(true);
+
+    await runtime.close();
+  });
 });

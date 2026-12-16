@@ -13,6 +13,7 @@ const { OFFICE_CHAT_TOOLS } = require("./codex-session-composer");
 const { ceo: CEO_ID } = require("../src/lib/office/identities.json");
 const { version: conversationVersion, conversation, forTurn, versionChanged } = require("./codex-conversations");
 const { createDuckAppearanceFromSeed } = require("../src/lib/avatars/duck-appearance");
+const { normalizeAutoCompactOverride, normalizeStoredAutoCompactOverride } = require("./antigravity-acp-client");
 
 const initialDefaults = model => ({
   leadership: { model, effort: "high" },
@@ -361,7 +362,7 @@ class CodexOfficeStore {
     const { model, effort } = deepseek;
     this.data.deepseekDefaults ??= { leadership: { model, effort }, others: { model, effort } };
     if (this.data.codexDefaults && this.data.antigravityDefaults) return;
-    this.data.antigravityDefaults ??= initialDefaults("gemini-4-neon");
+    this.data.antigravityDefaults ??= { ...initialDefaults("gemini-4-neon"), autoCompactOverride: null };
     // Only run the original Codex migration on stores that have never done it.
     if (!this.data.codexDefaults) {
       for (const row of this.data.sessions) row.settings = inheritModel(row.settings);
@@ -393,6 +394,9 @@ class CodexOfficeStore {
     if (this.data.codexDefaults && !fastModels(this.client) && this.modelSettings(row).current.fastMode)
       await modelChoices(this.client);
   }
+  antigravityAutoCompactOverride() {
+    return normalizeStoredAutoCompactOverride(this.data.antigravityDefaults?.autoCompactOverride);
+  }
   async modelDefaults(provider, catalog, input) {
     const models = catalog.filter(model => model.id && model.efforts.length);
     const field = provider + "Defaults";
@@ -410,6 +414,12 @@ class CodexOfficeStore {
             previous.model === pair.model && previous.fastMode);
         }
       }
+      if (provider === "antigravity") {
+        const hasOverride = Object.prototype.hasOwnProperty.call(input || {}, "autoCompactOverride");
+        groups.autoCompactOverride = hasOverride
+          ? normalizeAutoCompactOverride(input.autoCompactOverride)
+          : normalizeStoredAutoCompactOverride(this.data[field]?.autoCompactOverride);
+      }
       const previous = this.data[field];
       this.data[field] = groups;
       try { this.save({ durable: true }); }
@@ -417,8 +427,18 @@ class CodexOfficeStore {
       if (provider === "codex") await this.refreshQueuedModelSettings();
     }
     const { leadership, others } = this.data[field];
-    return provider === "codex" ? { leadership: this.codexSelection(leadership), others: this.codexSelection(others), models }
-      : { leadership, others, models };
+    if (provider === "codex") {
+      return { leadership: this.codexSelection(leadership), others: this.codexSelection(others), models };
+    }
+    if (provider === "antigravity") {
+      return {
+        leadership,
+        others,
+        autoCompactOverride: normalizeStoredAutoCompactOverride(this.data[field]?.autoCompactOverride),
+        models,
+      };
+    }
+    return { leadership, others, models };
   }
   async refreshQueuedModelSettings() {
     if (!this.ready) return;

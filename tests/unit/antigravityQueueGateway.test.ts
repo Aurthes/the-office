@@ -42,7 +42,7 @@ process.on("SIGUSR1", () => {
 });
 rl.on("line", line => {
   const frame = JSON.parse(line);
-  log({ method: frame.method, id: frame.id, params: frame.params, config: Object.fromEntries(configOptions.map(option => [option.id, option.currentValue])) });
+  log({ method: frame.method, id: frame.id, params: frame.params, autoCompactOverride: process.env.AGY_CLI_AUTO_COMPACT_OVERRIDE ?? null, config: Object.fromEntries(configOptions.map(option => [option.id, option.currentValue])) });
   if (frame.method === "session/cancel") {
     while (pending.length) {
       const item = pending.shift();
@@ -156,8 +156,9 @@ it.each(["queue and steer", "phase timing"])("wires Antigravity %s through the G
     const leadership = { model: "gemini-4-neon", effort: "high" };
     const others = { model: "gemini-4-neon", effort: "medium" };
     const initial = await client.call("office.modelDefaults.get", { provider });
-    expect(initial).toMatchObject({ leadership, others });
+    expect(initial).toMatchObject({ leadership, others, autoCompactOverride: null });
     await expect(client.call("office.modelDefaults.update", { provider, leadership, others: { ...others, effort: "bad" } })).rejects.toThrow();
+    await expect(client.call("office.modelDefaults.update", { provider, leadership, others, autoCompactOverride: "101%" })).rejects.toThrow();
     await expect(client.call("office.modelDefaults.update", { provider: "codex", leadership, others })).rejects.toThrow();
     expect(await client.call("office.modelDefaults.get", { provider })).toEqual(initial);
     const { ceo } = require("../../src/lib/office/identities.json");
@@ -235,14 +236,17 @@ it.each(["queue and steer", "phase timing"])("wires Antigravity %s through the G
     const queued = await client.call("session.send", { threadId, message: "Gateway queued 4", requestId: "gw-4" });
     expect(queued).toEqual({ status: "queued", journalId: "gw-4" });
     expect(readPrompts()).toHaveLength(3);
-    await client.call("office.modelDefaults.update", { provider, leadership, others: leadership });
+    await client.call("office.modelDefaults.update", { provider, leadership, others: leadership, autoCompactOverride: "200K" });
+    expect(await client.call("office.modelDefaults.get", { provider })).toMatchObject({ autoCompactOverride: "200K" });
     expect(await client.call("session.settings.choices", { threadId, provider })).toMatchObject({
       modelOverride: false, current: leadership, effective: others,
     });
 
     process.kill(Number(fs.readFileSync(pidFile, "utf8")), "SIGUSR1");
     await vi.waitFor(() => expect(readPrompts()).toHaveLength(4));
+    expect(readPrompts()[2].autoCompactOverride).toBeNull();
     expect(readPrompts()[3].config.thought_level).toBe("high");
+    expect(readPrompts()[3].autoCompactOverride).toBe("200K");
     expect(readPrompts()[3].params.prompt[0].text).toContain("Gateway queued 4");
 
     // While active in Queue mode, enqueue another message then Stop -> queued message stays held.

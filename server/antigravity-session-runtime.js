@@ -505,6 +505,66 @@ class AntigravitySessionRuntime {
   capabilitiesForWire(client) {
     return this.wireEntryFor(client)?.capabilities || this.agentCapabilities || {};
   }
+  currentAutoCompactOverride() {
+    if (this.id !== "antigravity") return null;
+    return this.store?.antigravityAutoCompactOverride?.() ?? null;
+  }
+  isWireBusy(key, entry) {
+    if (!entry?.client || entry.client.failure) return false;
+    if (entry.client.pending?.size > 0) return true;
+    for (const [id, state] of this.sessions.entries()) {
+      if (!state) continue;
+      const onWire = state.wire === entry.client || this.joined.get(state.key) === entry.client;
+      let sameWorkspace = false;
+      if (!onWire) {
+        try { sameWorkspace = this.workspaceKey(this.store.get(id)?.workspace) === key; } catch {}
+      }
+      if ((onWire || sameWorkspace) && (state.turn || state.approvals.size || state.questions.size)) {
+        return true;
+      }
+    }
+    return false;
+  }
+  async recycleWire(key, entry) {
+    if (!entry || this.wires.get(key) !== entry) return false;
+    entry.recyclePending = false;
+    const client = entry.client;
+    this.onWireClosed(key, client);
+    if (client && typeof client.close === "function") {
+      await Promise.resolve(client.close()).catch(() => {});
+    }
+    return true;
+  }
+  maybeRecycleWire(key, entry = this.wires.get(key)) {
+    if (this.closed || this.id !== "antigravity" || !entry || this.wires.get(key) !== entry) return false;
+    if (!entry.recyclePending || entry.client?.failure) return false;
+    if (this.isWireBusy(key, entry)) return false;
+    void this.recycleWire(key, entry);
+    return true;
+  }
+  async applyAutoCompactOverride(nextOverride = this.currentAutoCompactOverride()) {
+    if (this.closed || this.id !== "antigravity") return { recycled: [], deferred: [] };
+    const target = nextOverride ?? null;
+    const recycled = [];
+    const deferred = [];
+    const closers = [];
+    for (const [key, entry] of [...this.wires.entries()]) {
+      if (!entry?.client || entry.client.failure) continue;
+      if ((entry.autoCompactOverride ?? null) === target) {
+        entry.recyclePending = false;
+        continue;
+      }
+      if (this.isWireBusy(key, entry)) {
+        entry.recyclePending = true;
+        deferred.push(key);
+      } else {
+        recycled.push(key);
+        closers.push(this.recycleWire(key, entry));
+      }
+    }
+    if (closers.length) await Promise.allSettled(closers);
+    return { recycled, deferred };
+  }
   async probeInitialize() {
     const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "office-agy-init-"));
     const client = this.createClient(this.command, () => {}, () => {}, { cwd });
@@ -904,13 +964,35 @@ class AntigravitySessionRuntime {
     if (!this.available()) throw unavailable(this.label + " on this host");
     const key = this.workspaceKey(workspace);
     const existing = this.wires.get(key);
-    if (existing && !existing.client.failure) return existing.connection;
-    const entry = { key, client: null, connection: null, capabilities: null, byNative: new Map() };
-    const client = this.createClient(
-      this.command,
-      (frame, source) => this.frame(frame, source),
-      source => this.onWireClosed(key, source),
-    );
+    if (existing && !existing.client.failure) {
+      if (existing.recyclePending && !this.isWireBusy(key, existing)) {
+        void this.recycleWire(key, existing);
+      } else {
+        return existing.connection;
+      }
+    }
+    const autoCompactOverride = this.currentAutoCompactOverride();
+    const entry = {
+      key,
+      client: null,
+      connection: null,
+      capabilities: null,
+      byNative: new Map(),
+      autoCompactOverride,
+      recyclePending: false,
+    };
+    const client = this.id === "antigravity"
+      ? this.createClient(
+          this.command,
+          (frame, source) => this.frame(frame, source),
+          source => this.onWireClosed(key, source),
+          { autoCompactOverride },
+        )
+      : this.createClient(
+          this.command,
+          (frame, source) => this.frame(frame, source),
+          source => this.onWireClosed(key, source),
+        );
     entry.client = client;
     this.wireMeta.set(client, { key });
     entry.connection = client.call("initialize", { protocolVersion: 1, clientCapabilities: { elicitation: { form: {} } },
@@ -1424,6 +1506,8 @@ class AntigravitySessionRuntime {
       state.error = this.label + " result could not be saved. Check the conversation before retrying.";
     }
     this.update(row, state, true);
+    const wireKey = this.wireMeta.get(turn.client || state.wire)?.key ?? this.workspaceKey(row.workspace);
+    this.maybeRecycleWire(wireKey);
     this.publish({ type: "turnEnded", threadId: row.id, turnId: turn.id, status, error: state.error, uncertain: state.uncertain });
     if (!saveFailed && (status === "failed" || status === "interrupted")) {
       this.scheduler.scheduleRetry(row.id, { id: turn.id, status });

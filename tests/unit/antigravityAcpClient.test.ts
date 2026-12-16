@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 const require = createRequire(import.meta.url);
-const { AntigravityAcpClient, antigravityEnvironment } = require("../../server/antigravity-acp-client");
+const { AntigravityAcpClient, antigravityEnvironment, normalizeAutoCompactOverride } = require("../../server/antigravity-acp-client");
 
 describe("AntigravityAcpClient", () => {
   it("keeps only allowed standard and LC_ variables in antigravityEnvironment", () => {
@@ -114,6 +114,88 @@ describe("AntigravityAcpClient", () => {
       await client?.close();
       rmSync(directory, { recursive: true, force: true });
       rmSync(customCwd, { recursive: true, force: true });
+    }
+  }, 5000);
+
+  it("validates autoCompactOverride strictly and normalizes K/M suffixes", () => {
+    expect(normalizeAutoCompactOverride(undefined)).toBeNull();
+    expect(normalizeAutoCompactOverride(null)).toBeNull();
+    expect(normalizeAutoCompactOverride("")).toBeNull();
+    expect(normalizeAutoCompactOverride("200K")).toBe("200K");
+    expect(normalizeAutoCompactOverride("200k")).toBe("200K");
+    expect(normalizeAutoCompactOverride("250000")).toBe("250000");
+    expect(normalizeAutoCompactOverride("0.3M")).toBe("0.3M");
+    expect(normalizeAutoCompactOverride("0.3m")).toBe("0.3M");
+    expect(normalizeAutoCompactOverride("1%")).toBe("1%");
+    expect(normalizeAutoCompactOverride("30%")).toBe("30%");
+    expect(normalizeAutoCompactOverride("100%")).toBe("100%");
+
+    for (const bad of ["0", "0K", "0.0M", "-200K", "0%", "0.5%", "100.1%", "101%", " 200K", "200K ", "200 K", "200K\n", "abc", "200G", 200000, true]) {
+      expect(() => normalizeAutoCompactOverride(bad as unknown as string)).toThrow(/Auto-compact threshold/);
+    }
+  });
+
+  it("passes AGY_CLI_AUTO_COMPACT_OVERRIDE with precedence Office setting > ambient env > omitted while keeping allowlist", () => {
+    const prevOverride = process.env.AGY_CLI_AUTO_COMPACT_OVERRIDE;
+    const prevSecret = process.env.OFFICE_ACP_TEST_SECRET;
+    process.env.OFFICE_ACP_TEST_SECRET = "must-strip";
+    try {
+      delete process.env.AGY_CLI_AUTO_COMPACT_OVERRIDE;
+      const omitted = antigravityEnvironment();
+      expect(omitted).not.toHaveProperty("AGY_CLI_AUTO_COMPACT_OVERRIDE");
+      expect(omitted).not.toHaveProperty("OFFICE_ACP_TEST_SECRET");
+
+      process.env.AGY_CLI_AUTO_COMPACT_OVERRIDE = "300k";
+      const fromAmbient = antigravityEnvironment();
+      expect(fromAmbient.AGY_CLI_AUTO_COMPACT_OVERRIDE).toBe("300K");
+      expect(fromAmbient).not.toHaveProperty("OFFICE_ACP_TEST_SECRET");
+
+      const fromOffice = antigravityEnvironment({ autoCompactOverride: "200K" });
+      expect(fromOffice.AGY_CLI_AUTO_COMPACT_OVERRIDE).toBe("200K");
+      expect(fromOffice).not.toHaveProperty("OFFICE_ACP_TEST_SECRET");
+
+      const clearedToAmbient = antigravityEnvironment({ autoCompactOverride: null });
+      expect(clearedToAmbient.AGY_CLI_AUTO_COMPACT_OVERRIDE).toBe("300K");
+    } finally {
+      if (prevOverride === undefined) delete process.env.AGY_CLI_AUTO_COMPACT_OVERRIDE;
+      else process.env.AGY_CLI_AUTO_COMPACT_OVERRIDE = prevOverride;
+      if (prevSecret === undefined) delete process.env.OFFICE_ACP_TEST_SECRET;
+      else process.env.OFFICE_ACP_TEST_SECRET = prevSecret;
+    }
+  });
+
+  it("passes options.autoCompactOverride as AGY_CLI_AUTO_COMPACT_OVERRIDE to spawned ACP process", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "agy-acp-compact-"));
+    const prevOverride = process.env.AGY_CLI_AUTO_COMPACT_OVERRIDE;
+    process.env.AGY_CLI_AUTO_COMPACT_OVERRIDE = "400K";
+    let client: InstanceType<typeof AntigravityAcpClient> | undefined;
+    try {
+      const executable = join(directory, "mock-agy");
+      writeFileSync(
+        executable,
+        [
+          "#!/usr/bin/env node",
+          "const { createInterface } = require('node:readline');",
+          "const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });",
+          "rl.on('line', line => {",
+          "  const msg = JSON.parse(line);",
+          "  if (msg.method === 'inspect') {",
+          "    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { env: process.env } }) + '\\n');",
+          "  }",
+          "});",
+          "",
+        ].join("\n"),
+        { mode: 0o700 },
+      );
+
+      client = new AntigravityAcpClient(executable, () => {}, () => {}, { autoCompactOverride: "200K" });
+      const result = await client.call("inspect", {}, 5000);
+      expect(result.env.AGY_CLI_AUTO_COMPACT_OVERRIDE).toBe("200K");
+    } finally {
+      await client?.close();
+      rmSync(directory, { recursive: true, force: true });
+      if (prevOverride === undefined) delete process.env.AGY_CLI_AUTO_COMPACT_OVERRIDE;
+      else process.env.AGY_CLI_AUTO_COMPACT_OVERRIDE = prevOverride;
     }
   }, 5000);
 });

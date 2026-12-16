@@ -239,4 +239,92 @@ describe("Studio model defaults", () => {
     expect(screen.getByLabelText("Select send mode")).toHaveValue("queue");
     expect(screen.getByRole("status")).toHaveTextContent("The current turn keeps its settings.");
   });
+
+  it("exposes Antigravity Auto-compact threshold presets, custom validation, and save feedback without affecting Codex or DeepSeek", async () => {
+    const neon = "gemini-4-neon";
+    let savedOverride: string | null = null;
+    const agyModels = [{ id: neon, name: "Neon", efforts: ["medium", "high"], defaultEffort: "medium" }];
+    const deepseekModels = [{ id: "deepseek-v4-flash[1m]", name: "DeepSeek Flash", efforts: ["high", "max"], defaultEffort: "max" }];
+    const call = vi.fn(async (method: string, params: unknown) => {
+      const req = params as { provider: string; autoCompactOverride?: string | null };
+      if (req.provider === "codex") return { ...defaults, models };
+      if (req.provider === "deepseek") {
+        return {
+          leadership: { model: "deepseek-v4-flash[1m]", effort: "max" },
+          others: { model: "deepseek-v4-flash[1m]", effort: "max" },
+          models: deepseekModels,
+        };
+      }
+      if (method === "office.modelDefaults.update") {
+        savedOverride = req.autoCompactOverride ?? null;
+      }
+      return {
+        leadership: { model: neon, effort: "high" },
+        others: { model: neon, effort: "medium" },
+        autoCompactOverride: savedOverride,
+        models: agyModels,
+      };
+    });
+    const client = { call };
+
+    // Codex does not render Auto-compact threshold.
+    const view = render(React.createElement(ModelDefaultsSettings, { client, connected: true, provider: "codex" }));
+    await screen.findByRole("group", { name: "CEO and department Heads" });
+    expect(screen.queryByRole("group", { name: "Auto-compact threshold" })).toBeNull();
+
+    // DeepSeek does not render Auto-compact threshold.
+    view.rerender(React.createElement(ModelDefaultsSettings, { client, connected: true, provider: "deepseek" }));
+    await screen.findByText("Claude Code · DeepSeek defaults");
+    expect(screen.queryByRole("group", { name: "Auto-compact threshold" })).toBeNull();
+
+    // Antigravity renders Auto-compact threshold presets + custom input + validation.
+    view.rerender(React.createElement(ModelDefaultsSettings, { client, connected: true, provider: "antigravity" }));
+    const compactGroup = within(await screen.findByRole("group", { name: "Auto-compact threshold" }));
+    const presetSelect = compactGroup.getByLabelText("Auto-compact preset");
+    expect(presetSelect).toHaveValue("");
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+
+    // Select 200K preset and save.
+    fireEvent.change(presetSelect, { target: { value: "200K" } });
+    expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(call).toHaveBeenCalledWith("office.modelDefaults.update", {
+      provider: "antigravity",
+      leadership: { model: neon, effort: "high" },
+      others: { model: neon, effort: "medium" },
+      autoCompactOverride: "200K",
+    });
+    await screen.findByText("Saved for next turn");
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+
+    // Switch to Custom… and test invalid vs valid input.
+    fireEvent.change(presetSelect, { target: { value: "__custom__" } });
+    const customInput = compactGroup.getByLabelText("Custom threshold");
+    fireEvent.change(customInput, { target: { value: "101%" } });
+    expect(compactGroup.getByRole("alert")).toHaveTextContent(/Auto-compact threshold/);
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+
+    fireEvent.change(customInput, { target: { value: "0.3m" } });
+    expect(compactGroup.queryByRole("alert")).toBeNull();
+    expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(call).toHaveBeenCalledWith("office.modelDefaults.update", {
+      provider: "antigravity",
+      leadership: { model: neon, effort: "high" },
+      others: { model: neon, effort: "medium" },
+      autoCompactOverride: "0.3M",
+    });
+    await screen.findByText("Saved for next turn");
+
+    // Reset back to Default (~512K) -> sends null.
+    fireEvent.change(presetSelect, { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(call).toHaveBeenCalledWith("office.modelDefaults.update", {
+      provider: "antigravity",
+      leadership: { model: neon, effort: "high" },
+      others: { model: neon, effort: "medium" },
+      autoCompactOverride: null,
+    });
+    await screen.findByText("Saved for next turn");
+  });
 });
