@@ -8,11 +8,9 @@ const { clipText } = require("./codex-session-items");
 const { unavailableContext } = require("./office-runtime-handoff");
 const { conversations } = require("./codex-conversations");
 
-// All listed versions were verified from real, closed Office app-server rollouts.
-const supportedRolloutVersions = new Set(["0.166.0", "0.173.0", "0.177.3"]);
-
-// Read only the exact Office-owned rollout. The file's own CLI version, not
-// today's installed binary, must match a known public-item record schema.
+// Read only the exact Office-owned rollout and verify its structural
+// integrity (thread identity, closed turns, lastTurnId, and parsed messages)
+// instead of gating on a hardcoded CLI version allowlist.
 async function coldCodexHistory(home, binding, limit = Infinity) {
   const versions = conversations(binding);
   if (!versions.length) {
@@ -57,7 +55,7 @@ async function readRollout(home, binding) {
       const { type, payload, timestamp } = JSON.parse(line);
       if (type === "session_meta" && !identity) {
         identity = payload.id;
-        if (identity !== id || !supportedRolloutVersions.has(payload.cli_version)) throw unavailableContext();
+        if (identity !== id) throw unavailableContext();
       }
       // Compaction replaces model context, not the completed public chat records.
       // Its summary/replacement prompt is never imported into the excerpt.

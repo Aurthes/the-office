@@ -58,12 +58,19 @@ it("refuses context from an unfinished source turn", async () => {
   await expect(coldCodexHistory(f.home, { codexThreadId: id, hasTurns: true })).rejects.toThrow("cannot be verified");
 });
 
-it("accepts verified 0.177.3 rollouts and rejects unverified CLI versions", async () => {
-  const f = fixture(), supportedId = randomUUID(), unsupportedId = randomUUID();
-  f.rollout(supportedId, ["v177-turn"], false, "", "0.177.3");
-  f.rollout(unsupportedId, ["v999-turn"], false, "", "0.999.0");
-  expect(await coldCodexHistory(f.home, { codexThreadId: supportedId, hasTurns: true, lastTurnId: "v177-turn" }))
-    .toMatchObject([{ content: "v177-turn", clientId: "request-v177-turn" }]);
-  await expect(coldCodexHistory(f.home, { codexThreadId: unsupportedId, hasTurns: true, lastTurnId: "v999-turn" }))
+it("accepts newer Codex CLI versions when rollout structure is valid and still fails closed on incompatible schema", async () => {
+  const f = fixture(), futureId = randomUUID(), incompatibleId = randomUUID();
+  f.rollout(futureId, ["future-turn"], false, "", "0.999.0");
+  expect(await coldCodexHistory(f.home, { codexThreadId: futureId, hasTurns: true, lastTurnId: "future-turn" }))
+    .toMatchObject([{ content: "future-turn", clientId: "request-future-turn" }]);
+
+  writeFileSync(
+    path.join(f.home, "sessions", `rollout-2026-12-01T00-00-00-${incompatibleId}.jsonl`),
+    [
+      { type: "session_meta", payload: { id: incompatibleId, cli_version: "0.999.0" } },
+      { type: "event_msg", payload: { type: "unknown_turn_event", turn_id: "t1" } },
+    ].map(row => JSON.stringify(row)).join("\n") + "\n",
+  );
+  await expect(coldCodexHistory(f.home, { codexThreadId: incompatibleId, hasTurns: true, lastTurnId: "t1" }))
     .rejects.toThrow("cannot be verified");
 });
