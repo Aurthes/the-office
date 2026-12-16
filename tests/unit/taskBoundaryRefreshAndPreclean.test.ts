@@ -654,7 +654,7 @@ describe("P1: two-stage worker idle pre-clean (Codex & local-journal)", () => {
 
     const notify = vi.fn();
     const delivery = Object.assign(h.factsDeps.delivery, {
-      pending: (id: string) => (id === "worker-1" ? h.factsDeps.delivery.sources().filter((s: { state: string }) => s.state === "pending") : []),
+      pending: (id: string) => (id === "worker-1" ? h.factsDeps.delivery.sources().filter(s => s.state === "pending") : []),
       notify,
     });
     const preclean = createIdlePreclean({
@@ -913,7 +913,7 @@ describe("P1: two-stage worker idle pre-clean (Codex & local-journal)", () => {
       nativeCalls.push(method);
       if (method === "thread/turns/list") {
         await turnsListGate;
-        return { data: [{ id: "turn-1" }], nextCursor: null };
+        return { data: [{ id: "turn-1", status: "completed" }], nextCursor: null };
       }
       if (method === "thread/resume") return { model: "gpt-5.4", modelProvider: "openai", reasoningEffort: "high" };
       if (method === "thread/start") return { thread: { id: "should-not-start" }, model: "gpt-5.4", modelProvider: "openai", reasoningEffort: "high" };

@@ -363,10 +363,19 @@ class OfficeSessionRuntime {
         const old = this.options.describe?.(row) ?? handoff.binding(row);
         // No provider process is opened to build the source packet.
         const messages = [];
-        try { for (const version of [...(row.runtimeHistory || []), old].reverse()) {
-          messages.unshift(await this.readCold(version, id, 24));
+        const versions = [...(row.runtimeHistory || []), old].reverse();
+        for (let index = 0; index < versions.length; index++) {
+          const version = versions[index];
+          try {
+            messages.unshift(await this.readCold(version, id, 24));
+          } catch {
+            // The current active binding (index === 0) must be verified; older
+            // retired runtimeHistory entries only backfill up to 24 excerpt items.
+            if (index === 0) throw handoff.unavailableContext();
+            break;
+          }
           if (messages.flat().filter(handoff.isExcerptMessage).length >= 24) break;
-        } } catch { throw handoff.unavailableContext(); }
+        }
         if (!inbox) {
           const existing = messages.flat().find(item => item.role === "user" && item.clientId === requestId);
           if (existing) {

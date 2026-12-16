@@ -110,3 +110,37 @@ it("reconciles terminal queued Codex turns from closed rollouts while keeping un
   expect(Object.keys(row.queuedInputs)).toEqual(["open", "unseen"]);
   expect(saved).toBe(1);
 });
+
+it("stops retired previousConversations backfill when an older archived rollout was pruned, while still failing closed on missing current or corrupt retired rollouts", async () => {
+  const f = fixture(), prunedOld = randomUUID(), keptPrev = randomUUID(), current = randomUUID();
+  f.rollout(keptPrev, ["kept-prev"]);
+  f.rollout(current, ["latest"]);
+  const binding = {
+    codexThreadId: current,
+    conversationVersion: 3,
+    hasTurns: true,
+    lastTurnId: "latest",
+    previousConversations: [
+      { version: 1, nativeThreadId: prunedOld, turnIds: ["pruned-turn"] },
+      { version: 2, nativeThreadId: keptPrev, turnIds: ["kept-prev"] },
+    ],
+  };
+  expect((await coldCodexHistory(f.home, binding, 24)).map((item: { content: string }) => item.content))
+    .toEqual(["kept-prev", "latest"]);
+
+  // Current active thread missing must still fail closed.
+  const missingCurrent = randomUUID();
+  await expect(coldCodexHistory(f.home, { codexThreadId: missingCurrent, hasTurns: true, lastTurnId: "t1" }, 24))
+    .rejects.toThrow("cannot be verified");
+
+  // Retired rollout present on disk but unfinished/corrupt must still fail closed.
+  const corruptPrev = randomUUID();
+  f.rollout(corruptPrev, ["unfinished"], true);
+  await expect(coldCodexHistory(f.home, {
+    codexThreadId: current,
+    conversationVersion: 2,
+    hasTurns: true,
+    lastTurnId: "latest",
+    previousConversations: [{ version: 1, nativeThreadId: corruptPrev, turnIds: ["unfinished"] }],
+  }, 24)).rejects.toThrow("cannot be verified");
+});

@@ -21,13 +21,20 @@ async function coldCodexHistory(home, binding, limit = Infinity) {
   for (const version of versions.reverse()) {
     const current = version.current;
     if (!current && !version.turnIds.length) continue;
-    messages.unshift(...await readRollout(home, {
-      codexThreadId: version.nativeThreadId,
-      lastTurnId: current ? binding.lastTurnId : undefined,
-      hasTurns: current ? binding.hasTurns : version.turnIds.length > 0,
-      revertedTurnIds: current ? binding.revertedTurnIds : [],
-      retainedTurnIds: current ? null : version.turnIds,
-    }));
+    try {
+      messages.unshift(...await readRollout(home, {
+        codexThreadId: version.nativeThreadId,
+        lastTurnId: current ? binding.lastTurnId : undefined,
+        hasTurns: current ? binding.hasTurns : version.turnIds.length > 0,
+        revertedTurnIds: current ? binding.revertedTurnIds : [],
+        retainedTurnIds: current ? null : version.turnIds,
+      }));
+    } catch (error) {
+      // The current active thread must remain strictly verified; retired
+      // previousConversations rollouts may have been pruned from disk.
+      if (!current && error?.missingRollout) break;
+      throw error;
+    }
     if (messages.length >= limit) break;
   }
   return Number.isFinite(limit) ? messages.slice(-limit) : messages;
@@ -43,7 +50,7 @@ async function readRollout(home, binding) {
     if (entry.isFile() && entry.name.startsWith("rollout-") && filename.test(entry.name))
       matches.push(path.join(entry.parentPath, entry.name));
   }
-  if (!matches.length) throw unavailableContext();
+  if (!matches.length) throw Object.assign(unavailableContext(), { missingRollout: true });
   matches.sort((a, b) => path.basename(a).localeCompare(path.basename(b)));
   const messages = [];
   let identity, active = null, completed = null, items = [];

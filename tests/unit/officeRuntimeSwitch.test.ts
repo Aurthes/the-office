@@ -142,3 +142,60 @@ it("routes an idle chat through DeepSeek and Antigravity with distinct journal i
   expect(Reflect.get(rows[1], "agyBinding")).not.toBe(binding);
   await runtime.close();
 });
+
+it("keeps verified current context when an older retired runtimeHistory entry is unavailable, while still rejecting when the current binding fails", async () => {
+  const rows: Record<string, unknown>[] = [
+    {
+      id: "si-head",
+      runtimeProvider: "codex",
+      codexThreadId: "current-codex",
+      runtimeHistory: [
+        { runtimeProvider: "codex", codexThreadId: "purged-old-codex" },
+        { runtimeProvider: "antigravity", agyBinding: "mid-agy" },
+      ],
+    },
+    {
+      id: "broken-current",
+      runtimeProvider: "codex",
+      codexThreadId: "broken-codex",
+    },
+  ];
+  const writes: unknown[][] = [];
+  const store = { data: { sessions: rows }, get: (id: string) => rows.find(row => row.id === id), save() {} };
+  const runtime = new OfficeSessionRuntime(store, "codex", (id: string) => ({
+    id, start: () => {}, ready: () => true, close: () => {},
+    state: () => ({ busy: false }),
+    queueOutstanding: () => false,
+    capabilities: () => ({ send: true }),
+    async send(thread: string, message: string, _request: string, _files: unknown, options: {
+      onDispatch(): void; onAccepted(result: { turnId: string }): void; handoffContext: string;
+    }) {
+      options.onDispatch();
+      writes.push([id, thread, message, options.handoffContext]);
+      const result = { status: "started", turnId: id + "-turn" };
+      options.onAccepted(result);
+      return result;
+    },
+  }), {
+    readCold: (_provider: string, binding: { codexThreadId?: string; agyBinding?: string }) => {
+      if (binding.codexThreadId === "purged-old-codex") throw new Error("Prior Office context is unavailable or cannot be verified.");
+      if (binding.codexThreadId === "broken-codex") throw new Error("Prior Office context is unavailable or cannot be verified.");
+      if (binding.agyBinding === "mid-agy") return [{ role: "assistant", content: "Mid AGY marker" }];
+      return [{ role: "assistant", content: "Latest Codex marker" }];
+    },
+  });
+
+  await runtime.start();
+  runtime.select("antigravity");
+  await setImmediate();
+
+  // Succeeds with verified current + mid history despite purged oldest runtimeHistory entry.
+  const res = await runtime.send("si-head", "Freefall vs Skydive", "req-si-1", []);
+  expect(res.turnId).toBe("antigravity-turn");
+  expect(writes).toEqual([["antigravity", "si-head", "Freefall vs Skydive", expect.stringContaining("Latest Codex marker")]]);
+  expect(String(writes[0][3])).toContain("Mid AGY marker");
+
+  // Current active binding failing must still reject.
+  await expect(runtime.send("broken-current", "Hello", "req-broken-1", [])).rejects.toThrow("cannot be verified");
+  await runtime.close();
+});
