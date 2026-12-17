@@ -916,6 +916,21 @@ describe("phase conflicts returned through MCP", () => {
       current: { id: f.task.id, revision: curRev, phaseId: f.pb, handoffId: null, handoffState: null },
     });
     expect(f.store.data.requests[staleDelegate.requestId]).toBeUndefined();
+
+    // Return phase A (accept: false) -> pre-return submit must fail with TODO_REVISION_CONFLICT,
+    // while post-return drift (sibling edit) succeeds through OfficeDelegation.submit.
+    await f.runtime.review(f.input(f.pa, f.owner, { handoffId, accept: false, notes: "Need fix" }));
+    const returnRev = f.todos.raw(f.task.id).revision;
+    const preReturnSubmit = f.input(f.pa, f.a, { revision: staleRev, handoffId, report: "Stale pre-return" });
+    await expect(f.runtime.submit(preReturnSubmit)).rejects.toMatchObject({
+      code: "TODO_REVISION_CONFLICT",
+      current: { id: f.task.id, revision: returnRev, phaseId: f.pa, handoffId, handoffState: "working" },
+    });
+    expect(f.store.data.requests[preReturnSubmit.requestId]).toBeUndefined();
+
+    f.todos.change(f.input(f.pb, f.owner, { documentation: "post-return sibling edit" }), "edit");
+    const postReturnSubmit = await f.runtime.submit(f.input(f.pa, f.a, { revision: returnRev, handoffId, report: "Fixed after return" }));
+    expect(postReturnSubmit.todo.phases.find((p: { id: string }) => p.id === f.pa).status).toBe("review");
   });
 });
 

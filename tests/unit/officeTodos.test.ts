@@ -839,4 +839,87 @@ describe("T1076 create phase id rejection, phase revision drift tolerance, and s
       expect(err.current).toMatchObject({ id: task.id, revision: curRev });
     }
   });
+
+  it("rejects pre-return, pre-reopen, pre-delegate, and legacy returned drift while allowing post-return/post-reopen drift", () => {
+    const f = fixture();
+    const task = f.create({
+      executionMode: "phases",
+      ownerId: "alice",
+      phases: [
+        { title: "P1", assigneeId: "bob", acceptanceManagerId: "alice" },
+        { title: "P2", assigneeId: "alice" },
+      ],
+    });
+    const [p1] = task.phases.map((p: { id: string }) => p.id);
+    const preDelegateRev = task.revision;
+
+    // Delegate P1 to bob -> stamps entry.activeRevision
+    const delegated = f.change(task.id, "delegate", { actorId: "alice", phaseId: p1, assigneeId: "bob", instructions: "Do work" });
+    const handoffId = delegated.delegations.at(-1).id;
+    expect(delegated.delegations.at(-1).activeRevision).toBe(delegated.revision);
+
+    // Pre-delegate revision must not slip through start/submit drift tolerance.
+    const capture = (fn: () => void) => {
+      try { fn(); } catch (e) { return e as { code?: string; current?: Record<string, unknown> }; }
+      throw new Error("Expected conflict");
+    };
+    expect(capture(() => f.todos.change({ id: task.id, revision: preDelegateRev, actorId: "bob", phaseId: p1 }, "start"))).toMatchObject({
+      code: "TODO_REVISION_CONFLICT", current: { revision: delegated.revision, phaseId: p1, handoffId },
+    });
+    expect(capture(() => f.todos.change({ id: task.id, revision: preDelegateRev, actorId: "bob", phaseId: p1, handoffId, report: "stale" }, "submit"))).toMatchObject({
+      code: "TODO_REVISION_CONFLICT", current: { revision: delegated.revision, phaseId: p1, handoffId },
+    });
+
+    // Submit and return (accept: false) -> stamps entry.activeRevision to returnRev
+    const submitted = f.change(task.id, "submit", { actorId: "bob", phaseId: p1, handoffId, report: "First try" });
+    const preReturnRev = delegated.revision;
+    const returned = f.change(task.id, "review", { actorId: "alice", phaseId: p1, handoffId, accept: false, notes: "Fix edge case" });
+    const returnRev = returned.revision;
+    expect(returned.delegations.at(-1).activeRevision).toBe(returnRev);
+    expect(submitted.revision).toBeLessThan(returnRev);
+
+    // Pre-return stale revisions reject on both start and submit.
+    expect(capture(() => f.todos.change({ id: task.id, revision: preReturnRev, actorId: "bob", phaseId: p1 }, "start"))).toMatchObject({
+      code: "TODO_REVISION_CONFLICT", current: { revision: returnRev, phaseId: p1, handoffId, handoffState: "working" },
+    });
+    expect(capture(() => f.todos.change({ id: task.id, revision: preReturnRev, actorId: "bob", phaseId: p1, handoffId, report: "Blind retry" }, "submit"))).toMatchObject({
+      code: "TODO_REVISION_CONFLICT", current: { revision: returnRev, phaseId: p1, handoffId, handoffState: "working" },
+    });
+
+    // Legacy returned entry without activeRevision rejects drift strictly.
+    const rawRow = f.todos.raw(task.id);
+    delete rawRow.delegations.at(-1).activeRevision;
+    f.change(task.id, "edit", { actorId: "alice", documentation: "Bump rev after legacy return" });
+    expect(capture(() => f.todos.change({ id: task.id, revision: returnRev, actorId: "bob", phaseId: p1, handoffId, report: "Legacy drift" }, "submit"))).toMatchObject({
+      code: "TODO_REVISION_CONFLICT",
+    });
+    // Restore activeRevision -> post-return drift (sibling edit) succeeds on start & submit!
+    f.todos.raw(task.id).delegations.at(-1).activeRevision = returnRev;
+    const startedAfterReturn = f.todos.change({ id: task.id, revision: returnRev, actorId: "bob", phaseId: p1 }, "start").todo;
+    expect(startedAfterReturn.phases[0].status).toBe("running");
+    const submittedAfterReturn = f.todos.change({ id: task.id, revision: returnRev, actorId: "bob", phaseId: p1, handoffId, report: "Fixed edge case" }, "submit").todo;
+    expect(submittedAfterReturn.phases[0].status).toBe("review");
+
+    // Accept (completes P1) then reopen -> stamps phase.activeRevision
+    const accepted = f.change(task.id, "review", { actorId: "alice", phaseId: p1, handoffId, accept: true, notes: "Verified" });
+    const preReopenRev = accepted.revision;
+    const reopened = f.change(task.id, "reopen", { actorId: "alice", phaseId: p1 });
+    const reopenRev = reopened.revision;
+    expect(reopened.phases[0].activeRevision).toBe(reopenRev);
+
+    // Pre-reopen stale revision rejects on start and direct submit.
+    expect(capture(() => f.todos.change({ id: task.id, revision: preReopenRev, actorId: "bob", phaseId: p1 }, "start"))).toMatchObject({
+      code: "TODO_REVISION_CONFLICT", current: { revision: reopenRev, phaseId: p1, phaseStatus: "queued" },
+    });
+    expect(capture(() => f.todos.change({ id: task.id, revision: preReopenRev, actorId: "bob", phaseId: p1, report: "Stale direct" }, "submit"))).toMatchObject({
+      code: "TODO_REVISION_CONFLICT", current: { revision: reopenRev, phaseId: p1, phaseStatus: "queued" },
+    });
+
+    // Post-reopen drift (sibling edit) succeeds on start & direct submit.
+    f.change(task.id, "edit", { actorId: "alice", documentation: "Sibling edit after reopen" });
+    const startedAfterReopen = f.todos.change({ id: task.id, revision: reopenRev, actorId: "bob", phaseId: p1 }, "start").todo;
+    expect(startedAfterReopen.phases[0].status).toBe("running");
+    const submittedAfterReopen = f.todos.change({ id: task.id, revision: reopenRev, actorId: "bob", phaseId: p1, report: "Reopened work done" }, "submit").todo;
+    expect(submittedAfterReopen.phases[0].status).toBe("review");
+  });
 });

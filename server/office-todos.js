@@ -514,7 +514,15 @@ class OfficeTodos {
     if (!agents.some(a => a.id === actor && !a.archived)) return false;
     const phase = row.phases.find(p => p.id === input.phaseId);
     if (!phase || phase.completedAt != null) return false;
+    if (Number.isInteger(phase.activeRevision) && input.revision < phase.activeRevision) return false;
     const entry = activeDelegation(row, phase.id);
+    if (entry) {
+      if (Number.isInteger(entry.activeRevision)) {
+        if (input.revision < entry.activeRevision) return false;
+      } else if (entry.review?.accepted === false) {
+        return false;
+      }
+    }
     if (action === "submit") {
       if (entry) {
         return input.handoffId === entry.id && entry.state === "working" && actor === entry.workerId;
@@ -642,7 +650,7 @@ class OfficeTodos {
       if (!row.replyContext && candidate && (!candidate.taskId || candidate.taskId === row.id)) row.replyContext = candidate;
       if (!entry) phase.acceptanceManagerId = manager;
       row.delegations ||= [];
-      row.delegations.push({ id: uuid(), phaseId: phase.id, ...(input.usageTrigger === "todoRun" ? { trigger: "todoRun" } : {}), managerId: manager, workerId: input.assigneeId, instructions, acceptanceCriteria, state: "working", createdAt: this.now(), replyContext: taskReplyContext(row, candidate, phase.id), delivery: { recipientId: input.assigneeId, requestId: `delegation-${uuid()}`, state: "pending", sender: actor, ...urgency(input), ...(input.refreshIntent ? { refreshIntent: { ...refreshIntent(input.refreshIntent), nextScope: { taskId: row.id, ...(isPhaseTask(row) ? { phaseId: phase.id } : {}) } } } : {}) } });
+      row.delegations.push({ id: uuid(), phaseId: phase.id, ...(input.usageTrigger === "todoRun" ? { trigger: "todoRun" } : {}), managerId: manager, workerId: input.assigneeId, instructions, acceptanceCriteria, state: "working", activeRevision: row.revision + 1, createdAt: this.now(), replyContext: taskReplyContext(row, candidate, phase.id), delivery: { recipientId: input.assigneeId, requestId: `delegation-${uuid()}`, state: "pending", sender: actor, ...urgency(input), ...(input.refreshIntent ? { refreshIntent: { ...refreshIntent(input.refreshIntent), nextScope: { taskId: row.id, ...(isPhaseTask(row) ? { phaseId: phase.id } : {}) } } } : {}) } });
       phase.assigneeId = input.assigneeId; phase.assigneeName = this.agents().find(a => a.id === input.assigneeId)?.name || input.assigneeId; phase.status = "queued";
       message = `Delegated phase: ${phase.title}`;
     } else if (action === "submit") {
@@ -688,7 +696,10 @@ class OfficeTodos {
         entry.review = { accepted: input.accept, notes, at: this.now(), managerId: entry.managerId, actor };
         entry.state = input.accept ? "accepted" : "working";
         phase.status = input.accept ? "paused" : "queued";
-        if (!input.accept) entry.delivery = { recipientId: entry.workerId, requestId: `delegation-${uuid()}`, state: "pending", sender: actor, ...urgency(input) };
+        if (!input.accept) {
+          entry.activeRevision = row.revision + 1;
+          entry.delivery = { recipientId: entry.workerId, requestId: `delegation-${uuid()}`, state: "pending", sender: actor, ...urgency(input) };
+        }
         else if (!activeDelegation(row, phase.id)) { phase.completedAt = this.now(); phase.status = "done"; phase.notes = notes; }
         message = `Manager ${input.accept ? "accepted" : "returned"} phase ${phase.title}: ${reviewEventSummary(notes)}`;
       }
@@ -718,6 +729,7 @@ class OfficeTodos {
       }
       this.stopClock(row, this.now(), phase.id); delete phase.activity;
       phase.completedAt = action === "complete" ? phase.completedAt ?? this.now() : null; phase.status = action === "complete" ? "done" : "queued";
+      if (action === "reopen") phase.activeRevision = row.revision + 1;
       message = `${action === "complete" ? "Completed" : "Reopened"} phase: ${phase.title}`;
     } else if (action === "archive" || action === "restore") {
       if (openDelegations(row).length) throw new Error("Review or recall all open phase handoffs before archiving");
