@@ -107,17 +107,17 @@ describe("office-mcp-role-scope unit contract", () => {
     }
   });
 
-  it("filters real office_tasks catalog to 18 core Worker tools plus peer handoffs and 26 Head/CEO tools with significant byte reduction", async () => {
+  it("filters real office_tasks catalog to 18 core Worker tools plus peer handoffs and 27 Head/CEO tools with significant byte reduction", async () => {
     const full = await handleMcpFrame({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }, { verify: null, backend: "antigravity" });
     const fullTools: Array<{ name: string }> = full.tools;
     const headTools = filterMcpToolsForRole(fullTools, { company: HEAD_COMPANY, actorId: HEAD_ID, env: {} });
     const workerTools = filterMcpToolsForRole(fullTools, { company: WORKER_COMPANY, actorId: WORKER_ID, env: {} });
     const disabledTools = filterMcpToolsForRole(fullTools, { company: WORKER_COMPANY, actorId: WORKER_ID, env: { OFFICE_MCP_ROLE_SCOPING: "0" } });
 
-    expect(fullTools).toHaveLength(30);
-    expect(headTools).toHaveLength(26);
+    expect(fullTools).toHaveLength(31);
+    expect(headTools).toHaveLength(27);
     expect(workerTools).toHaveLength(21);
-    expect(disabledTools).toHaveLength(30);
+    expect(disabledTools).toHaveLength(31);
 
     const headNames = new Set(headTools.map((t: { name: string }) => t.name));
     const workerNames = new Set(workerTools.map((t: { name: string }) => t.name));
@@ -218,26 +218,27 @@ describe("office-mcp-http role-scoping integration", () => {
     });
     expect(headRes.status).toBe(200);
     const headList = JSON.parse(headRes.body).result.tools;
-    expect(headList).toHaveLength(26);
+    expect(headList).toHaveLength(27);
     expect(headList.some((t: { name: string }) => t.name === "todo_create")).toBe(true);
+    expect(headList.some((t: { name: string }) => t.name === "todo_rename")).toBe(true);
     expect(headList.some((t: { name: string }) => t.name === "session_refresh")).toBe(false);
 
-    // Broken resolver fails safe to leadership (26 tools)
+    // Broken resolver fails safe to leadership (27 tools)
     const brokenRes = await invokeMockHandler(handler, {
       headers: { authorization: "Bearer broken-tok" },
       body: JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/list", params: {} }),
     });
     expect(brokenRes.status).toBe(200);
-    expect(JSON.parse(brokenRes.body).result.tools).toHaveLength(26);
+    expect(JSON.parse(brokenRes.body).result.tools).toHaveLength(27);
 
     // Meter recorded exact filtered counts (once per tools/list, no double recording)
     const catalogEvents = recorded.filter(e => e.kind === "catalog");
     expect(catalogEvents).toHaveLength(3);
     expect(catalogEvents[0].toolCount).toBe(21);
     expect(catalogEvents[0].bytes).toBe(Buffer.byteLength(JSON.stringify({ tools: workerList }), "utf8"));
-    expect(catalogEvents[1].toolCount).toBe(26);
+    expect(catalogEvents[1].toolCount).toBe(27);
     expect(catalogEvents[1].bytes).toBe(Buffer.byteLength(JSON.stringify({ tools: headList }), "utf8"));
-    expect(catalogEvents[2].toolCount).toBe(26);
+    expect(catalogEvents[2].toolCount).toBe(27);
 
     // tools/call is NEVER blocked by role scoping (backend permission enforcement remains authoritative)
     const callRes = await invokeMockHandler(handler, {
@@ -268,6 +269,6 @@ describe("office-mcp-http role-scoping integration", () => {
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
     });
     expect(res.status).toBe(200);
-    expect(JSON.parse(res.body).result.tools).toHaveLength(30);
+    expect(JSON.parse(res.body).result.tools).toHaveLength(31);
   });
 });

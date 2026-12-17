@@ -698,6 +698,11 @@ const methods = {
   },
   "todo.company_tools": p => company.companyTools(p),
   "todo.recruit": p => company.recruit(p),
+  "todo.rename": async p => {
+    const result = await company.rename(p);
+    stream.changed(result.agentId);
+    return result;
+  },
   "todo.delegate": async p => {
     const result = await delegation.delegate(p);
     if (p.assigneeId) idlePreclean?.cancel(p.assigneeId);

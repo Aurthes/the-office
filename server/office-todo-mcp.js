@@ -23,6 +23,7 @@ const properties = {
   includeHistory: { type: "boolean", description: "Events and closed details." },
   includeRoster: { type: "boolean", description: "Include staff and departments." },
   actorId: { type: "string" },
+  agentId: { type: "string" },
   name: { type: "string" },
   templateId: nullableString(),
   title: { type: "string" },
@@ -79,6 +80,7 @@ const properties = {
 const definitions = [
   ["organization", "Read reporting lines.", ["actorId", "departmentId", "allDepartments"], ["actorId"]],
   ["recruit", "Heads: recruit direct report (templateId: omit=default, null=fresh).", ["actorId", "name", "reason", "requestId", "templateId"], ["actorId", "name", "reason", "requestId"]],
+  ["rename", "Heads/CEO: rename an Office agent.", ["actorId", "agentId", "name", "requestId"], ["actorId", "agentId", "name", "requestId"]],
   ["delegate", "Assign an Office employee asynchronously. Include phaseId for phases.", ["id", "revision", "actorId", "assigneeId", "instructions", "acceptanceCriteria", "requestId", "phaseId"], ["id", "revision", "actorId", "assigneeId", "instructions", "requestId"]],
   ["submit", "Use phaseId. Include active handoffId or submit to acceptance manager.", ["id", "revision", "actorId", "report", "requestId", "phaseId", "handoffId"], ["id", "revision", "actorId", "report", "requestId"]],
   ["review", "Phase review requires phaseId + exact handoffId.", ["id", "revision", "actorId", "accept", "notes", "requestId", "phaseId", "handoffId"], ["id", "revision", "actorId", "accept", "notes", "requestId"]],

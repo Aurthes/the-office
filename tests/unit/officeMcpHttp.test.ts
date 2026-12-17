@@ -382,10 +382,11 @@ describe("codex-office-gateway Streamable HTTP /mcp integration", () => {
       const listRes = await mcpPost({ jsonrpc: "2.0", id: 3, method: "tools/list", params: {} });
       expect(listRes.status).toBe(200);
       const listJson = await listRes.json();
-      // First employee in a new department is initialized as Head (26 tools: UI-only refresh/restore omitted, leadership kept)
-      expect(listJson.result.tools).toHaveLength(26);
+      // First employee in a new department is initialized as Head (27 tools: UI-only refresh/restore omitted, leadership kept)
+      expect(listJson.result.tools).toHaveLength(27);
       expect(listJson.result.tools.some((t: { name: string }) => t.name === "todo_list")).toBe(true);
       expect(listJson.result.tools.some((t: { name: string }) => t.name === "todo_create")).toBe(true);
+      expect(listJson.result.tools.some((t: { name: string }) => t.name === "todo_rename")).toBe(true);
       expect(listJson.result.tools.some((t: { name: string }) => t.name === "session_refresh")).toBe(false);
       expect(listJson.result.tools.some((t: { name: string }) => t.name === "session_refresh_status")).toBe(false);
       expect(listJson.result.tools.some((t: { name: string }) => t.name === "session_refresh_checkpoint")).toBe(false);
@@ -410,6 +411,19 @@ describe("codex-office-gateway Streamable HTTP /mcp integration", () => {
       const todoListJson = await todoListRes.json();
       expect(todoListJson.result.isError).toBeUndefined();
       expect(Array.isArray(JSON.parse(todoListJson.result.content[0].text).todos)).toBe(true);
+
+      const renameRes = await mcpPost({
+        jsonrpc: "2.0",
+        id: 41,
+        method: "tools/call",
+        params: { name: "todo_rename", arguments: { actorId: threadId, agentId: threadId, name: "Renamed Head", requestId: "http-rename-1" } },
+      });
+      expect(renameRes.status).toBe(200);
+      const renameJson = await renameRes.json();
+      expect(renameJson.result.isError).toBeUndefined();
+      expect(JSON.parse(renameJson.result.content[0].text)).toEqual({ agentId: threadId, name: "Renamed Head" });
+      const renamedSnapshot = await client.call("office.snapshot", {}) as { agents: Array<{ id: string; name: string }> };
+      expect(renamedSnapshot.agents.find(agent => agent.id === threadId)?.name).toBe("Renamed Head");
 
       const taskCall = async (name: string, args: Record<string, unknown>) => {
         const res = await mcpPost({ jsonrpc: "2.0", id: 46, method: "tools/call", params: { name, arguments: args } });

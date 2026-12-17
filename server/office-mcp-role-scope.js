@@ -13,6 +13,7 @@ const UI_ONLY_MCP_TOOLS = new Set([
 const LEADERSHIP_ONLY_MCP_TOOLS = new Set([
   "todo_create",
   "todo_recruit",
+  "todo_rename",
   "todo_archive",
   "todo_reopen",
   "important_notify",

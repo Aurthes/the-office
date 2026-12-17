@@ -196,5 +196,29 @@ class OfficeCompany {
     return this.store.createSession({ actorId: manager.id, name: input.name, projectId: manager.projectId, workspace: manager.workspace, reason: recruitment.reason, requestId: input.requestId,
       ...(input.templateId === undefined ? {} : { templateId: input.templateId }) }, { recruitment });
   }
+  rename(input) {
+    if (typeof input?.agentId !== "string" || !input.agentId.trim()) throw new Error("Choose an existing Office agent");
+    const people = this.organization();
+    const actor = people.find(row => row.id === input.actorId);
+    if (!actor) throw new Error("Choose an existing Office agent");
+    const target = people.find(row => row.id === input.agentId);
+    if (!target) throw new Error("Choose an existing Office agent");
+    const directory = organizationDepartments(this.store.projects(), people, this.descriptions);
+    const isCeo = actor.id === CEO_ID || /^ceo$/i.test(String(actor.title || "").trim());
+    const headedDepartments = directory.filter(department => department.heads.some(head => head.id === actor.id));
+    if (!isCeo && !headedDepartments.length) throw new Error("Only the CEO or a department Head can rename agents");
+    if (!isCeo) {
+      const inHeadedDepartment = headedDepartments.some(department =>
+        department.members.some(member => member.id === target.id)
+        && (target.id === actor.id || !department.heads.some(head => head.id === target.id)),
+      );
+      const isDirectReport = Array.isArray(target.reportsTo) && target.reportsTo.includes(actor.id);
+      if (target.id === CEO_ID || (!isDirectReport && !inHeadedDepartment)) {
+        throw new Error("Department Heads can only rename themselves or non-Head agents in their own department");
+      }
+    }
+    return this.store.renameSession({ threadId: target.id, name: input.name, requestId: input.requestId })
+      .then(result => ({ agentId: result.threadId, name: result.name }));
+  }
 }
 module.exports = { OfficeCompany, compactCompanyContext, WORKFLOW, WORKER_WORKFLOW, TASK_WORKFLOW, HOT_MCP_SIGNATURES, MANAGER_MCP_SIGNATURES, buildWorkflowForRole, isLeadershipRole };
