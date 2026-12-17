@@ -340,7 +340,7 @@ class CodexOfficeStore {
     }
     return this.firefighterCreation;
   }
-  renameSession(input) { const row = this.get(input.threadId), name = this.name(input.name); return this.mutation(row.id, () => this.once(input, async () => { if (row.codexThreadId && (row.runtimeProvider ?? "codex") === "codex" && this.client?.ready !== false) await this.client.call("thread/name/set", { threadId: row.codexThreadId, name }); row.name = name; return { threadId: row.id, name }; })); }
+  renameSession(input) { const row = this.get(input.threadId), name = this.name(input.name); return this.mutation(row.id, () => this.once(input, async () => { if (row.codexThreadId && (row.runtimeProvider ?? "codex") === "codex" && typeof this.client?.call === "function" && this.client.ready !== false) await this.client.call("thread/name/set", { threadId: row.codexThreadId, name }); row.name = name; return { threadId: row.id, name }; })); }
   forkSession(input) {
     const source = this.get(input.threadId), name = this.name(input.name || (source.name.slice(0, 110) + " (fork)"));
     if (input.lastTurnId !== undefined && (typeof input.lastTurnId !== "string" || !input.lastTurnId.trim() || input.lastTurnId.length > 160 || !source.codexThreadId)) throw new Error("Choose a completed turn from this conversation");

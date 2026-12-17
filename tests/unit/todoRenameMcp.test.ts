@@ -179,5 +179,14 @@ describe("todo_rename thin MCP contract", () => {
       threadId: "live-codex-thread",
       name: "Owen",
     });
+
+    // Legacy Codex session renames locally when Codex client is absent (null/undefined, e.g. Antigravity-only gateway).
+    const noCodexClientFixture = await createCompanyFixture({ codexReady: true });
+    noCodexClientFixture.store.client = null;
+    noCodexClientFixture.store.get("worker-1").codexThreadId = "legacy-codex-thread";
+    await expect(
+      noCodexClientFixture.company.rename({ actorId: "office-head-1", agentId: "worker-1", name: "Owen", requestId: "no-client-1" }),
+    ).resolves.toEqual({ agentId: "worker-1", name: "Owen" });
+    expect(noCodexClientFixture.store.get("worker-1").name).toBe("Owen");
   });
 });
