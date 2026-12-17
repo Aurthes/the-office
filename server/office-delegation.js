@@ -52,23 +52,25 @@ class OfficeDelegation {
       if (this.inflight.has(input.assigneeId)) throw new Error("This employee is receiving another task; refresh before delegating");
       // Recheck that both conversations still exist after asynchronous readiness checks.
       this.company.assertDelegate(manager, input.assigneeId);
-      const result = this.todos.change(input, "delegate");
+      const result = this.todos.change(input, "delegate", { postReservation: true });
       await this.deliver(result.todo.id, isPhaseTask(result.todo) ? input.phaseId : undefined);
       return this.todos.get({ id: result.todo.id });
-    });
+    }, "delegate");
   }
   async onceForChange(input, change, action) {
     // Reject stale requests before reserving an ID. Known IDs must reach
     // once() for replay checks. change() rechecks the revision at commit.
     if (!Object.hasOwn(this.store.data.requests, input.requestId || "")) {
       const row = this.todos.raw(input.id);
-      if (row.revision !== input.revision) throw this.todos.revisionConflict(row, input, action);
+      if (row.revision !== input.revision && !this.todos.canToleratePhaseRevisionDrift(row, input, action)) {
+        throw this.todos.revisionConflict(row, input, action);
+      }
     }
     return this.store.once(input, change);
   }
   submit(input) {
     return this.onceForChange(input, () => {
-      const result = this.todos.change(input, "submit");
+      const result = this.todos.change(input, "submit", { postReservation: true });
       // The worker's tool must return even if its manager is still working.
       void this.flush(input.id);
       return result;
@@ -76,10 +78,10 @@ class OfficeDelegation {
   }
   review(input) {
     return this.onceForChange(input, async () => {
-      const result = this.todos.change(input, "review");
+      const result = this.todos.change(input, "review", { postReservation: true });
       if (!input.accept) await this.deliver(result.todo.id, isPhaseTask(result.todo) ? input.phaseId : undefined);
       return this.todos.get({ id: result.todo.id });
-    });
+    }, "review");
   }
   recall(input) {
     return this.onceForChange(input, async () => {
@@ -89,8 +91,8 @@ class OfficeDelegation {
       // Transferring one's own responsibility does not stop another employee.
       // Ordinary manager recall retains its existing active-turn safety gate.
       if (this.inflight.has(entry.workerId) || this.inflight.has(entry.managerId) || !transfer && !await this.canRecall(entry.workerId) || this.inflight.has(entry.workerId) || this.store.starting.has(entry.workerId)) throw new Error("Stop the worker's active turn before recalling this handoff");
-      return this.todos.change(input, "recall");
-    });
+      return this.todos.change(input, "recall", { postReservation: true });
+    }, "recall");
   }
   deliverySources() {
     return [...this.todos.rows.values()].flatMap(row => (row.delegations || []).filter(entry =>

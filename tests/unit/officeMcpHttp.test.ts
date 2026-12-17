@@ -17,6 +17,7 @@ const {
   parseBearerToken,
 } = require("../../server/office-mcp-http");
 const { createGatewayClient, handle } = require("../../server/office-todo-mcp");
+const { deriveSessionMcpCredential } = require("../../server/codex-office-gateway");
 const gatewayScript = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../server/codex-office-gateway.js");
 
 const cleanupDirs: string[] = [];
@@ -516,4 +517,125 @@ describe("codex-office-gateway Streamable HTTP /mcp integration", () => {
       await new Promise(resolve => child.once("close", resolve));
     }
   }, 15000);
+
+  it("derives deterministic per-session MCP credentials stable across gateway restarts while preserving isolation and close revocation", async () => {
+    const credA1 = deriveSessionMcpCredential("gateway-secret-1", "session-a");
+    const credA2 = deriveSessionMcpCredential("gateway-secret-1", "session-a");
+    const credB = deriveSessionMcpCredential("gateway-secret-1", "session-b");
+    const credOtherToken = deriveSessionMcpCredential("gateway-secret-2", "session-a");
+    expect(credA1).toBe(credA2);
+    expect(credA1).not.toBe(credB);
+    expect(credA1).not.toBe(credOtherToken);
+    expect(credA1).not.toContain("gateway-secret-1");
+
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "office-mcp-http-restart-"));
+    cleanupDirs.push(root);
+    const home = path.join(root, "home");
+    const dataDir = path.join(root, "data");
+    const workspace = path.join(root, "workspace");
+    fs.mkdirSync(home, { recursive: true });
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.mkdirSync(workspace, { recursive: true });
+
+    const fakeAgy = path.join(root, "fake-agy");
+    fs.writeFileSync(fakeAgy, fakeAgyScript, { mode: 0o755 });
+    const port = await freePort();
+    const token = "gw-stable-mcp-token";
+    const acpLog = path.join(home, "acp.jsonl");
+    const readAcp = () => fs.existsSync(acpLog)
+      ? fs.readFileSync(acpLog, "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line))
+      : [];
+
+    const spawnGateway = () => spawn(process.execPath, [gatewayScript], {
+      env: {
+        ...process.env,
+        HOME: home,
+        NODE_ENV: "test",
+        CLAW3D_DATA_DIR: dataDir,
+        OPENCLAW_STATE_DIR: path.join(root, "studio"),
+        CLAW3D_OFFICE_DATA_DIR: path.join(dataDir, "office-runtime"),
+        CLAW3D_OFFICE_CODEX_HOME: path.join(dataDir, "office-runtime/codex"),
+        CLAW3D_UPLOAD_DIR: path.join(root, "uploads"),
+        CLAW3D_OFFICE_RUNTIME: "antigravity",
+        CLAW3D_OFFICE_AGY_BIN: fakeAgy,
+        CLAW3D_GATEWAY_TOKEN: token,
+        CODEX_ADAPTER_PORT: String(port),
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+
+    let threadId = "";
+    let firstMcpServer: Record<string, unknown> | null = null;
+
+    // First gateway boot
+    let child = spawnGateway();
+    let client = createGatewayClient({ address: `ws://127.0.0.1:${port}`, token, timeoutMs: 8000 });
+    try {
+      await waitFor(async () => {
+        const res = await fetch(`http://127.0.0.1:${port}/`);
+        return res.ok ? await res.json() : null;
+      });
+      const created = await client.call("session.create", { name: "Stable Worker", workspace, requestId: "stable-worker" });
+      threadId = created.threadId;
+      await client.call("session.send", { threadId, message: "hello", requestId: "req-stable-1" });
+      const sessionNew = await waitFor(() =>
+        readAcp().find(entry => entry.method === "session/new" && (entry.params?.mcpServers?.length || 0) > 0),
+      );
+      firstMcpServer = sessionNew.params.mcpServers[0];
+      expect(firstMcpServer).toEqual({
+        type: "http",
+        name: "office_tasks",
+        url: `http://127.0.0.1:${port}/mcp`,
+        headers: [{ name: "Authorization", value: `Bearer ${deriveSessionMcpCredential(token, threadId)}` }],
+      });
+      const acpPid = Number(fs.readFileSync(path.join(home, "acp.pid"), "utf8").trim());
+      process.kill(acpPid, "SIGUSR1");
+      await waitFor(async () => {
+        const snap = await client.call("session.attach", { threadId });
+        return !snap.activeTurnId ? snap : null;
+      });
+    } finally {
+      client.close();
+      child.kill("SIGTERM");
+      await new Promise(resolve => child.once("close", resolve));
+    }
+
+    // Second gateway boot with the same token & port
+    const callsBeforeRestart = readAcp().length;
+    child = spawnGateway();
+    client = createGatewayClient({ address: `ws://127.0.0.1:${port}`, token, timeoutMs: 8000 });
+    try {
+      await waitFor(async () => {
+        const res = await fetch(`http://127.0.0.1:${port}/`);
+        return res.ok ? await res.json() : null;
+      });
+      await client.call("session.send", { threadId, message: "after restart", requestId: "req-stable-2" });
+      const sessionResume = await waitFor(() =>
+        readAcp().slice(callsBeforeRestart).find(entry => ["session/resume", "session/new"].includes(entry.method) && (entry.params?.mcpServers?.length || 0) > 0),
+      );
+      expect(sessionResume.params.mcpServers[0]).toEqual(firstMcpServer);
+
+      // Finish turn and archive session -> credential must be revoked with 401
+      const acpPid = Number(fs.readFileSync(path.join(home, "acp.pid"), "utf8").trim());
+      process.kill(acpPid, "SIGUSR1");
+      await waitFor(async () => {
+        const snap = await client.call("session.attach", { threadId });
+        return !snap.activeTurnId ? snap : null;
+      });
+      await client.call("session.archive", { threadId, requestId: "archive-stable-worker" });
+      const revoked = await fetch(`http://127.0.0.1:${port}/mcp`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${deriveSessionMcpCredential(token, threadId)}`,
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize" }),
+      });
+      expect(revoked.status).toBe(401);
+    } finally {
+      client.close();
+      child.kill("SIGTERM");
+      await new Promise(resolve => child.once("close", resolve));
+    }
+  }, 20000);
 });

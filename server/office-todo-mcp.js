@@ -42,7 +42,7 @@ const properties = {
   phases: {
     type: "array",
     items: { type: "object", properties: {
-      id: { type: "string" }, title: { type: "string" }, notes: phaseNotesProperty,
+      title: { type: "string" }, notes: phaseNotesProperty,
       assigneeId: nullableString(), acceptanceManagerId: nullableString(),
     }, required: ["title"] },
   },
@@ -97,7 +97,13 @@ const definitions = [
 properties.urgency = { type: "string", enum: ["normal", "urgent"] };
 properties.urgentReason = { type: "string", maxLength: 500 };
 for (const definition of definitions) if (["delegate", "submit", "review"].includes(definition[0])) definition[2].push("urgency", "urgentReason");
-const editPhasesProperty = { ...properties.phases, description: "Complete plan; keep IDs unless in removedPhaseIds (prefer phasePatch)." };
+const editPhasesProperty = {
+  type: "array",
+  items: { type: "object", properties: {
+    id: { type: "string" }, ...properties.phases.items.properties,
+  }, required: ["title"] },
+  description: "Complete plan; keep IDs unless in removedPhaseIds (prefer phasePatch).",
+};
 const completeNotes = {
   type: "string",
   minLength: 1,

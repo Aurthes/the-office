@@ -66,6 +66,12 @@ const { gatewayMethods } = require("./office-todo-mcp");
 const { createOfficeMcpHttpHandler } = require("./office-mcp-http");
 const { libraryAccess } = require("./office-library-access");
 
+function deriveSessionMcpCredential(gatewayToken, sessionId) {
+  if (typeof gatewayToken !== "string" || !gatewayToken) throw new Error("Gateway token is required for session MCP credential");
+  if (typeof sessionId !== "string" || !sessionId) throw new Error("Session ID is required for session MCP credential");
+  return crypto.createHmac("sha256", gatewayToken).update(`office-mcp-session:${sessionId}`).digest("base64url");
+}
+
 function startOfficeGateway({ createRuntime, antigravityMcpServers } = {}) {
 let selectedBackend = selectedOfficeBackend(process.env.CLAW3D_OFFICE_RUNTIME);
 const token = process.env.CLAW3D_GATEWAY_TOKEN;
@@ -82,8 +88,9 @@ delete process.env.DEEPSEEK_API_KEY;
 const codexEnvironment = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
   !["CLAW3D_GATEWAY_TOKEN", "CLAW3D_PROXY_TOKEN", "STUDIO_ACCESS_TOKEN"].includes(key)));
 function mcpForSession(id) {
-  const credential = crypto.randomBytes(32).toString("base64url");
-  mcpActors.set(credential, id);
+  const credential = deriveSessionMcpCredential(token, id);
+  const handle = { id };
+  mcpActors.set(credential, handle);
   return {
     server: {
       type: "http",
@@ -91,7 +98,9 @@ function mcpForSession(id) {
       url: `http://127.0.0.1:${boundPort}/mcp`,
       headers: [{ name: "Authorization", value: `Bearer ${credential}` }],
     },
-    close: () => mcpActors.delete(credential),
+    close: () => {
+      if (mcpActors.get(credential) === handle) mcpActors.delete(credential);
+    },
   };
 }
 const { OfficeDelivery } = require("./office-delivery");
@@ -1037,13 +1046,13 @@ googleDictate = createOfficeGoogleDictation({ token, directory, onUsage: value =
 });
 const mcpHttpMeter = createMcpReporter(batch => Promise.resolve(tokenUsage.management.fromMcp(batch)));
 const officeMcpHttp = createOfficeMcpHttpHandler({
-  resolveActor: credential => mcpActors.get(credential),
+  resolveActor: credential => mcpActors.get(credential)?.id,
   resolveCompany: actorId => { try { return company.context(actorId); } catch { return null; } },
   meter: mcpHttpMeter,
   backend: id => runtime.providerOf(id),
   dispatch: async (_actor, credential, method, rawParams) => {
     if (!Object.hasOwn(methods, method)) throw new Error("This feature is not available in Office");
-    const actor = mcpActors.get(credential);
+    const actor = mcpActors.get(credential)?.id;
     const input = rawParams || {};
     if (!actor || !gatewayMethods.has(method) || (input.actorId !== undefined && input.actorId !== actor) ||
       !runtime.state(actor).activeTurnId || runtime.state(actor).stopped) {
@@ -1127,7 +1136,7 @@ wss.on("connection", (ws, req) => {
         if (ws.officeCodexTool && !gatewayMethods.has(frame.method)) throw new Error("This request is outside the Office tool scope");
         let params = frame.params || {};
         if (ws.officeTaskCredential) {
-          const actor = mcpActors.get(ws.officeTaskCredential);
+          const actor = mcpActors.get(ws.officeTaskCredential)?.id;
           if (!actor || !gatewayMethods.has(frame.method) || (params.actorId !== undefined && params.actorId !== actor) ||
             !runtime.state(actor).activeTurnId || runtime.state(actor).stopped) throw new Error("This request is outside the active Office tool scope");
           params = { ...params, actorId: actor };
@@ -1183,4 +1192,4 @@ runtime.start().then(() => {
 }
 
 if (require.main === module) startOfficeGateway();
-module.exports = { startOfficeGateway, CODEX_SKILL_POINTER, nativeWorkerWorkflow, nativeWorkflow, buildCodexWorkflowForRole, codexManagerWorkflowDeltaForRole };
+module.exports = { startOfficeGateway, deriveSessionMcpCredential, CODEX_SKILL_POINTER, nativeWorkerWorkflow, nativeWorkflow, buildCodexWorkflowForRole, codexManagerWorkflowDeltaForRole };

@@ -727,13 +727,17 @@ describe("assigned responsibility submits directly without a redundant delegatio
     f.todos.change(f.input(f.pa, f.b), "start");
     expect(() => f.todos.change({ id: f.task.id, actorId: f.c, revision: f.todos.raw(f.task.id).revision, phasePatch: { id: f.pa, acceptanceManagerId: f.c } }, "edit")).toThrow(/Pause/);
   });
-  it("keeps two simultaneous initial reports independent, rejects stale CAS, and restores durable idempotent receipts after restart", async () => {
+  it("keeps two simultaneous initial reports independent across harmless revision drift, rejects real conflicts, and restores durable idempotent receipts after restart", async () => {
     const f = await fixture(); f.available.set(f.owner, false);
     const revision = f.todos.raw(f.task.id).revision;
     const one = f.input(f.pa, f.a, { report: "A result", requestId: "stable-initial-report" });
     await f.runtime.submit(one); await f.settle();
-    await expect(f.runtime.submit(f.input(f.pb, f.b, { revision, report: "B result" }))).rejects.toThrow(/changed/);
-    await f.runtime.submit(f.input(f.pb, f.b, { report: "B result" })); await f.settle();
+    // Future revision is still rejected with structured TODO_REVISION_CONFLICT.
+    await expect(f.runtime.submit(f.input(f.pb, f.b, { revision: revision + 9, report: "B future" }))).rejects.toMatchObject({ code: "TODO_REVISION_CONFLICT" });
+    // Harmless sibling-phase revision drift succeeds for direct acceptance-manager submit on open phase B.
+    await f.runtime.submit(f.input(f.pb, f.b, { revision, report: "B result" })); await f.settle();
+    // A second submit on phase B (now in review) with stale revision is a real conflict.
+    await expect(f.runtime.submit(f.input(f.pb, f.b, { revision, report: "B duplicate" }))).rejects.toMatchObject({ code: "TODO_REVISION_CONFLICT" });
     expect(f.entry(f.pa).id).not.toBe(f.entry(f.pb).id);
     expect(f.phase(f.pa).assigneeId).toBe(f.a); expect(f.phase(f.pb).assigneeId).toBe(f.b);
     const oldEntries = structuredClone(f.todos.raw(f.task.id).delegations);
@@ -821,7 +825,7 @@ describe("phase conflicts returned through MCP", () => {
     expect(await run("todo_submit", stale)).toMatch(/^Operation ID conflict$/);
   });
 
-  it("withholds phase details from outsiders, missing and superseded handoffs", async () => {
+  it("withholds phase details from outsiders while returning structured conflicts to participants on superseded handoffs", async () => {
     const f = await fixture();
     const { run } = bridge(f);
     const old = f.input(f.pa, f.a, { revision: 0, report: "test" });
@@ -832,12 +836,22 @@ describe("phase conflicts returned through MCP", () => {
     await f.delegate(f.pa, f.a);
     const snapshot = structuredClone(f.todos.raw(f.task.id));
     const handoffId = f.entry(f.pa).id;
-    for (const fields of [{}, { handoffId: prior }, { handoffId, actorId: f.b }, { handoffId, phaseId: f.pb }]) {
+    for (const fields of [{ handoffId, actorId: f.b }, { handoffId, phaseId: f.pb }]) {
       expect(await run("todo_submit", { ...old, ...fields })).toBe("This to-do changed. Refresh it before saving");
     }
-    for (const fields of [{ actorId: f.b }, { actorId: "" }, { phaseId: f.pb }, { handoffId: prior }]) {
+    for (const fields of [{ actorId: f.b }, { actorId: "" }, { phaseId: f.pb }]) {
       expect(await run("todo_start", { ...old, ...fields })).toBe("This to-do changed. Refresh it before saving");
     }
+    for (const fields of [{}, { handoffId: prior }]) {
+      expect(JSON.parse(await run("todo_submit", { ...old, ...fields }))).toMatchObject({
+        code: "TODO_REVISION_CONFLICT", attempt: "rejected_before_write",
+        current: { revision: snapshot.revision, phaseId: f.pa, handoffId, handoffState: "working" },
+      });
+    }
+    expect(JSON.parse(await run("todo_start", { ...old, handoffId: prior }))).toMatchObject({
+      code: "TODO_REVISION_CONFLICT", attempt: "rejected_before_write",
+      current: { revision: snapshot.revision, phaseId: f.pa, handoffId, handoffState: "working" },
+    });
     expect(f.todos.raw(f.task.id)).toEqual(snapshot);
     expect(f.send).toHaveBeenCalledTimes(2);
   });
@@ -846,13 +860,15 @@ describe("phase conflicts returned through MCP", () => {
     const f = await fixture();
     await f.delegate(f.pa, f.a);
     const { run, call } = bridge(f);
-    const report = f.input(f.pa, f.a, { handoffId: f.entry(f.pa).id, report: "ready" });
+    const handoffId = f.entry(f.pa).id;
+    const report = f.input(f.pa, f.a, { handoffId, report: "ready" });
     const pending = run("todo_submit", report);
-    f.todos.change(f.input(f.pb, f.owner, { documentation: "concurrent edit" }), "edit");
+    f.todos.change(f.input(f.pa, f.owner, { handoffId, reason: "concurrent recall" }), "recall");
     expect(await pending).toBe("This to-do changed. Refresh it before saving");
     expect(f.store.data.requests[report.requestId]).toBeDefined();
-    expect(f.entry(f.pa).state).toBe("working");
+    expect(f.entry(f.pa)).toBeUndefined();
     expect(f.send).toHaveBeenCalledTimes(1);
+    await f.delegate(f.pa, f.a);
     call.mockImplementationOnce(async (_method, args) => {
       await f.runtime.submit(args);
       throw new Error("Connection closed before acknowledgement");
@@ -861,8 +877,45 @@ describe("phase conflicts returned through MCP", () => {
       .toBe("Connection closed before acknowledgement");
     await f.settle();
     expect(f.entry(f.pa).state).toBe("review");
-    expect(f.send).toHaveBeenCalledTimes(2);
+    expect(f.send).toHaveBeenCalledTimes(3);
     expect(call).toHaveBeenCalledTimes(2);
+  });
+
+  it("tolerates harmless revision drift on delegated todo_submit and returns structured TODO_REVISION_CONFLICT on real conflicts across delegation writes", async () => {
+    const f = await fixture();
+    await f.delegate(f.pa, f.a);
+    const handoffId = f.entry(f.pa).id;
+    const staleRev = f.todos.raw(f.task.id).revision;
+    // Unrelated edit bumps revision while phase A's handoff stays working for worker A.
+    f.todos.change(f.input(f.pb, f.owner, { documentation: "sibling update" }), "edit");
+    expect(f.todos.raw(f.task.id).revision).toBe(staleRev + 1);
+
+    // Delegated submit succeeds across harmless revision drift.
+    const submitted = await f.runtime.submit(f.input(f.pa, f.a, { revision: staleRev, handoffId, report: "Done despite drift" }));
+    expect(submitted.todo.phases.find((p: { id: string }) => p.id === f.pa).status).toBe("review");
+
+    // Real conflicts on delegate/review/recall return structured TODO_REVISION_CONFLICT before reserving requestId.
+    const curRev = f.todos.raw(f.task.id).revision;
+    const staleReview = f.input(f.pa, f.owner, { revision: staleRev, handoffId, accept: true, notes: "ok" });
+    await expect(f.runtime.review(staleReview)).rejects.toMatchObject({
+      code: "TODO_REVISION_CONFLICT",
+      current: { id: f.task.id, revision: curRev, phaseId: f.pa, handoffId, handoffState: "review" },
+    });
+    expect(f.store.data.requests[staleReview.requestId]).toBeUndefined();
+
+    const staleRecall = f.input(f.pa, f.owner, { revision: staleRev, handoffId, reason: "stop" });
+    await expect(f.runtime.recall(staleRecall)).rejects.toMatchObject({
+      code: "TODO_REVISION_CONFLICT",
+      current: { id: f.task.id, revision: curRev, phaseId: f.pa, handoffId, handoffState: "review" },
+    });
+    expect(f.store.data.requests[staleRecall.requestId]).toBeUndefined();
+
+    const staleDelegate = f.input(f.pb, f.owner, { revision: staleRev, assigneeId: f.b, instructions: "go" });
+    await expect(f.runtime.delegate(staleDelegate)).rejects.toMatchObject({
+      code: "TODO_REVISION_CONFLICT",
+      current: { id: f.task.id, revision: curRev, phaseId: f.pb, handoffId: null, handoffState: null },
+    });
+    expect(f.store.data.requests[staleDelegate.requestId]).toBeUndefined();
   });
 });
 

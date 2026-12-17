@@ -25,6 +25,16 @@ it("guides colleague-style handoffs and aligns MCP schema limits with shared TAS
   const delegate = tools.find((tool: { name: string }) => tool.name === "todo_delegate");
   const submit = tools.find((tool: { name: string }) => tool.name === "todo_submit");
   const review = tools.find((tool: { name: string }) => tool.name === "todo_review");
+  expect(TASK_FIELD_LIMITS).toMatchObject({
+    documentation: 3500,
+    instructions: 4000,
+    report: 4000,
+    acceptanceCriteria: 1600,
+    phaseNotes: 1600,
+    reviewNotes: 1600,
+  });
+  expect(create.inputSchema.properties.phases.items.properties).not.toHaveProperty("id");
+  expect(edit.inputSchema.properties.phases.items.properties).toHaveProperty("id");
   expect(delegate.description).toContain("phaseId for phases");
   expect(submit.description).toContain("Include active handoffId or submit to acceptance manager");
   expect(review.description).toContain("exact handoffId");

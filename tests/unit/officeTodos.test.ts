@@ -538,7 +538,7 @@ describe("single-write phase bookkeeping", () => {
     expect(f.create(start).elapsedMs).toBe(300);
     expect(f.todos.raw(task.id).phases[0].activity.turnId).toBe("turn");
     const finish = {actorId: "alice", phaseId, notes: "Verified output"};
-    expect(() => f.change(task.id, "complete", {...finish, notes: "x".repeat(801)})).toThrow(/800/);
+    expect(() => f.change(task.id, "complete", {...finish, notes: "x".repeat(1601)})).toThrow(/1–1600 characters \(got 1601, 1 over limit\)/);
     expect(() => f.change(task.id, "complete", {...finish, actorId: "bob"})).toThrow();
     expect(() => f.change(task.id, "complete", {...finish, revision: 0})).toThrow(/changed/);
     expect(f.todos.raw(task.id).revision).toBe(1);
@@ -581,39 +581,40 @@ it("keeps unknown continuation IDs and filters archived cards across rollover", 
 describe("T1011 concise task card write limits, legacy compatibility, and review sync", () => {
   it("enforces shared field limits on create, edit, delegate, submit, review, and complete", () => {
     const f = fixture();
-    expect(() => f.create({ executionMode: "phases", ownerId: "alice", documentation: "d".repeat(1501), phases: [{ title: "P1" }] })).toThrow(/0–1500/);
-    expect(() => f.create({ executionMode: "phases", ownerId: "alice", phases: [{ title: "P1", notes: "n".repeat(801) }] })).toThrow(/0–800/);
+    expect(() => f.create({ executionMode: "phases", ownerId: "alice", documentation: "d".repeat(3501), phases: [{ title: "P1" }] })).toThrow(/Documentation must contain 0–3500 characters \(got 3501, 1 over limit\)/);
+    expect(() => f.create({ executionMode: "phases", ownerId: "alice", phases: [{ title: "P1", notes: "n".repeat(1601) }] })).toThrow(/Phase notes must contain 0–1600 characters \(got 1601, 1 over limit\)/);
+    expect(() => f.create({ executionMode: "phases", ownerId: "alice", title: "   ", phases: [{ title: "P1" }] })).toThrow(/^To-do title must contain 1–200 characters$/);
 
     const task = f.create({
       executionMode: "phases",
       ownerId: "alice",
-      documentation: "d".repeat(1500),
-      phases: [{ title: "P1", notes: "n".repeat(800), assigneeId: "alice" }],
+      documentation: "d".repeat(3500),
+      phases: [{ title: "P1", notes: "n".repeat(1600), assigneeId: "alice" }],
     });
     const phaseId = task.phases[0].id;
 
-    expect(() => f.change(task.id, "edit", { actorId: "alice", appendPhases: [{ title: "P2", notes: "n".repeat(801) }] })).toThrow(/0–800/);
-    expect(() => f.change(task.id, "edit", { actorId: "alice", phasePatch: { id: phaseId, notes: "n".repeat(801) } })).toThrow(/0–800/);
+    expect(() => f.change(task.id, "edit", { actorId: "alice", appendPhases: [{ title: "P2", notes: "n".repeat(1605) }] })).toThrow(/Phase notes must contain 0–1600 characters \(got 1605, 5 over limit\)/);
+    expect(() => f.change(task.id, "edit", { actorId: "alice", phasePatch: { id: phaseId, notes: "n".repeat(1601) } })).toThrow(/Phase notes must contain 0–1600 characters \(got 1601, 1 over limit\)/);
 
-    expect(() => f.change(task.id, "delegate", { actorId: "alice", phaseId, assigneeId: "bob", instructions: "i".repeat(2001) })).toThrow(/1–2000/);
-    expect(() => f.change(task.id, "delegate", { actorId: "alice", phaseId, assigneeId: "bob", instructions: "ok", acceptanceCriteria: "a".repeat(801) })).toThrow(/0–800/);
+    expect(() => f.change(task.id, "delegate", { actorId: "alice", phaseId, assigneeId: "bob", instructions: "i".repeat(4001) })).toThrow(/Delegation scope must contain 1–4000 characters \(got 4001, 1 over limit\)/);
+    expect(() => f.change(task.id, "delegate", { actorId: "alice", phaseId, assigneeId: "bob", instructions: "ok", acceptanceCriteria: "a".repeat(1602) })).toThrow(/Acceptance criteria must contain 0–1600 characters \(got 1602, 2 over limit\)/);
 
     const delegated = f.change(task.id, "delegate", {
       actorId: "alice",
       phaseId,
       assigneeId: "bob",
-      instructions: "i".repeat(2000),
-      acceptanceCriteria: "a".repeat(800),
+      instructions: "i".repeat(4000),
+      acceptanceCriteria: "a".repeat(1600),
     });
     const handoffId = delegated.delegations.at(-1).id;
 
-    expect(() => f.change(task.id, "submit", { actorId: "bob", phaseId, handoffId, report: "r".repeat(2001) })).toThrow(/1–2000/);
-    f.change(task.id, "submit", { actorId: "bob", phaseId, handoffId, report: "r".repeat(2000) });
+    expect(() => f.change(task.id, "submit", { actorId: "bob", phaseId, handoffId, report: "r".repeat(4003) })).toThrow(/Delivery report and evidence must contain 1–4000 characters \(got 4003, 3 over limit\)/);
+    f.change(task.id, "submit", { actorId: "bob", phaseId, handoffId, report: "r".repeat(4000) });
 
-    expect(() => f.change(task.id, "review", { actorId: "alice", phaseId, handoffId, accept: true, notes: "v".repeat(801) })).toThrow(/1–800/);
-    const reviewed = f.change(task.id, "review", { actorId: "alice", phaseId, handoffId, accept: true, notes: "v".repeat(800) });
+    expect(() => f.change(task.id, "review", { actorId: "alice", phaseId, handoffId, accept: true, notes: "v".repeat(1601) })).toThrow(/Acceptance evidence or return feedback must contain 1–1600 characters \(got 1601, 1 over limit\)/);
+    const reviewed = f.change(task.id, "review", { actorId: "alice", phaseId, handoffId, accept: true, notes: "v".repeat(1600) });
     expect(reviewed.phases[0].status).toBe("done");
-    expect(reviewed.phases[0].notes).toBe("v".repeat(800));
+    expect(reviewed.phases[0].notes).toBe("v".repeat(1600));
   });
 
   it("preserves legacy oversized documentation and phase.notes on unchanged edits and restorePhase <= 3000", () => {
@@ -680,8 +681,8 @@ describe("T1011 concise task card write limits, legacy compatibility, and review
     expect(patchedTitle.phases[0].notes).toBe(longNotes);
 
     // Modifying legacy documentation or phase.notes to a new oversized value still fails.
-    expect(() => reloaded.change({ id, revision: reloaded.raw(id).revision, actorId: "alice", documentation: `${longDoc}!` }, "edit")).toThrow(/0–1500/);
-    expect(() => reloaded.change({ id, revision: reloaded.raw(id).revision, actorId: "alice", phasePatch: { id: p1, notes: `${longNotes}!` } }, "edit")).toThrow(/0–800/);
+    expect(() => reloaded.change({ id, revision: reloaded.raw(id).revision, actorId: "alice", documentation: `${longDoc}!` }, "edit")).toThrow(/0–3500 characters \(got 4501, 1001 over limit\)/);
+    expect(() => reloaded.change({ id, revision: reloaded.raw(id).revision, actorId: "alice", phasePatch: { id: p1, notes: `${longNotes}!` } }, "edit")).toThrow(/0–1600 characters \(got 2501, 901 over limit\)/);
 
     // Removing and restoring a legacy phase with 2500-char notes succeeds (restorePhase keeps 3000 limit).
     const snapshotPhase = structuredClone(reloaded.raw(id).phases[1]);
@@ -743,5 +744,99 @@ describe("T1011 concise task card write limits, legacy compatibility, and review
     const finalSummary = finalEventMsg.slice(`Manager accepted phase Deliver: `.length);
     expect(finalSummary.length).toBeLessThanOrEqual(240);
     expect(finalSummary.endsWith("…")).toBe(true);
+  });
+});
+
+describe("T1076 create phase id rejection, phase revision drift tolerance, and structured conflicts", () => {
+  it("rejects phase.id on create with 'New phases must omit id'", () => {
+    const f = fixture();
+    expect(() => f.create({ executionMode: "phases", ownerId: "alice", phases: [{ id: "p1", title: "P1" }] })).toThrow("New phases must omit id");
+    expect(() => f.create({ executionMode: "phases", ownerId: "alice", phases: [{ id: undefined, title: "P1" }] })).toThrow("New phases must omit id");
+    expect(() => f.create({ phases: [{ id: "legacy-p1", title: "P1" }] })).toThrow("New phases must omit id");
+  });
+
+  it("tolerates harmless revision drift on phase-mode start when queued/paused and rejects real conflicts with TODO_REVISION_CONFLICT", () => {
+    const f = fixture();
+    const task = f.create({
+      executionMode: "phases",
+      ownerId: "alice",
+      phases: [
+        { title: "P1", assigneeId: "alice" },
+        { title: "P2", assigneeId: "bob" },
+      ],
+    });
+    const [p1, p2] = task.phases.map((p: { id: string }) => p.id);
+    const rev1 = task.revision;
+    // Sibling edit bumps revision from 1 -> 2 while P2 remains queued.
+    f.change(task.id, "edit", { actorId: "alice", documentation: "Updated doc" });
+    expect(f.todos.raw(task.id).revision).toBe(2);
+
+    // Worker bob starting queued P2 with stale revision 1 succeeds.
+    const startedP2 = f.todos.change({ id: task.id, revision: rev1, actorId: "bob", phaseId: p2 }, "start").todo;
+    expect(startedP2.phases[1].status).toBe("running");
+
+    // Starting already-running P2 with stale revision fails with structured TODO_REVISION_CONFLICT.
+    let err: { code?: string; current?: Record<string, unknown> } | undefined;
+    try {
+      f.todos.change({ id: task.id, revision: rev1, actorId: "bob", phaseId: p2 }, "start");
+    } catch (e) { err = e as typeof err; }
+    expect(err?.code).toBe("TODO_REVISION_CONFLICT");
+    expect(err?.current).toMatchObject({ id: task.id, revision: startedP2.revision, phaseId: p2, phaseStatus: "running", timing: true });
+
+    // Pause P2, bump revision again, then resume paused P2 with stale revision succeeds.
+    f.change(task.id, "pause", { actorId: "bob", phaseId: p2, reason: "Break" });
+    const pausedRev = f.todos.raw(task.id).revision;
+    f.change(task.id, "edit", { actorId: "alice", documentation: "Another doc edit" });
+    const resumedP2 = f.todos.change({ id: task.id, revision: pausedRev, actorId: "bob", phaseId: p2 }, "start").todo;
+    expect(resumedP2.phases[1].status).toBe("running");
+
+    // Future revision is always rejected with TODO_REVISION_CONFLICT.
+    err = undefined;
+    try {
+      f.todos.change({ id: task.id, revision: resumedP2.revision + 5, actorId: "alice", phaseId: p1 }, "start");
+    } catch (e) { err = e as typeof err; }
+    expect(err?.code).toBe("TODO_REVISION_CONFLICT");
+    expect(err?.current).toMatchObject({ revision: resumedP2.revision, phaseId: p1, phaseStatus: "queued" });
+
+    // Archived task rejects start with stale revision.
+    f.change(task.id, "archive", { actorId: "alice" });
+    err = undefined;
+    try {
+      f.todos.change({ id: task.id, revision: rev1, actorId: "alice", phaseId: p1 }, "start");
+    } catch (e) { err = e as typeof err; }
+    expect(err?.code).toBe("TODO_REVISION_CONFLICT");
+    expect(err?.current).toMatchObject({ archived: true, phaseId: p1 });
+  });
+
+  it("returns structured TODO_REVISION_CONFLICT across all phase-mode write actions on real conflicts", () => {
+    const f = fixture();
+    const task = f.create({
+      executionMode: "phases",
+      ownerId: "alice",
+      phases: [{ title: "P1", assigneeId: "alice" }],
+    });
+    const phaseId = task.phases[0].id;
+    f.change(task.id, "edit", { actorId: "alice", documentation: "Bump rev to 2" });
+    const curRev = f.todos.raw(task.id).revision;
+
+    const captureConflict = (fn: () => void) => {
+      try { fn(); } catch (e) { return e as { code?: string; current?: Record<string, unknown> }; }
+      throw new Error("Expected conflict");
+    };
+
+    for (const [action, extra] of [
+      ["edit", { documentation: "stale" }],
+      ["edit", { priority: 2 }],
+      ["edit", { phasePatch: { id: phaseId, notes: "stale" } }],
+      ["pause", { phaseId, reason: "stale" }],
+      ["complete", { phaseId, notes: "stale" }],
+      ["reopen", { phaseId }],
+      ["archive", {}],
+      ["delegate", { phaseId, assigneeId: "bob", instructions: "stale" }],
+    ] as Array<[string, Record<string, unknown>]>) {
+      const err = captureConflict(() => f.todos.change({ id: task.id, revision: 1, actorId: "alice", ...extra }, action));
+      expect(err.code).toBe("TODO_REVISION_CONFLICT");
+      expect(err.current).toMatchObject({ id: task.id, revision: curRev });
+    }
   });
 });

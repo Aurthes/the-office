@@ -2,13 +2,13 @@
 
 // Shared by the task workflow, server write validation, and MCP tool schemas.
 const TASK_FIELD_LIMITS = Object.freeze({
-  documentation: 1500,
-  phaseNotes: 800,
+  documentation: 3500,
+  phaseNotes: 1600,
   legacyRestorePhaseNotes: 3000,
-  instructions: 2000,
-  acceptanceCriteria: 800,
-  report: 2000,
-  reviewNotes: 800,
+  instructions: 4000,
+  acceptanceCriteria: 1600,
+  report: 4000,
+  reviewNotes: 1600,
   reviewEventNotesSummary: 240,
 });
 

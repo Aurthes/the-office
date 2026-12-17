@@ -91,7 +91,7 @@ describe("monotonic task-code counter in todos/meta.json", () => {
     expect(JSON.parse(readFileSync(metaPath, "utf8"))).toEqual({ version: 1, lastCode: 1 });
 
     // Rejected create must not advance lastCode
-    expect(() => f.create({ title: "Too long doc", documentation: "x".repeat(1501) })).toThrow(/0–1500/);
+    expect(() => f.create({ title: "Too long doc", documentation: "x".repeat(3501) })).toThrow(/0–3500 characters \(got 3501, 1 over limit\)/);
     expect(JSON.parse(readFileSync(metaPath, "utf8"))).toEqual({ version: 1, lastCode: 1 });
 
     const second = f.create({ title: "Second" });
@@ -296,17 +296,17 @@ describe("bounded hot-archive rollover to todos-cold", () => {
   });
 });
 
-describe("documentation write limit (1500 chars) with legacy compatibility", () => {
-  it("enforces 1500-char limit on create and edit (legacy and phase-mode)", () => {
+describe("documentation write limit (3500 chars) with legacy compatibility", () => {
+  it("enforces 3500-char limit on create and edit (legacy and phase-mode)", () => {
     const f = fixture();
-    const okDoc = "a".repeat(1500);
-    const badDoc = "a".repeat(1501);
+    const okDoc = "a".repeat(3500);
+    const badDoc = "a".repeat(3501);
 
-    expect(() => f.create({ documentation: badDoc })).toThrow(/Documentation must contain 0–1500 characters/);
+    expect(() => f.create({ documentation: badDoc })).toThrow(/Documentation must contain 0–3500 characters \(got 3501, 1 over limit\)/);
     const legacy = f.create({ documentation: okDoc });
-    expect(legacy.documentation.length).toBe(1500);
-    expect(() => f.change(legacy.id, "edit", { documentation: badDoc })).toThrow(/Documentation must contain 0–1500 characters/);
-    expect(f.change(legacy.id, "edit", { documentation: okDoc }).documentation.length).toBe(1500);
+    expect(legacy.documentation.length).toBe(3500);
+    expect(() => f.change(legacy.id, "edit", { documentation: badDoc })).toThrow(/Documentation must contain 0–3500 characters \(got 3501, 1 over limit\)/);
+    expect(f.change(legacy.id, "edit", { documentation: okDoc }).documentation.length).toBe(3500);
 
     const phased = f.create({
       executionMode: "phases",
@@ -314,11 +314,11 @@ describe("documentation write limit (1500 chars) with legacy compatibility", () 
       documentation: okDoc,
       phases: [{ title: "P1", assigneeId: "alice" }],
     });
-    expect(() => f.change(phased.id, "edit", { actorId: "alice", documentation: badDoc })).toThrow(/Documentation must contain 0–1500 characters/);
-    expect(f.change(phased.id, "edit", { actorId: "alice", documentation: okDoc }).documentation.length).toBe(1500);
+    expect(() => f.change(phased.id, "edit", { actorId: "alice", documentation: badDoc })).toThrow(/Documentation must contain 0–3500 characters \(got 3501, 1 over limit\)/);
+    expect(f.change(phased.id, "edit", { actorId: "alice", documentation: okDoc }).documentation.length).toBe(3500);
   });
 
-  it("loads legacy cards with >1500-char documentation and allows reading and non-documentation updates", () => {
+  it("loads legacy cards with >3500-char documentation and allows reading and non-documentation updates", () => {
     const directory = mkdtempSync(path.join(os.tmpdir(), "office-todos-legacy-doc-"));
     directories.push(directory);
     const todosDir = path.join(directory, "todos");
@@ -360,7 +360,7 @@ describe("documentation write limit (1500 chars) with legacy compatibility", () 
     const unchangedDoc = todos.change({ id, revision: todos.raw(id).revision, documentation: longDoc, title: "Updated again" }, "edit").todo;
     expect(unchangedDoc.documentation).toBe(longDoc);
 
-    // Explicit modified documentation edit >1500 chars is still rejected
-    expect(() => todos.change({ id, revision: todos.raw(id).revision, documentation: "x".repeat(1501) }, "edit")).toThrow(/0–1500/);
+    // Explicit modified documentation edit >3500 chars is still rejected
+    expect(() => todos.change({ id, revision: todos.raw(id).revision, documentation: "x".repeat(3501) }, "edit")).toThrow(/0–3500 characters \(got 3501, 1 over limit\)/);
   });
 });
