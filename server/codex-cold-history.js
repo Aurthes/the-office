@@ -11,24 +11,41 @@ const { conversations } = require("./codex-conversations");
 // Read only the exact Office-owned rollout and verify its structural
 // integrity (thread identity, closed turns, lastTurnId, and parsed messages)
 // instead of gating on a hardcoded CLI version allowlist.
-async function coldCodexHistory(home, binding, limit = Infinity) {
+async function coldCodexHistory(home, binding, limitOrOptions = Infinity) {
+  const options = limitOrOptions && typeof limitOrOptions === "object" ? limitOrOptions : { limit: limitOrOptions };
+  const limit = options.limit ?? Infinity;
   const versions = conversations(binding);
   if (!versions.length) {
     if (binding.attemptedTurn) throw unavailableContext();
     return [];
+  }
+  if (options.conversationVersion != null) {
+    const version = versions.find(entry => entry.version === options.conversationVersion);
+    if (!version) throw unavailableContext();
+    const current = version.current;
+    if (!current && !version.turnIds.length) return [];
+    const items = await readRollout(home, {
+      codexThreadId: version.nativeThreadId,
+      lastTurnId: current ? binding.lastTurnId : undefined,
+      hasTurns: current ? binding.hasTurns : version.turnIds.length > 0,
+      revertedTurnIds: current ? binding.revertedTurnIds : [],
+      retainedTurnIds: current ? null : version.turnIds,
+    });
+    return items.map(item => ({ ...item, conversationVersion: version.version }));
   }
   const messages = [];
   for (const version of versions.reverse()) {
     const current = version.current;
     if (!current && !version.turnIds.length) continue;
     try {
-      messages.unshift(...await readRollout(home, {
+      const items = await readRollout(home, {
         codexThreadId: version.nativeThreadId,
         lastTurnId: current ? binding.lastTurnId : undefined,
         hasTurns: current ? binding.hasTurns : version.turnIds.length > 0,
         revertedTurnIds: current ? binding.revertedTurnIds : [],
         retainedTurnIds: current ? null : version.turnIds,
-      }));
+      });
+      messages.unshift(...items.map(item => ({ ...item, conversationVersion: version.version })));
     } catch (error) {
       // The current active thread must remain strictly verified; retired
       // previousConversations rollouts may have been pruned from disk.

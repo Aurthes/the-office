@@ -531,6 +531,94 @@ describe("continuous read-only version history", () => {
     const call=vi.fn(async(method:string,p:unknown)=>method==="session.inspect"?metadata():(p as {cursor?:string}).cursor?{...versionPage(1,"",null),messages:[],historyEnd:"unavailable"}:versionPage(2,"Still current","old"));
     render(React.createElement(ExistingSessionPanel,{client:{call},threadId:"original"}));await screen.findByText("Still current");fireEvent.click(screen.getByText("↑ Load older messages"));await screen.findByText("Earlier history is unavailable. It may have expired or been removed.");expect(screen.getByText("Still current")).toBeVisible();expect(screen.queryByText("↑ Load older messages")).toBeNull();
   });
+  it("orders retired segments chronologically without version collisions across runtimes and labels backend transitions", async () => {
+    const pages: Record<string, unknown> = {
+      initial: {
+        ...page("AGY v11 tail", "c-agy-10"),
+        conversationVersion: 11, pageVersion: 11, nextPageVersion: 10,
+        runtimeIndex: 1, runtimeProvider: "antigravity", runtimeLabel: "Antigravity",
+        historyEpoch: "e11", readOnly: false,
+      },
+      "c-agy-10": {
+        ...page("AGY v10 msg", "c-agy-1"),
+        conversationVersion: 11, pageVersion: 10, nextPageVersion: 1,
+        runtimeIndex: 1, runtimeProvider: "antigravity", runtimeLabel: "Antigravity",
+        historyEpoch: "e11", readOnly: true,
+      },
+      "c-agy-1": {
+        ...page("AGY v1 msg", "c-codex-41"),
+        conversationVersion: 11, pageVersion: 1, nextPageVersion: null,
+        runtimeIndex: 1, runtimeProvider: "antigravity", runtimeLabel: "Antigravity",
+        historyEpoch: "e11", readOnly: true,
+      },
+      "c-codex-41": {
+        ...page("Codex v41 msg", "c-codex-10"),
+        conversationVersion: 11, pageVersion: 41, nextPageVersion: 10,
+        runtimeIndex: 0, runtimeProvider: "codex", runtimeLabel: "Codex",
+        historyEpoch: "e11", readOnly: true,
+      },
+      "c-codex-10": {
+        ...page("Codex v10 msg", "c-codex-1"),
+        conversationVersion: 11, pageVersion: 10, nextPageVersion: 1,
+        runtimeIndex: 0, runtimeProvider: "codex", runtimeLabel: "Codex",
+        historyEpoch: "e11", readOnly: true,
+      },
+      "c-codex-1": {
+        ...page("Codex v1 msg", null),
+        conversationVersion: 11, pageVersion: 1, nextPageVersion: null,
+        runtimeIndex: 0, runtimeProvider: "codex", runtimeLabel: "Codex",
+        historyEpoch: "e11", readOnly: true, historyEnd: "start",
+      },
+    };
+    const call = vi.fn(async (method: string, p: unknown) =>
+      method === "session.inspect" ? { ...metadata(), runtimeLabel: "Antigravity" } : pages[(p as { cursor?: string }).cursor || "initial"],
+    );
+    render(React.createElement(ExistingSessionPanel, { client: { call }, threadId: "original" }));
+    await screen.findByText("AGY v11 tail");
+    for (const expected of ["AGY v10 msg", "AGY v1 msg", "Codex v41 msg", "Codex v10 msg", "Codex v1 msg"]) {
+      fireEvent.click(screen.getByText("↑ Load older messages"));
+      await screen.findByText(expected);
+    }
+
+    // Both runtime v10 segments exist independently with no collision
+    const segments = Array.from(document.querySelectorAll("[data-history-runtime]"));
+    expect(segments.map(el => `${el.getAttribute("data-history-runtime")}:${el.getAttribute("data-history-version")}`))
+      .toEqual(["0:1", "0:10", "0:41", "1:1", "1:10"]);
+
+    // Chronological dividers including cross-runtime Codex v41 -> Antigravity v1
+    const dividers = screen.getAllByLabelText("Context refreshed").map(el => el.textContent);
+    expect(dividers[0]).toContain("v1 → v10");
+    expect(dividers[1]).toContain("v10 → v41");
+    expect(dividers[2]).toContain("Codex v41 → Antigravity v1");
+    expect(dividers[3]).toContain("v1 → v10");
+    expect(dividers[4]).toContain("v10 → v11");
+
+    // Chronological DOM order from oldest to newest
+    const orderedTexts = ["Codex v1 msg", "Codex v10 msg", "Codex v41 msg", "AGY v1 msg", "AGY v10 msg", "AGY v11 tail"];
+    for (let i = 0; i < orderedTexts.length - 1; i++) {
+      expect(screen.getByText(orderedTexts[i]).compareDocumentPosition(screen.getByText(orderedTexts[i + 1])) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    }
+  });
+  it("retains prior runtime messages with a cross-backend divider after a live backend handoff reset", async () => {
+    const events = sessionEvents();
+    let handedOff = false;
+    const call = vi.fn(async (method: string) => {
+      if (method === "session.inspect") return { ...metadata(), runtimeLabel: handedOff ? "Antigravity" : "Codex" };
+      if (method === "session.history") {
+        return handedOff
+          ? { ...page("After handoff", null), conversationVersion: 1, pageVersion: 1, runtimeIndex: 1, runtimeProvider: "antigravity", runtimeLabel: "Antigravity", historyEpoch: "e-agy-1", readOnly: false }
+          : { ...page("Before handoff", null), conversationVersion: 41, pageVersion: 41, runtimeIndex: 0, runtimeProvider: "codex", runtimeLabel: "Codex", historyEpoch: "e-codex-41", readOnly: false };
+      }
+      return {};
+    });
+    render(React.createElement(ExistingSessionPanel, { client: { call, onEvent: events.onEvent }, threadId: "original" }));
+    await screen.findByText("Before handoff");
+    handedOff = true;
+    await act(async () => events.emit({ event: "session.historyReset", payload: { threadId: "original", historyEpoch: "e-agy-1" } }));
+    await screen.findByText("After handoff");
+    expect(screen.getByText("Before handoff")).toBeVisible();
+    expect(screen.getByLabelText("Context refreshed")).toHaveTextContent("Codex v41 → Antigravity v1");
+  });
 });
 
 

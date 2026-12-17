@@ -41,7 +41,15 @@ function CharacterLoading() {
 }
 const DuckCharacterPanel = dynamic(() => import("@/features/ring-ship/DuckCharacterPanel").then(module => module.DuckCharacterPanel), { ssr: false, loading: CharacterLoading });
 type Message = LiveSessionItem;
-type HistoryPage = { conversationVersion?: number; pageVersion?: number; nextPageVersion?: number | null; readOnly?: boolean; historyEnd?: "start" | "unavailable"; historyEpoch?: string; threadId: string; messages: Message[]; nextCursor: string | null };
+type HistoryPage = { conversationVersion?: number; pageVersion?: number; nextPageVersion?: number | null; runtimeIndex?: number; runtimeProvider?: string; runtimeLabel?: string; readOnly?: boolean; historyEnd?: "start" | "unavailable"; historyEpoch?: string; threadId: string; messages: Message[]; nextCursor: string | null };
+type RetiredSegment = { key: string; runtimeIndex: number; runtimeLabel?: string; version: number; messages: Message[] };
+const retiredSegmentKey = (runtimeIndex: number, version: number) => `${runtimeIndex}:${version}`;
+const compareRetiredSegments = (a: RetiredSegment, b: RetiredSegment) => a.runtimeIndex - b.runtimeIndex || a.version - b.version;
+function formatTransitionEndpoint(label: string | undefined, version: number | undefined, showRuntime: boolean) {
+  const versionText = version != null ? `v${version}` : "";
+  if (!showRuntime || !label) return versionText;
+  return versionText ? `${label} ${versionText}` : label;
+}
 type LoadMode = "latest" | "older" | "sync";
 const BOTTOM_TOLERANCE = 1;
 const EMPTY_ID_SET: ReadonlySet<string> = new Set();
@@ -137,11 +145,14 @@ export function ExistingSessionPanel({ client, threadId, active = true, onReturn
   const [recoveryStatus, setRecoveryStatus] = useState<string | null>(null);
   const [activeTurnId, setActiveTurnId] = useState<string | null>(null);
   const [olderCursor, setOlderCursor] = useState<string | null>(null);
-  const [retired, setRetired] = useState<{ version: number; messages: Message[] }[]>([]);
+  const [retired, setRetired] = useState<RetiredSegment[]>([]);
   const [historyEnd, setHistoryEnd] = useState<"start" | "unavailable" | undefined>();
   const conversationVersion = useRef<number | undefined>(undefined);
+  const currentRuntimeIndex = useRef<number>(0);
+  const currentRuntimeLabel = useRef<string | undefined>(undefined);
   const [visibleVersion, setVisibleVersion] = useState<number | undefined>();
-  const pendingReset = useRef<{ version?: number; messages: Message[]; following: boolean } | null>(null);
+  const [visibleRuntimeLabel, setVisibleRuntimeLabel] = useState<string | undefined>();
+  const pendingReset = useRef<{ runtimeIndex: number; runtimeLabel?: string; version?: number; messages: Message[]; following: boolean } | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [loading, setLoading] = useState(true);
   const [showLatest, setShowLatest] = useState(false);
@@ -244,7 +255,7 @@ export function ExistingSessionPanel({ client, threadId, active = true, onReturn
       // A destructive native reset is different from a bounded catch-up page.
       // Cancel every old read/cursor, including reads owned by hidden panels.
       readVersion++; busy = false; reloadLatest = false; cursor = null;
-      pendingReset.current = { version: conversationVersion.current, messages: messagesRef.current, following: follow.current };
+      pendingReset.current = { runtimeIndex: currentRuntimeIndex.current, runtimeLabel: currentRuntimeLabel.current, version: conversationVersion.current, messages: messagesRef.current, following: follow.current };
       liveItems.current.clear();
       setOlderCursor(null); setActiveTurnId(null); setRecoveryStatus(null);
       anchor.current = null;
@@ -253,7 +264,8 @@ export function ExistingSessionPanel({ client, threadId, active = true, onReturn
     };
     resetHistory.current = epoch => { acceptEpoch(epoch); };
     historyEpoch.current = undefined; conversationVersion.current = undefined; pendingReset.current = null;
-    setRetired([]); setHistoryEnd(undefined); setVisibleVersion(undefined);
+    currentRuntimeIndex.current = 0; currentRuntimeLabel.current = undefined;
+    setRetired([]); setHistoryEnd(undefined); setVisibleVersion(undefined); setVisibleRuntimeLabel(undefined);
     setShowLatest(false);
     setData(null); setMessages([]); setOlderCursor(null); setLoaded(false); setError(""); setMetadataError("");
     follow.current = true; anchor.current = null; lastTop.current = 0;
@@ -299,26 +311,41 @@ export function ExistingSessionPanel({ client, threadId, active = true, onReturn
           result.messages = [...older.messages, ...result.messages]; result.nextCursor = older.nextCursor; result.nextPageVersion = older.nextPageVersion; result.historyEnd = older.historyEnd;
         }
         const reset = pendingReset.current;
-        const refreshed = reset && reset.version !== undefined && result.conversationVersion !== undefined && result.conversationVersion > reset.version;
+        const nextRuntimeIndex = result.runtimeIndex ?? currentRuntimeIndex.current;
+        const runtimeAdvanced = Boolean(reset && result.runtimeIndex !== undefined && result.runtimeIndex > reset.runtimeIndex);
+        const versionAdvanced = Boolean(reset && reset.version !== undefined && result.conversationVersion !== undefined && result.conversationVersion > reset.version);
+        const refreshed = Boolean(reset && (runtimeAdvanced || (nextRuntimeIndex === reset.runtimeIndex && versionAdvanced)));
         if (reset) {
           pendingReset.current = null;
-          if (refreshed) setRetired(previous => {
-            const kept = previous.filter(segment => segment.version !== reset.version);
-            return [...kept, { version: reset.version!, messages: reset.messages.filter(message => !message.delivery).map(message => ({ ...message, conversationVersion: reset.version, readOnly: true })) }].sort((a, b) => a.version - b.version);
+          if (refreshed && reset.version !== undefined) setRetired(previous => {
+            const key = retiredSegmentKey(reset.runtimeIndex, reset.version!);
+            const kept = previous.filter(segment => segment.key !== key);
+            return [...kept, { key, runtimeIndex: reset.runtimeIndex, runtimeLabel: reset.runtimeLabel, version: reset.version!, messages: reset.messages.filter(message => !message.delivery).map(message => ({ ...message, conversationVersion: reset.version, readOnly: true })) }].sort(compareRetiredSegments);
           });
-          else setRetired([]); // Same-version native rewind is still destructive.
+          else if (!refreshed) setRetired([]); // Same-version native rewind is still destructive.
+        }
+        if (!result.readOnly) {
+          if (result.runtimeIndex !== undefined) currentRuntimeIndex.current = result.runtimeIndex;
+          if (result.runtimeLabel !== undefined) {
+            currentRuntimeLabel.current = result.runtimeLabel;
+            setVisibleRuntimeLabel(result.runtimeLabel);
+          }
         }
         conversationVersion.current = result.conversationVersion ?? conversationVersion.current;
         setVisibleVersion(result.conversationVersion);
         if (mode !== "sync") anchor.current = before;
-        if (mode === "latest") follow.current = refreshed ? reset.following : true;
+        if (mode === "latest") follow.current = refreshed ? reset!.following : true;
         if (result.readOnly) {
-          setRetired(previous => {
-            if (!result.pageVersion) return previous;
-            const segment = previous.find(entry => entry.version === result.pageVersion), seen = new Set(segment?.messages.map(message => message.id));
-            const messages = [...result.messages.filter(message => !seen.has(message.id)), ...(segment?.messages || [])];
-            return [...previous.filter(entry => entry.version !== result.pageVersion), { version: result.pageVersion, messages }].sort((a, b) => a.version - b.version);
-          });
+          if (result.pageVersion && result.messages.length > 0) {
+            const segRuntimeIndex = result.runtimeIndex ?? currentRuntimeIndex.current;
+            const segVersion = result.pageVersion;
+            const key = retiredSegmentKey(segRuntimeIndex, segVersion);
+            setRetired(previous => {
+              const segment = previous.find(entry => entry.key === key), seen = new Set(segment?.messages.map(message => message.id));
+              const messages = [...result.messages.filter(message => !seen.has(message.id)), ...(segment?.messages || [])];
+              return [...previous.filter(entry => entry.key !== key), { key, runtimeIndex: segRuntimeIndex, runtimeLabel: result.runtimeLabel ?? segment?.runtimeLabel, version: segVersion, messages }].sort(compareRetiredSegments);
+            });
+          }
           cursor = result.nextCursor; setOlderCursor(cursor); setHistoryEnd(result.historyEnd); setLoaded(true); setError("");
           return;
         }
@@ -492,13 +519,22 @@ export function ExistingSessionPanel({ client, threadId, active = true, onReturn
         {loading ? <span role="status">{t("Loading messages…")}</span> : olderCursor ? <button onClick={() => void load.current?.("older")} className="px-3 py-1 text-cyan-200">{t("↑ Load older messages")}</button> : loaded ? t(historyEnd === "unavailable" ? "Earlier history is unavailable. It may have expired or been removed." : "Start of retained history") : null}
       </div>
       {loaded && messages.length === 0 && activeInboxIds.size === 0 ? <p className="text-center text-xs text-white/50">{t("No chat text on this page (tool activity omitted).")}{olderCursor ? t("Scroll up or use the button above to load older messages.") : ""}</p> : null}
-      {retired.map((segment, index) => <div key={segment.version} data-history-version={segment.version} className="space-y-3">
-        <SessionVoiceHistory messages={segment.messages} currentBoundaryId={null} currentCallId={null} />
-        <SessionTranscript runtimeLabel={runtimeLabel} messages={segment.messages} />
-        <p className="border-y border-white/10 py-2 text-center text-[10px] text-white/45" aria-label={t("Context refreshed")}>
-          {t("Context refreshed")} · v{segment.version} → v{retired[index + 1]?.version ?? visibleVersion} · {t("Earlier messages are read-only and are not in the current model context")}
-        </p>
-      </div>)}
+      {retired.map((segment, index) => {
+        const next = retired[index + 1];
+        const nextRuntimeIndex = next ? next.runtimeIndex : currentRuntimeIndex.current;
+        const nextVersion = next ? next.version : visibleVersion;
+        const nextRuntimeLabel = next ? next.runtimeLabel : (visibleRuntimeLabel ?? runtimeLabel);
+        const crossedRuntime = segment.runtimeIndex !== nextRuntimeIndex;
+        const fromText = formatTransitionEndpoint(segment.runtimeLabel, segment.version, crossedRuntime);
+        const toText = formatTransitionEndpoint(nextRuntimeLabel, nextVersion, crossedRuntime);
+        return <div key={segment.key} data-history-runtime={segment.runtimeIndex} data-history-version={segment.version} className="space-y-3">
+          <SessionVoiceHistory messages={segment.messages} currentBoundaryId={null} currentCallId={null} />
+          <SessionTranscript runtimeLabel={segment.runtimeLabel ?? runtimeLabel} messages={segment.messages} />
+          <p className="border-y border-white/10 py-2 text-center text-[10px] text-white/45" aria-label={t("Context refreshed")}>
+            {t("Context refreshed")} · {fromText} → {toText} · {t("Earlier messages are read-only and are not in the current model context")}
+          </p>
+        </div>;
+      })}
       <SessionVoiceHistory messages={messages} currentBoundaryId={voice?.threadId === threadId && voice.visible ? voice.boundaryId : null} currentCallId={voice?.threadId === threadId && voice.visible ? voice.nativeCallId : null} />
       <SessionTranscript runtimeLabel={runtimeLabel} onRunShell={active && connected && data?.id === threadId && data.terminalAvailable ? runShell : undefined} messages={transcriptMessages} activeTurnId={activeTurnId} recoveryStatus={recoveryStatus} workActivity={workActivity} onForkFrom={onFork && nativeTools ? lastTurnId => onFork(undefined, lastTurnId) : undefined} forkDisabled={forkDisabled || !data?.controlsAvailable} />
       {data?.capabilities?.queue !== false ? <SessionInbox key={threadId} client={client} threadId={threadId} nativeClientIds={nativeClientIds} onOwnedIds={onInboxOwnedIds} /> : null}

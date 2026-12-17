@@ -321,7 +321,7 @@ const runtime = new OfficeSessionRuntime(store, selectedBackend, openSelectedRun
   },
   describe: row => ({ ...runtimeBinding(row), ...((row.runtimeProvider ?? "codex") === "codex" ? { runtimeVersion: row.codexRuntimeVersion || versions.get("codex") } : {}) }),
   readCold: (provider, value, id, limit) => provider === "codex" ?
-    coldCodexHistory(nativeHome, value, limit) : coldAntigravityHistory(directory, id, value),
+    coldCodexHistory(nativeHome, value, limit) : coldAntigravityHistory(directory, id, value, limit),
   prepare: (provider, id, epoch) => { if (provider === "codex") controls.refreshed(id, epoch); },
   rollback: (id, provider, epoch) => { if (provider === "codex") controls.refreshed(id, epoch); stream?.changed(id); },
   committed: (id, historyEpoch) => { broadcast("session.historyReset", { threadId: id, historyEpoch }); stream?.changed(id); changed(); },

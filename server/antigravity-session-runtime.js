@@ -12,7 +12,7 @@ const { readAntigravityQuota } = require("./antigravity-quota");
 const { unavailable } = require("./office-session-runtime");
 const { autoOfficePermission } = require("./office-tool-permissions");
 const { workAction, currentWorkActivity } = require("./codex-work-activity");
-const { conversation } = require("./codex-conversations");
+const { conversation, conversations, version, versionChanged } = require("./codex-conversations");
 const { diffContextSlices } = require("./codex-office-store");
 const {
   DEFAULT_CONVERSATIONS_DIR,
@@ -944,12 +944,15 @@ class AntigravitySessionRuntime {
     return { status: "accepted", turnId };
   }
 
-  readArchivedItems(nativeThreadId) {
+  archivedFile(nativeThreadId) {
     if (typeof nativeThreadId !== "string" || !nativeThreadId || nativeThreadId.includes("/") || nativeThreadId.includes("\\") || nativeThreadId === "." || nativeThreadId === "..") {
-      return [];
+      return null;
     }
-    const file = path.join(this.directory, `${nativeThreadId}.json`);
-    if (!fs.existsSync(file)) return [];
+    return path.join(this.directory, `${nativeThreadId}.json`);
+  }
+  readArchivedItems(nativeThreadId) {
+    const file = this.archivedFile(nativeThreadId);
+    if (!file || !fs.existsSync(file)) return [];
     const stored = JSON.parse(fs.readFileSync(file, "utf8"));
     return Array.isArray(stored?.items) ? stored.items : [];
   }
@@ -1109,6 +1112,85 @@ class AntigravitySessionRuntime {
   }
   history(id, p = {}) {
     const row = this.store.get(id), size = 40;
+    if (p.continuous) {
+      conversations(row);
+      const state = this.data(row);
+      const rootVersion = version(row), rootKey = state.key, rootEpoch = state.epoch;
+      let selectedVersion = rootVersion, pageCursor;
+      if (p.cursor != null) {
+        try {
+          if (typeof p.cursor !== "string" || p.cursor.length > 16384) throw new Error();
+          const saved = JSON.parse(Buffer.from(p.cursor, "base64url").toString());
+          if (saved.type !== "office-continuous-v1" || saved.employee !== id || saved.root !== rootKey
+            || saved.rootVersion !== rootVersion || saved.rootEpoch !== rootEpoch
+            || !Number.isSafeInteger(saved.version) || saved.version < 1 || saved.version > rootVersion
+            || (saved.cursor !== null && typeof saved.cursor !== "string")) throw new Error();
+          if (p.historyEpoch != null && p.historyEpoch !== rootEpoch) throw new Error();
+          selectedVersion = saved.version;
+          pageCursor = saved.cursor ?? undefined;
+        } catch {
+          throw versionChanged("Continuous history cursor changed or belongs to another employee. Reload the latest messages.");
+        }
+      }
+      let visible;
+      if (selectedVersion === rootVersion) {
+        visible = state.items.filter(item => !item.inboxPending);
+      } else {
+        const selected = conversation(row, selectedVersion);
+        const file = this.archivedFile(selected.nativeThreadId);
+        if (!file || !fs.existsSync(file)) {
+          if (Array.isArray(selected.turnIds) && selected.turnIds.length > 0) {
+            return {
+              threadId: row.id,
+              messages: [],
+              nextCursor: null,
+              nextPageVersion: null,
+              historyEpoch: rootEpoch,
+              conversationVersion: rootVersion,
+              pageVersion: selectedVersion,
+              readOnly: true,
+              historyEnd: "unavailable",
+            };
+          }
+          visible = [];
+        } else {
+          visible = this.readArchivedItems(selected.nativeThreadId).filter(item => !item.inboxPending);
+        }
+      }
+      const end = pageCursor == null ? visible.length : Number(pageCursor);
+      if (!Number.isSafeInteger(end) || end < 0 || end > visible.length) {
+        throw new Error("Invalid Antigravity history cursor");
+      }
+      let start = end, bytes = 0;
+      while (start && end - start < size && bytes < 120_000) bytes += Buffer.byteLength(JSON.stringify(visible[--start]));
+      const innerNext = start ? String(start) : null;
+      const nextVersion = innerNext ? selectedVersion : selectedVersion > 1 ? selectedVersion - 1 : null;
+      const nextCursor = nextVersion === null ? null : Buffer.from(JSON.stringify({
+        type: "office-continuous-v1",
+        employee: id,
+        root: rootKey,
+        rootVersion,
+        rootEpoch,
+        version: nextVersion,
+        cursor: innerNext,
+      })).toString("base64url");
+      const readOnly = selectedVersion < rootVersion;
+      return {
+        threadId: row.id,
+        messages: this.decorateItems(row, visible.slice(start, end)).map(message => ({
+          ...message,
+          conversationVersion: selectedVersion,
+          readOnly,
+        })),
+        nextCursor,
+        nextPageVersion: nextVersion,
+        historyEpoch: rootEpoch,
+        conversationVersion: rootVersion,
+        pageVersion: selectedVersion,
+        readOnly,
+        historyEnd: nextCursor ? undefined : "start",
+      };
+    }
     if (p.conversationVersion != null) {
       const selected = conversation(row, p.conversationVersion);
       if (!selected.current) {

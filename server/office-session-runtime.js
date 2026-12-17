@@ -2,6 +2,7 @@
 
 const handoff = require("./office-runtime-handoff");
 const { clipText } = require("./codex-session-items");
+const { conversations, version: rowVersion, versionChanged } = require("./codex-conversations");
 
 const runtimeLabels = new Map([["codex", "Codex"], ["antigravity", "Antigravity"], ["deepseek", "Claude Code · DeepSeek"]]);
 
@@ -257,36 +258,114 @@ class OfficeSessionRuntime {
     const archived = [...(row.runtimeHistory || []), ...(row.runtimeHandoff ? [row.runtimeHandoff.source] : [])];
     if (!owner.ready() && !this.switched && !archived.length) throw unavailable(runtimeLabels.get(owner.id) + " (not selected)");
     const rootEpoch = this.state(id).historyEpoch || "0", rootBinding = row.codexThreadId || row.agyBinding || row.runtimeProvider;
+    const rootVersion = Number.isSafeInteger(row.conversationVersion) && row.conversationVersion >= 1 ? row.conversationVersion : 1;
     const cursor = page.cursor || "";
-    if (!archived.length && owner.ready()) return owner.history(id, page);
-    let pageIndex = archived.length, inner = page.cursor;
+    if (!archived.length && owner.ready()) {
+      const result = await owner.history(id, page);
+      return page.continuous ? {
+        ...result,
+        runtimeIndex: 0,
+        runtimeProvider: owner.id,
+        runtimeLabel: runtimeLabels.get(owner.id) || owner.id,
+      } : result;
+    }
+    let pageIndex = archived.length, inner = page.cursor, cursorVersion = null;
     if (cursor.startsWith("office-runtime:")) {
       try {
         const data = JSON.parse(Buffer.from(cursor.slice(15), "base64url"));
-        if (data.id !== id || data.epoch !== rootEpoch || !Number.isSafeInteger(data.index) || data.index < 0 || data.index > archived.length) throw new Error();
-        ({ index: pageIndex, cursor: inner } = data);
-      } catch { throw new Error("Runtime history changed. Reload this view."); }
+        if (data.id !== id || data.epoch !== rootEpoch || !Number.isSafeInteger(data.index) || data.index < 0 || data.index > archived.length
+          || (data.version != null && (!Number.isSafeInteger(data.version) || data.version < 1))) throw new Error();
+        pageIndex = data.index;
+        inner = data.cursor;
+        cursorVersion = data.version ?? null;
+      } catch { throw versionChanged("Runtime history changed. Reload this view."); }
     }
-    const token = (index, cursor = null) => "office-runtime:" + Buffer.from(JSON.stringify({ id, epoch: rootEpoch, index, cursor })).toString("base64url");
-    let result;
-    if (pageIndex === archived.length && owner.ready()) result = await owner.history(id, { ...page, cursor: inner ?? undefined });
-    else {
-      const source = pageIndex === archived.length ? this.options.describe?.(row) ?? row : archived[pageIndex];
-      let messages;
-      try { messages = await this.readCold(source, id); }
-      catch { return { threadId: id, messages: [], nextCursor: null, historyEpoch: rootEpoch, historyEnd: "unavailable", readOnly: true }; }
-      const end = inner == null ? messages.length : Number(inner);
-      if (!Number.isSafeInteger(end) || end < 0 || end > messages.length) throw new Error("Invalid runtime history cursor");
-      const start = Math.max(0, end - 12);
-      result = { threadId: id, messages: messages.slice(start, end), nextCursor: start ? String(start) : null };
+    const token = (index, cursor = null, version = null) =>
+      "office-runtime:" + Buffer.from(JSON.stringify({ id, epoch: rootEpoch, index, cursor, ...(version == null ? {} : { version }) })).toString("base64url");
+    const assertRootUnchanged = () => {
+      const latestVersion = Number.isSafeInteger(row.conversationVersion) && row.conversationVersion >= 1 ? row.conversationVersion : 1;
+      if ((this.state(id).historyEpoch || "0") !== rootEpoch ||
+          (row.codexThreadId || row.agyBinding || row.runtimeProvider) !== rootBinding ||
+          latestVersion !== rootVersion)
+        throw versionChanged("Runtime history changed. Reload this view.");
+    };
+    if (pageIndex === archived.length && owner.ready()) {
+      const result = await owner.history(id, { ...page, cursor: inner ?? undefined });
+      const nextCursor = result.nextCursor ? token(pageIndex, result.nextCursor)
+        : (pageIndex && result.historyEnd !== "unavailable") ? token(pageIndex - 1) : null;
+      assertRootUnchanged();
+      return {
+        ...result,
+        historyEpoch: rootEpoch,
+        nextCursor,
+        runtimeIndex: pageIndex,
+        runtimeProvider: owner.id,
+        runtimeLabel: runtimeLabels.get(owner.id) || owner.id,
+        historyEnd: nextCursor ? undefined : result.historyEnd || "start",
+      };
     }
-    const nextCursor = result.nextCursor ? token(pageIndex, result.nextCursor) : pageIndex ? token(pageIndex - 1) : null;
-    if ((this.state(id).historyEpoch || "0") !== rootEpoch ||
-        (row.codexThreadId || row.agyBinding || row.runtimeProvider) !== rootBinding)
-      throw new Error("Runtime history changed. Reload this view.");
-    return { ...result, historyEpoch: rootEpoch, nextCursor,
-      ...(pageIndex < archived.length ? { messages: result.messages.map(item => ({ ...item, readOnly: true })) } : {}),
-      historyEnd: nextCursor ? undefined : result.historyEnd || "start" };
+    const source = pageIndex === archived.length ? this.options.describe?.(row) ?? row : archived[pageIndex];
+    const provider = sessionProvider(source);
+    const providerLabel = runtimeLabels.get(provider) || provider;
+    let versions;
+    try {
+      const list = conversations(source);
+      versions = list.length ? list : [{ version: rowVersion(source), current: true }];
+    } catch {
+      return {
+        threadId: id, messages: [], nextCursor: null, nextPageVersion: null,
+        historyEpoch: rootEpoch, conversationVersion: rootVersion,
+        runtimeIndex: pageIndex, runtimeProvider: provider, runtimeLabel: providerLabel,
+        readOnly: true, historyEnd: "unavailable",
+      };
+    }
+    const topVersion = versions.at(-1).version;
+    const selectedVersion = cursorVersion ?? topVersion;
+    const selectedPos = versions.findIndex(entry => entry.version === selectedVersion);
+    if (selectedPos < 0) throw new Error("Invalid runtime history cursor");
+    const isReadOnly = pageIndex < archived.length || selectedVersion < topVersion;
+    let messages;
+    try {
+      messages = versions.length > 1
+        ? await this.readCold(source, id, { conversationVersion: selectedVersion })
+        : await this.readCold(source, id);
+    } catch {
+      return {
+        threadId: id, messages: [], nextCursor: null, nextPageVersion: null,
+        historyEpoch: rootEpoch, conversationVersion: pageIndex === archived.length ? topVersion : rootVersion,
+        pageVersion: selectedVersion, runtimeIndex: pageIndex, runtimeProvider: provider, runtimeLabel: providerLabel,
+        readOnly: true, historyEnd: "unavailable",
+      };
+    }
+    const end = inner == null ? messages.length : Number(inner);
+    if (!Number.isSafeInteger(end) || end < 0 || end > messages.length) throw new Error("Invalid runtime history cursor");
+    const start = Math.max(0, end - 12);
+    const innerNext = start ? String(start) : null;
+    const prevVersion = selectedPos > 0 ? versions[selectedPos - 1].version : null;
+    const nextCursor = innerNext ? token(pageIndex, innerNext, selectedVersion)
+      : prevVersion != null ? token(pageIndex, null, prevVersion)
+      : pageIndex > 0 ? token(pageIndex - 1)
+      : null;
+    const nextPageVersion = innerNext ? selectedVersion : prevVersion;
+    assertRootUnchanged();
+    return {
+      threadId: id,
+      messages: messages.slice(start, end).map(item => ({
+        ...item,
+        conversationVersion: selectedVersion,
+        readOnly: isReadOnly,
+      })),
+      nextCursor,
+      nextPageVersion,
+      historyEpoch: rootEpoch,
+      conversationVersion: pageIndex === archived.length ? topVersion : rootVersion,
+      pageVersion: selectedVersion,
+      runtimeIndex: pageIndex,
+      runtimeProvider: provider,
+      runtimeLabel: providerLabel,
+      readOnly: isReadOnly,
+      historyEnd: nextCursor ? undefined : "start",
+    };
   }
   settingsTarget() {
     const adapter = this.active;
