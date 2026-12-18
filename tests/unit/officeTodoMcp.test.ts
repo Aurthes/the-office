@@ -46,13 +46,10 @@ it("guides colleague-style handoffs and aligns MCP schema limits with shared TAS
   expect(edit.inputSchema.properties.phasePatch.properties.notes).toMatchObject({ type: "string", maxLength: TASK_FIELD_LIMITS.phaseNotes });
   expect(complete.inputSchema.properties.notes).toMatchObject({ type: "string", minLength: 1, maxLength: TASK_FIELD_LIMITS.phaseNotes });
   expect(review.inputSchema.properties.notes).toMatchObject({ type: "string", minLength: 1, maxLength: TASK_FIELD_LIMITS.reviewNotes });
-  expect(review.inputSchema.properties.notes.description).toMatch(/verification conclusion/i);
-  expect(review.inputSchema.properties.notes.description).toContain("evidence link");
   expect(delegate.inputSchema.properties.instructions).toMatchObject({ minLength: 1, maxLength: TASK_FIELD_LIMITS.instructions, description: expect.stringContaining("executor chooses implementation") });
-  expect(delegate.inputSchema.properties.instructions.description).toMatch(/Cite card doc/i);
-  expect(delegate.inputSchema.properties.acceptanceCriteria).toMatchObject({ type: "string", maxLength: TASK_FIELD_LIMITS.acceptanceCriteria, description: expect.stringContaining("Optional observable") });
+  expect(delegate.inputSchema.properties.acceptanceCriteria).toMatchObject({ type: "string", maxLength: TASK_FIELD_LIMITS.acceptanceCriteria });
   expect(delegate.inputSchema.properties.acceptanceCriteria).not.toHaveProperty("minLength");
-  expect(submit.inputSchema.properties.report).toMatchObject({ minLength: 1, maxLength: TASK_FIELD_LIMITS.report, description: expect.stringContaining("new facts only") });
+  expect(submit.inputSchema.properties.report).toMatchObject({ type: "string", minLength: 1, maxLength: TASK_FIELD_LIMITS.report });
   for (const desc of [
     create.inputSchema.properties.documentation.description,
     create.inputSchema.properties.phases.items.properties.notes.description,
@@ -62,8 +59,7 @@ it("guides colleague-style handoffs and aligns MCP schema limits with shared TAS
     submit.inputSchema.properties.report.description,
     review.inputSchema.properties.notes.description,
   ]) {
-    expect(desc).toMatch(/clear, dense bullets/i);
-    expect(desc).toMatch(/no .*prose paragraphs/i);
+    expect(desc).not.toMatch(/clear, dense bullets|prose paragraphs|no filler|evidence links?|Put long plans|Link long test/i);
   }
   expect(delegate.inputSchema.required).toEqual(["id", "revision", "actorId", "assigneeId", "instructions", "requestId"]);
   expect(submit.inputSchema.required).toEqual(["id", "revision", "actorId", "report", "requestId"]);
@@ -672,11 +668,13 @@ it.each(["codex", "antigravity"])("gives %s a conversational brief and preserves
   const { handle } = createRequire(import.meta.url)("../../server/office-todo-mcp.js");
   const catalog = await handle({ method: "tools/list" }, { backend, verify: null });
   const brief = catalog.tools.find((tool: { name: string }) => tool.name === "todo_delegate").inputSchema.properties;
-  expect(brief.instructions.description).toMatch(/clear, dense bullets.*incremental scope.*firm limits.*Cite card doc/i);
-  expect(brief.acceptanceCriteria.description).toMatch(/observable checks.*clear, dense bullets/i);
+  expect(brief.instructions.description).toMatch(/executor chooses implementation/i);
+  expect(brief.instructions.description).not.toMatch(/clear, dense bullets|prose paragraphs/i);
+  expect(brief.acceptanceCriteria.description).not.toMatch(/clear, dense bullets|Link long/i);
   const field = (name: string, key: string) => catalog.tools.find((tool: { name: string }) => tool.name === name).inputSchema.properties[key].description;
-  expect(field("session_send", "message")).toMatch(/Bundle related inputs.*link details.*Do not resend assignments or reports/);
-  expect(field("todo_submit", "report")).toMatch(/Conclusion first.*clear, dense bullets.*evidence links.*material limits/i);
+  expect(field("session_send", "message")).toContain("Do not resend assignments or reports.");
+  expect(field("session_send", "message")).not.toMatch(/link details/i);
+  expect(field("todo_submit", "report")).not.toMatch(/clear, dense bullets|evidence links?|material limits/i);
   for (const state of ["uncertain", "failed"]) {
     const call = async () => ({ todo: { id: "task", delegations: [{ id: "h", workerId: "bob", state: "working", delivery: { state } }] } });
     const reply = await handle({ method: "tools/call", params: { name: "todo_delegate", arguments: { assigneeId: "bob" } } }, { backend, call });
@@ -1159,5 +1157,72 @@ describe("R2-C compact todo_* MCP mutation receipts", () => {
     const editTool = tools.find((tool: { name: string }) => tool.name === "todo_edit");
     expect(editTool.inputSchema.properties.restorePhase).toEqual({ type: "object", description: "UI restore payload (optional)." });
     expect(Buffer.byteLength(JSON.stringify(editTool.inputSchema.properties.restorePhase))).toBeLessThan(100);
+  });
+
+  it("omits plaintext/formatting/evidence-link baselines from the entire MCP catalog and accepts minimal cards", () => {
+    const { tools } = createRequire(import.meta.url)("../../server/office-todo-mcp.js");
+    const { OfficeTodos } = createRequire(import.meta.url)("../../server/office-todos.js");
+    const serialized = JSON.stringify(tools);
+    expect(serialized).not.toMatch(/clear, dense bullets|prose paragraphs|no filler|evidence links?|Put long plans|Link long test|link details|status-mirror|material limits/i);
+
+    const directory = mkdtempSync(path.join(os.tmpdir(), "office-minimal-card-"));
+    cleanup.push(() => rmSync(directory, { recursive: true, force: true }));
+    const todos = new OfficeTodos(directory, {
+      agents: () => [{ id: "lead", name: "Lead" }, { id: "dev", name: "Dev" }],
+      projects: () => [],
+    });
+    const created = todos.create({
+      actorId: "lead",
+      title: "Minimal",
+      documentation: "",
+      requestId: "min-create",
+      executionMode: "phases",
+      phases: [{ title: "P1", notes: "" }, { title: "P2", assigneeId: "lead" }],
+    }).todo;
+    expect(created.documentation).toBe("");
+    const delegated = todos.change({
+      id: created.id,
+      revision: created.revision,
+      actorId: "lead",
+      assigneeId: "dev",
+      phaseId: created.phases[0].id,
+      instructions: "Fix bug",
+      requestId: "min-delegate",
+    }, "delegate").todo;
+    const handoffId = delegated.delegations[0].id;
+    const submitted = todos.change({
+      id: created.id,
+      revision: delegated.revision,
+      actorId: "dev",
+      phaseId: created.phases[0].id,
+      handoffId,
+      report: "Done",
+      requestId: "min-submit",
+    }, "submit").todo;
+    const reviewed = todos.change({
+      id: created.id,
+      revision: submitted.revision,
+      actorId: "lead",
+      phaseId: created.phases[0].id,
+      handoffId,
+      accept: true,
+      notes: "OK",
+      requestId: "min-review",
+    }, "review").todo;
+    expect(reviewed.phases[0].status).toBe("done");
+    const started = todos.change({
+      id: created.id,
+      revision: reviewed.revision,
+      actorId: "lead",
+      phaseId: created.phases[1].id,
+    }, "start").todo;
+    const completed = todos.change({
+      id: created.id,
+      revision: started.revision,
+      actorId: "lead",
+      phaseId: created.phases[1].id,
+      notes: "Done",
+    }, "complete").todo;
+    expect(completed.status).toBe("done");
   });
 });

@@ -96,10 +96,8 @@ describe("static workflow compression and role scoping", () => {
     expect(WORKFLOW).not.toMatch(/question_context|Office question workflow|parentQuestionId/);
     expect(WORKFLOW).toMatch(/^Office company workflow:/);
     expect(TASK_WORKFLOW).toContain(TASK_CARD_GUIDANCE);
-    expect(TASK_WORKFLOW).toContain(TASK_PROGRESS_GUIDANCE);
-    expect(TASK_PROGRESS_GUIDANCE.length).toBeLessThanOrEqual(128);
-    expect(TASK_PROGRESS_GUIDANCE).toMatch(/clear, dense bullets/i);
-    expect(TASK_PROGRESS_GUIDANCE).toMatch(/no prose paragraphs/i);
+    expect(TASK_PROGRESS_GUIDANCE).toBe("");
+    expect(TASK_WORKFLOW).not.toMatch(/clear, dense bullets|prose paragraphs|evidence links?|mirror todo_edit/i);
     expect(TASK_WORKFLOW).toContain("phaseId");
     expect(TASK_WORKFLOW).toContain("handoffId");
 

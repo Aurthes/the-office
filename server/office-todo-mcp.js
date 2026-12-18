@@ -13,7 +13,7 @@ const nullableString = description => ({ type: "string", nullable: true, ...(des
 const phaseNotesProperty = {
   type: "string",
   maxLength: TASK_FIELD_LIMITS.phaseNotes,
-  description: "Clear, dense bullets (readable, no filler or prose paragraphs): brief outcome or blockers. Skip status-mirror edits.",
+  description: "Optional phase notes.",
 };
 const properties = {
   id: { type: "string" },
@@ -30,7 +30,7 @@ const properties = {
   documentation: {
     type: "string",
     maxLength: TASK_FIELD_LIMITS.documentation,
-    description: "Clear, dense bullets (readable, no filler or prose paragraphs): goal, scope, constraints. Put long plans/logs in files and link.",
+    description: "Optional task documentation.",
   },
   allDepartments: { type: "boolean" },
   priority: { type: "integer", nullable: true, minimum: 1, maximum: 999 },
@@ -71,11 +71,11 @@ const properties = {
   query: { type: "string" },
   offset: { type: "integer" },
   limit: { type: "integer", maximum: 25 },
-  instructions: { type: "string", minLength: 1, maxLength: TASK_FIELD_LIMITS.instructions, description: "Clear, dense bullets (readable, no filler or prose paragraphs): incremental scope & firm limits. Cite card doc, do not repeat it; executor chooses implementation." },
-  acceptanceCriteria: { type: "string", maxLength: TASK_FIELD_LIMITS.acceptanceCriteria, description: "Optional observable checks as clear, dense bullets (readable, no filler or prose paragraphs). Link long test steps." },
-  report: { type: "string", minLength: 1, maxLength: TASK_FIELD_LIMITS.report, description: "Conclusion first as clear, dense bullets (readable, no filler or prose paragraphs) with evidence links and material limits. Follow up with new facts only." },
+  instructions: { type: "string", minLength: 1, maxLength: TASK_FIELD_LIMITS.instructions, description: "Scope and limits; executor chooses implementation." },
+  acceptanceCriteria: { type: "string", maxLength: TASK_FIELD_LIMITS.acceptanceCriteria, description: "Optional acceptance checks." },
+  report: { type: "string", minLength: 1, maxLength: TASK_FIELD_LIMITS.report, description: "Delivery report. Follow up with new facts only." },
   accept: { type: "boolean" },
-  notes: { type: "string", minLength: 1, maxLength: TASK_FIELD_LIMITS.reviewNotes, description: "Clear, dense bullets (readable, no filler or prose paragraphs): verification conclusion, evidence link or remaining gap." },
+  notes: { type: "string", minLength: 1, maxLength: TASK_FIELD_LIMITS.reviewNotes, description: "Review notes." },
 };
 const definitions = [
   ["organization", "Read reporting lines.", ["actorId", "departmentId", "allDepartments"], ["actorId"]],
@@ -110,7 +110,7 @@ const completeNotes = {
   type: "string",
   minLength: 1,
   maxLength: TASK_FIELD_LIMITS.phaseNotes,
-  description: "Clear, dense bullets (readable, no filler or prose paragraphs): brief verified outcome and evidence links.",
+  description: "Optional completion notes.",
 };
 const tools = definitions.map(([name, description, keys, required]) => ({ name: `todo_${name}`, description, annotations: { readOnlyHint: ["list", "get", "organization"].includes(name) }, inputSchema: { type: "object", properties: Object.fromEntries(keys.map(key => [key, name === "complete" && key === "notes" ? completeNotes : name === "edit" && key === "status" ? { type: "string", enum: ["running", "paused"] } : name === "edit" && key === "phases" ? editPhasesProperty : properties[key]])), required } }));
 tools.push({ name: "todo_department_assets", description: "Read department assets.", annotations: { readOnlyHint: true }, inputSchema: { type: "object", properties: {
@@ -120,7 +120,7 @@ tools.push({ name: "todo_company_tools", description: "Read company tools.", ann
 tools.push({ name: "session_progress", description: "Read recent public updates on request.", annotations: { readOnlyHint: true },
   inputSchema: { type: "object", properties: { actorId: properties.actorId, threadId: { type: "string" } }, required: ["actorId", "threadId"] } });
 tools.push({ name: "session_send", description: "Steer existing work or resolve missing input. Shared token does not authenticate an individual.", annotations: { readOnlyHint: false }, inputSchema: { type: "object", properties: {
-  urgency: properties.urgency, urgentReason: properties.urgentReason, actorId: properties.actorId, threadId: { type: "string" }, message: { type: "string", description: "Bundle related inputs and link details. Do not resend assignments or reports." }, requestId: { type: "string" },
+  urgency: properties.urgency, urgentReason: properties.urgentReason, actorId: properties.actorId, threadId: { type: "string" }, message: { type: "string", description: "Message text. Do not resend assignments or reports." }, requestId: { type: "string" },
 }, required: ["actorId", "threadId", "message", "requestId"] } });
 tools.push({ name: "delivery_status", description: "Read outgoing receipts, backlog & uncertain sends.", annotations: { readOnlyHint: true }, inputSchema: { type: "object", properties: { actorId: properties.actorId, threadId: { type: "string" } }, required: ["actorId"] } });
 tools.push({ name: "important_notify", description: "Heads: notify owner of result/decision/block (reuse eventId).", annotations: { readOnlyHint: false }, inputSchema: { type: "object", properties: {
