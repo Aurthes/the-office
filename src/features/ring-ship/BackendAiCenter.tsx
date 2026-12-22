@@ -6,13 +6,14 @@ import { ArrowLeft, BrainCircuit, CalendarClock, RefreshCw, X } from "lucide-rea
 import { useUiText } from "@/lib/i18n/ui-language";
 import { AiCenterDashboard } from "./AiCenterDashboard";
 import type { AiUsageClient, useAiCenterTarget } from "./useAiCenterTarget";
+import { runtimeLabels, type OfficeRuntimeProvider } from "../office/components/OfficeRuntimeSwitch";
 import "./ai-center.css";
 
 type Bucket = { id: string | null; name: string | null; description: string | null; window: string | null; remainingFraction: number | null; resetTime: string | null };
 type ProviderUsage = { balances?: string[]; status: "available" | "unavailable" | "sign_in_required" | "failed"; groups?: { name: string | null; description: string | null; buckets: Bucket[] | null }[]; fetchedAt?: string };
 
-function TargetUsagePage({ open, close, client, provider, connected, failed, retry }: {
-  open: boolean; close: () => void; client?: AiUsageClient; provider?: "codex" | "antigravity" | "deepseek"; connected: boolean; failed: boolean; retry: () => void;
+function TargetUsagePage({ picker, open, close, client, provider, connected, failed, retry }: {
+  picker?: React.ReactNode; open: boolean; close: () => void; client?: AiUsageClient; provider?: "codex" | "antigravity" | "deepseek"; connected: boolean; failed: boolean; retry: () => void;
 }) {
   const t = useUiText(), dialog = useRef<HTMLDialogElement>(null);
   const [data, setData] = useState<ProviderUsage | null>(null), [loading, setLoading] = useState(false), [refresh, setRefresh] = useState(0);
@@ -59,6 +60,7 @@ function TargetUsagePage({ open, close, client, provider, connected, failed, ret
           onClick={() => client ? setRefresh(n => n + 1) : retry()}><RefreshCw size={16} className={loading ? "ai-spinning" : ""} /></button>
         <button type="button" className="ai-icon-button" aria-label={t("Close AI Center")} onClick={close}><X size={19} /></button>
       </header>
+      {picker}
       <div className="ai-content">
         <div className="ai-hero"><div><h1 id="ai-center-title">{label}</h1>{provider === "antigravity" ? <p>{t("Quota reported by the Antigravity CLI.")}</p> : null}</div></div>
         {provider === "deepseek" && data?.balances?.map(value => <section className="ai-card" key={value}>DeepSeek · {value}</section>)}
@@ -92,11 +94,16 @@ export function BackendAiCenter({ open, onClose, connected, usage, onOpenSession
   open: boolean; onClose: () => void; connected: boolean; usage: ReturnType<typeof useAiCenterTarget>;
   onOpenSession?: (id: string) => void; owner?: AiUsageClient;
 }) {
-  const { target, scoped, failed, retry } = usage;
+  const t = useUiText();
+  const { target, scoped, failed, retry, providers, select } = usage;
+  const picker = providers.length > 1 ? <select className="m-2 min-h-10 rounded border border-white/20 bg-[#10232c] px-3 text-sm text-white"
+    aria-label={t("Agent runtime")} value={target?.provider} onChange={event => select(event.target.value as OfficeRuntimeProvider)}>
+    {providers.map(p => <option key={p.id} value={p.id}>{runtimeLabels[p.id]}</option>)}
+  </select> : null;
   const resetAttempts = useMemo(() => new Map<string, string>(), [owner]);
   const key = JSON.stringify([target?.provider, target?.revision, target?.ready, connected]);
-  if (target?.provider === "codex" && scoped) return <AiCenterDashboard key={key} open={open} onClose={onClose}
+  if (target?.provider === "codex" && scoped) return <AiCenterDashboard key={key} picker={picker} open={open} onClose={onClose}
     client={scoped} connected={connected} resetAttemptIds={resetAttempts} onOpenSession={onOpenSession} />;
-  return <TargetUsagePage key={key} open={open} close={onClose} client={scoped} provider={target?.provider}
+  return <TargetUsagePage key={key} picker={picker} open={open} close={onClose} client={scoped} provider={target?.provider}
     connected={connected} failed={!!failed} retry={retry} />;
 }

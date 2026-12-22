@@ -10,10 +10,12 @@ import { RecruitmentTemplates } from "./RecruitmentTemplates";
 
 type Project = { id: string; name: string; rootPaths?: string[] };
 type Chat = { id: string; name: string; workspace: string };
-export function CompanyActions({ client, projects, selectedProjectId, showAccount = true, providers = [], gatewayConnected, creationAvailable, onCreated }: {
+export function CompanyActions({ client, projects, selectedProjectId, showAccount = true, providers = [], defaultProvider, codexRevision, gatewayConnected, creationAvailable, onCreated }: {
   client: SessionClient; projects: Project[];
   selectedProjectId?: string | null; providers?: RuntimeProviderOption[];
   showAccount?: boolean;
+  defaultProvider?: string;
+  codexRevision?: string;
   gatewayConnected: boolean; creationAvailable: boolean; onCreated: (threadId?: string, avatarProfile?: AgentAvatarProfile) => Promise<void>;
 }) {
   const t = useUiText();
@@ -43,15 +45,16 @@ export function CompanyActions({ client, projects, selectedProjectId, showAccoun
     const project = selectedProject || (selectedProjectId === null ? undefined : projects[0]);
     setProjectId(project?.id || "");
     setTemplateId(undefined);
-    setRuntimeProvider(providers[0]?.id || "");
+    setRuntimeProvider(providers.find(p => p.id === defaultProvider)?.id || providers[0]?.id || "");
     if (next === "edit" && project) void loadProject(project.id);
   };
-  const templatesAvailable = providers.find(provider => provider.id === runtimeProvider)?.templates !== false;
+  const unavailable = mode === "session" && Boolean(runtimeProvider || providers.length) && !providers.some(p => p.id === runtimeProvider);
+  const templatesAvailable = !unavailable && providers.find(provider => provider.id === runtimeProvider)?.templates !== false;
   const affected = mode === "edit" ? chats.filter(chat => !folders.includes(chat.workspace)) : [];
   const needsFolder = mode !== "session" || !projectId;
   const needsWorkingFolder = mode === "session" && !projectId && !folders.length;
   const submit = async () => {
-    if (!mode || disabled || busy || templateBusy || submitting.current || picker !== null) return;
+    if (!mode || unavailable || disabled || busy || templateBusy || submitting.current || picker !== null) return;
     if (needsFolder && !folders.length) { if (mode === "session") setPicker(0); return; }
     submitting.current = true; setBusy(true); setError(""); setNotice("");
     let saved = false;
@@ -72,7 +75,7 @@ export function CompanyActions({ client, projects, selectedProjectId, showAccoun
   const label = mode === "edit" ? "Edit project" : mode === "project" ? "Create project" : "Recruit agent";
   const locked = busy || templateBusy || picker !== null;
   return <div className={`office-company-actions mt-2 max-w-full text-white ${mode ? "w-80" : ""}`}>
-    {showAccount ? <OfficeCodexAccount client={client} /> : null}
+    {showAccount ? <OfficeCodexAccount key={codexRevision} client={client} targetRevision={codexRevision} /> : null}
     <div className="flex flex-wrap gap-2">
       <button disabled={disabled || busy || templateBusy} onClick={() => open("project")} className="min-h-10 rounded border border-white/20 px-2 text-xs disabled:opacity-40">{t("+ Project")}</button>
       <button disabled={disabled || busy || templateBusy || !projects.length || selectedProjectId === null} onClick={() => open("edit")} className="min-h-10 rounded border border-white/20 px-2 text-xs disabled:opacity-40">{t("Edit project")}</button>
@@ -112,11 +115,12 @@ export function CompanyActions({ client, projects, selectedProjectId, showAccoun
           </select></label>)}
         </div> : null}
       </> : null}
-      {mode === "session" && providers.length > 1 ? <label className="block text-xs">{t("Agent runtime")}<select className={field} value={runtimeProvider} disabled={locked} onChange={e => { setTemplateId(undefined); setTemplateBusy(false); setRuntimeProvider(e.target.value); }}>
+      {mode === "session" && (providers.length > 0 || unavailable) ? <label className="block text-xs">{t("Agent runtime")}<select className={field} value={runtimeProvider} disabled={locked} onChange={e => { setTemplateId(undefined); setTemplateBusy(false); setRuntimeProvider(e.target.value); }}>
+        {unavailable && <option value={runtimeProvider} disabled>{t("Backend unavailable")}</option>}
         {providers.map(provider => <option key={provider.id} value={provider.id}>{provider.label}</option>)}
       </select></label> : null}
-      {mode === "session" && templatesAvailable ? <RecruitmentTemplates key={`${projectId}:${folders[0] || ""}`} client={client} projectId={projectId || null} workspace={projectId ? undefined : folders[0]} selected={templateId} onSelect={setTemplateId} disabled={busy} onBusy={setTemplateBusy} /> : null}
-      <div className="flex gap-2"><button type={needsWorkingFolder ? "button" : "submit"} onClick={needsWorkingFolder ? () => setPicker(0) : undefined} disabled={disabled || locked || (mode !== "session" && !folders.length)} className="min-h-10 rounded bg-emerald-700 px-3 text-xs disabled:opacity-40">{busy ? t("Saving…") : needsWorkingFolder ? t("Choose a working folder") : t(mode === "project" ? "Create project" : mode === "edit" ? "Save project" : "Recruit and create session")}</button><button type="button" disabled={busy || templateBusy} onClick={() => { setMode(null); setPicker(null); }} className="min-h-10 px-2 text-xs">{t("Cancel")}</button></div>
+      {mode === "session" && templatesAvailable ? <RecruitmentTemplates key={`${runtimeProvider}:${projectId}:${folders[0] || ""}`} client={client} projectId={projectId || null} workspace={projectId ? undefined : folders[0]} selected={templateId} onSelect={setTemplateId} disabled={busy} onBusy={setTemplateBusy} /> : null}
+      <div className="flex gap-2"><button type={needsWorkingFolder ? "button" : "submit"} onClick={needsWorkingFolder ? () => setPicker(0) : undefined} disabled={disabled || unavailable || locked || (mode !== "session" && !folders.length)} className="min-h-10 rounded bg-emerald-700 px-3 text-xs disabled:opacity-40">{busy ? t("Saving…") : needsWorkingFolder ? t("Choose a working folder") : t(mode === "project" ? "Create project" : mode === "edit" ? "Save project" : "Recruit and create session")}</button><button type="button" disabled={busy || templateBusy} onClick={() => { setMode(null); setPicker(null); }} className="min-h-10 px-2 text-xs">{t("Cancel")}</button></div>
       </>}
     </form> : null}
     {error ? <p role="alert" className="mt-2 break-words text-xs text-amber-100">{t(error)} {t("After a connection loss or timeout, check the result before retrying.")}</p> : null}

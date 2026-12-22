@@ -1,7 +1,10 @@
 "use client";
 
 import { BackendUpdatesEntry } from "../BackendUpdates";
-import type { OfficeRuntimeProvider } from "../OfficeRuntimeSwitch";
+import { OfficeCodexAccount } from "../OfficeCodexAccount";
+import { ModelDefaultsSettings } from "./ModelDefaultsSettings";
+import type { SessionClient } from "../SessionControls";
+import { OfficeRuntimeSwitch, type OfficeRuntimeProvider } from "../OfficeRuntimeSwitch";
 import { Fragment, useId, useState, type ReactNode } from "react";
 import type { StudioGatewayAdapterType } from "@/lib/studio/settings";
 import { useUiLanguage } from "@/lib/i18n/ui-language";
@@ -25,8 +28,11 @@ type SettingsPanelProps = {
   onGatewayAdapterTypeChange?: (value: StudioGatewayAdapterType) => void;
   onOpenOnboarding?: () => void;
   modelDefaultsSettings?: ReactNode;
+  runtimeClient?: SessionClient;
+  onOpenUsage?: (provider: OfficeRuntimeProvider) => void;
   voiceSettings?: ReactNode;
   notificationSettings?: ReactNode;
+  multiBackendCodexReady?: boolean;
   runtimeProvider?: OfficeRuntimeProvider;
   officeTitle: string;
   officeTitleLoaded: boolean;
@@ -48,8 +54,11 @@ export function SettingsPanel({
   onGatewayAdapterTypeChange,
   onOpenOnboarding,
   modelDefaultsSettings,
+  runtimeClient,
+  onOpenUsage,
   voiceSettings,
   notificationSettings,
+  multiBackendCodexReady,
   runtimeProvider = "codex",
   officeTitle,
   officeTitleLoaded,
@@ -60,18 +69,19 @@ export function SettingsPanel({
   type SettingsTab = "general" | "defaults" | "voice" | "notifications";
   const [tab, setTab] = useState<SettingsTab>("general");
   const tabId = useId();
-  const isCodex = runtimeProvider === "codex";
+  const multi = multiBackendCodexReady !== undefined;
+  const isCodex = multiBackendCodexReady ?? (runtimeProvider === "codex");
   const showVoice = Boolean(voiceSettings) && isCodex;
   const showNotifications = Boolean(notificationSettings);
   const visibleTabs: SettingsTab[] = [
     "general",
-    ...(modelDefaultsSettings ? ["defaults" as const] : []),
+    ...(runtimeClient || modelDefaultsSettings ? ["defaults" as const] : []),
     ...(showVoice ? ["voice" as const] : []),
     ...(showNotifications ? ["notifications" as const] : []),
   ];
   const showTabs = visibleTabs.length > 1;
   const activeTab = visibleTabs.includes(tab) ? tab : "general";
-  const tabLabels = { general: "General", defaults: isCodex ? "Codex" : runtimeProvider === "deepseek" ? "DeepSeek" : "Antigravity", voice: "Voice", notifications: "Notifications" };
+  const tabLabels = { general: "General", defaults: multi ? "Backends" : isCodex ? "Codex" : runtimeProvider === "deepseek" ? "DeepSeek" : "Antigravity", voice: "Voice", notifications: "Notifications" };
   const { language, setLanguage } = useUiLanguage();
   const dictationShortcut = useDictationShortcutSetting();
   const normalizedGatewayUrl = gatewayUrl?.trim() ?? "";
@@ -85,6 +95,13 @@ export function SettingsPanel({
   const tokenOptional =
     selectedAdapterType === "demo";
 
+  const defaults = runtimeClient ? <OfficeRuntimeSwitch client={runtimeClient} disabled={!isGatewayConnected}
+    renderSettings={(provider, revision) => <>
+      {multi && provider === "codex" && isGatewayConnected && <OfficeCodexAccount client={runtimeClient} targetRevision={revision} quiet />}
+      {multi && onOpenUsage && <button type="button" className="mb-2 min-h-10 underline" disabled={!isGatewayConnected}
+        onClick={() => onOpenUsage(provider)}>{t("Open AI Center")}</button>}
+      <ModelDefaultsSettings provider={provider} targetRevision={revision} client={runtimeClient} connected={isGatewayConnected} />
+    </>} /> : modelDefaultsSettings;
   return (
     <div className="px-4 py-4">
       {showTabs ? <div role="tablist" aria-label={t("Settings sections")} className="mb-4 flex flex-wrap gap-2" onKeyDown={event => {
@@ -96,7 +113,7 @@ export function SettingsPanel({
         if (next < 0) return; event.preventDefault(); tabs[next].focus(); tabs[next].click();
       }}>{visibleTabs.map(value => <button key={value} type="button" role="tab" id={`${tabId}-${value}`} aria-controls={`${tabId}-panel`} aria-selected={activeTab === value} tabIndex={activeTab === value ? 0 : -1} onClick={() => setTab(value)} className={`min-h-10 rounded-lg border px-4 text-sm ${activeTab === value ? "border-cyan-300/40 bg-cyan-400/10 text-cyan-100" : "border-white/10 text-white/65"}`}>{t(tabLabels[value])}</button>)}</div> : null}
       <div role={showTabs ? "tabpanel" : undefined} id={`${tabId}-panel`} aria-labelledby={showTabs ? `${tabId}-${activeTab}` : undefined}>
-      {activeTab === "defaults" ? <Fragment key={runtimeProvider}>{modelDefaultsSettings}</Fragment> : activeTab === "notifications" ? notificationSettings : activeTab === "voice" ? voiceSettings : <>
+      {activeTab === "defaults" ? <Fragment key={multi ? "backends" : runtimeProvider}>{defaults}</Fragment> : activeTab === "notifications" ? notificationSettings : activeTab === "voice" ? voiceSettings : <>
       {isCodex && voiceSettings ? <BackendUpdatesEntry /> : null}
 
       <div className="mb-3 rounded-lg border border-cyan-500/10 bg-black/20 px-4 py-3">

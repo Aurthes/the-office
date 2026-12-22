@@ -29,8 +29,8 @@ function UsageWindow({ value }: { value: QuotaWindow | null }) {
   </div>;
 }
 
-export function AiCenterDashboard({ open, onClose, client, connected, onOpenSession, resetAttemptIds }: {
-  onOpenSession?: (id: string) => void; open: boolean; onClose: () => void; client?: Pick<GatewayClient, "call">; connected: boolean; resetAttemptIds?: Map<string, string>;
+export function AiCenterDashboard({ picker, open, onClose, client, connected, onOpenSession, resetAttemptIds }: {
+  picker?: React.ReactNode; onOpenSession?: (id: string) => void; open: boolean; onClose: () => void; client?: Pick<GatewayClient, "call">; connected: boolean; resetAttemptIds?: Map<string, string>;
 }) {
   const t = useUiText(), dialog = useRef<HTMLDialogElement>(null);
   const [snapshot, setSnapshot] = useState<AiCenterSnapshot | null>(null), [loading, setLoading] = useState(false);
@@ -138,6 +138,7 @@ export function AiCenterDashboard({ open, onClose, client, connected, onOpenSess
         <button type="button" className="ai-icon-button" disabled={loading || !connected || !client} aria-label={t("Refresh AI usage")} onClick={() => setRefresh(value => value + 1)}><RefreshCw size={16} className={loading ? "ai-spinning" : ""} /></button>
         <button type="button" className="ai-icon-button" aria-label={t("Close AI Center")} onClick={close}><X size={19} /></button>
       </header>
+      {picker}
       <nav className="ai-page-tabs" aria-label={t("AI Center pages")}>
         <button type="button" aria-current={!detailDate ? "page" : undefined} onClick={() => { setDetailDate(null); setPurposeEntry(null); }}>{t("Overview")}</button>
         <button type="button" data-breakdown-tab aria-current={detailDate === "rolling24h" ? "page" : undefined} disabled={!client || !connected} onClick={() => { if (detailDate === "rolling24h") return; const value = rollingValue.current; setSelectedWindow(value?.window || undefined); setPurposeEntry(value ? { snapshot: value.snapshot } : null); setDetailDate("rolling24h"); }}>{t("Token breakdown")}</button>

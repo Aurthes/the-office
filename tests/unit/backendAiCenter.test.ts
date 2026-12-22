@@ -1,5 +1,5 @@
 import { createElement, Fragment } from "react";
-import { act, cleanup, render, renderHook, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { BackendAiCenter } from "@/features/ring-ship/BackendAiCenter";
 import { ResetCouponNotice } from "@/features/ring-ship/ResetCouponNotice";
@@ -107,4 +107,28 @@ it("shows a DeepSeek balance without requesting Codex usage details", async () =
   render(createElement(Visible));
   expect(await screen.findByText("DeepSeek · 1.25 CNY")).toBeVisible();
   expect(f.call.mock.calls.map(([method]) => method)).toEqual(["office.runtime.status", "office.usage"]);
+});
+
+it("lets users inspect each enabled backend even when another quota request fails", async () => {
+  const providers = [initial, next, { provider: "deepseek", revision: "d1", ready: true }]
+    .map(({ provider, ...rest }) => ({ id: provider, enabled: true, ...rest }));
+  const f = harness(async (method, params) => {
+    if (method === "office.runtime.status") return { providers, usageTarget: next };
+    if (params.targetRevision === "agy-1") throw new Error("quota failed");
+    if (params.targetRevision === "d1") return { status: "available", balances: ["2 CNY"] };
+    return { providers: [] };
+  });
+  function View() {
+    const usage = useAiCenterTarget(f.client, true);
+    return createElement(BackendAiCenter, { usage, open: true, connected: true, onClose: () => {} });
+  }
+  render(createElement(View));
+  const picker = await screen.findByLabelText("Agent runtime");
+  expect(picker).toHaveValue("codex");
+  fireEvent.change(picker, { target: { value: "antigravity" } });
+  expect((await screen.findAllByText("Could not refresh Antigravity quota.")).length).toBeGreaterThan(0);
+  fireEvent.change(screen.getByLabelText("Agent runtime"), { target: { value: "deepseek" } });
+  expect(await screen.findByText("DeepSeek · 2 CNY")).toBeVisible();
+  for (const p of providers) expect(f.call).toHaveBeenCalledWith("office.usage", { provider: p.id, targetRevision: p.revision });
+  expect(f.call.mock.calls.filter(([method, params]) => method === "office.usage.detail" && params.targetRevision !== "codex-1")).toEqual([]);
 });

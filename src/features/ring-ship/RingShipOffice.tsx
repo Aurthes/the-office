@@ -65,7 +65,6 @@ import { companionBody, type CompanionKind, type CompanionState } from "./compan
 import { MusicPlayerDialog } from "./MusicPlayerDialog";
 import { AiComputationCore } from "./AiComputationCore";
 import { BackendAiCenter } from "./BackendAiCenter";
-import { OfficeRuntimeSwitch, type OfficeRuntimeProvider } from "@/features/office/components/OfficeRuntimeSwitch";
 import { useAiCenterTarget } from "./useAiCenterTarget";
 import { ShipObjectScene, ShipObjectCard } from "./ShipObjectInteraction";
 import { departmentResourceAt, shipObjectCameraPose, type ShipObject } from "./shipObjects";
@@ -468,8 +467,6 @@ export function RingShipOffice(props: Props) {
     navigate({ type: "arrive" });
   }, [navigate]);
   const [menuOpen, setMenuOpen] = useState(false), [settingsOpen, setSettingsOpen] = useState(false);
-  const [liveRuntime, setLiveRuntime] = useState<{ client: NonNullable<Props["atmAnalytics"]>["client"]; provider: OfficeRuntimeProvider } | null>(null);
-  const runtimeProvider = (liveRuntime?.client === props.atmAnalytics?.client ? liveRuntime?.provider : undefined) ?? props.runtimeProvider ?? "codex";
   const controlsRef = useRef<Controls>(null);
   const crewLookupRef = useRef(new Map<string, RenderAgent>());
   const cloneRequest=props.cloneRequest,onForkSession=props.onForkSession,onCloneFinished=props.onCloneFinished;
@@ -722,7 +719,7 @@ export function RingShipOffice(props: Props) {
     {terminalHost ? <ServerTerminal alias={terminalHost} onClose={() => setTerminalHost(null)} /> : null}
     {!props.onOpenTaskBoard ? <TaskBoard open={localTodoOpen} onClose={() => setLocalTodoOpen(false)} onOpenSession={open} client={props.atmAnalytics?.client} connected={gatewayStatus === "connected"} /> : null}
     <ScheduledTasks open={tasksOpen} onClose={() => setTasksOpen(false)} onOpenSession={open} client={props.atmAnalytics?.client} connected={gatewayStatus === "connected"} />
-    <BackendAiCenter onOpenSession={open} open={aiOpen} onClose={() => setAiOpen(false)} owner={props.atmAnalytics?.client} usage={usage} connected={gatewayStatus === "connected"} />
+    <BackendAiCenter onOpenSession={open} open={aiOpen} onClose={() => { setAiOpen(false); usage.select("codex"); }} owner={props.atmAnalytics?.client} usage={usage} connected={gatewayStatus === "connected"} />
     <LiftOverlay trip={trip} overlayRef={overlayRef} />
     {cloneFlight ? <div role="status" aria-live="polite" data-clone-stage={cloneState} className="absolute bottom-20 sm:bottom-5 left-1/2 z-30 w-[min(420px,calc(100vw-2rem))] -translate-x-1/2 rounded-xl border border-teal-200/30 bg-[#101e29]/95 px-4 py-3 text-center shadow-xl"><div className="text-xs text-teal-100">{cloneFlight.name}</div><p className="mt-1 text-xs text-teal-100">{t(CLONE_LABELS[cloneState])}</p><p className="mt-1 text-[10px] text-white/55">{t("Context and settings are inherited. Appearance is randomized. Scheduled tasks are not copied.")}</p></div>:null}
     {cloneError ? <div role="alert" className="absolute bottom-20 left-1/2 z-30 w-[min(420px,calc(100vw-2rem))] -translate-x-1/2 rounded-xl border border-rose-200/30 bg-[#101e29]/95 p-4 text-xs text-rose-100">{t(cloneError)}<button type="button" className="ml-3 underline" onClick={()=>setCloneError("")}>{t("Dismiss")}</button></div>:null}
@@ -734,11 +731,12 @@ export function RingShipOffice(props: Props) {
     <div className={settingsOpen ? "absolute inset-0 z-40 flex justify-end bg-black/40 p-3 backdrop-blur-sm" : "hidden"} onKeyDown={event => { if (event.key === "Escape") setSettingsOpen(false); }}>
       <div role="dialog" aria-label={t("Settings")} className="w-full max-w-sm overflow-auto rounded-xl border border-white/15 bg-[#071522] shadow-2xl">
         <div className="flex items-center justify-between border-b border-white/10 px-4 py-3 text-xs"><span>{t("Settings")}</span><button className={button} aria-label={t("Close studio settings")} onClick={() => setSettingsOpen(false)}><X size={14} /></button></div>
-        {/* Keep the last runtime status across closes, including while disconnected. */}
-        {props.atmAnalytics?.client ? <div className="px-4 pt-3">
-          <OfficeRuntimeSwitch client={props.atmAnalytics.client} disabled={gatewayStatus !== "connected"} onProviderChange={provider => setLiveRuntime({ client: props.atmAnalytics!.client, provider })} />
-        </div> : null}
-        {settingsOpen ? <SettingsPanel {...props} runtimeProvider={runtimeProvider} officeTitle={officeTitle} officeTitleLoaded={!!props.officeTitleLoaded} onOfficeTitleChange={value => props.onOfficeTitleChange?.(value)} /> : null}
+        {settingsOpen ? <SettingsPanel {...props} onOpenUsage={provider => {
+          if (usage.providers.some(p => p.id === provider)) {
+            usage.select(provider);
+            openAiCenter();
+          } else usage.retry();
+        }} officeTitle={officeTitle} officeTitleLoaded={!!props.officeTitleLoaded} onOfficeTitleChange={value => props.onOfficeTitleChange?.(value)} /> : null}
       </div>
     </div>
   </div>;
