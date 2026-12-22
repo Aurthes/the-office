@@ -12,10 +12,14 @@ it('shows received input while Stop remains untouched; event ACK bridges native 
    return {recipient:'target',messages:accepted?[]:[{uid:'original',message:'Important message',state:'pending',sender:{name:'Head'},lastWait:{reasons:['stopped']}}],settled:accepted?[{uid:'original',state:'sent',batchId:'batch'}]:[]};
  });
  const client={call,onEvent:(fn:typeof listener)=>{listener=fn;return ()=>{};}};
- const view=render(React.createElement(SessionInbox,{client,threadId:'target',nativeClientIds:[]}));
+ const onPendingChange = vi.fn();
+ const view=render(React.createElement(SessionInbox,{client,threadId:'target',nativeClientIds:[],onPendingChange}));
  await screen.findByText('Important message');expect(screen.getByText('Not yet submitted to the model')).toBeVisible();
+ expect(onPendingChange).toHaveBeenLastCalledWith(true);
  accepted=true;await act(async()=>listener?.({event:'office.delivery',payload:{recipientId:'target'}}));
- await screen.findByText('Native turn accepted');expect(screen.getByText('Important message')).toBeVisible();
+ await screen.findByText('Native turn accepted');
+ expect(onPendingChange).toHaveBeenLastCalledWith(false);
+ expect(screen.getByText('Important message')).toBeVisible();
  view.rerender(React.createElement(SessionInbox,{client,threadId:'target',nativeClientIds:['batch']}));
  expect(screen.queryByText('Important message')).toBeNull();expect(call.mock.calls.every(([method])=>method==='session.inbox')).toBe(true);
 });

@@ -2,7 +2,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Headphones, Mic, Paperclip, PencilLine, Play, Square, X } from "lucide-react";
 import type { RefreshIntent, SessionTokenUsage } from "./SessionRefresh";
-import { SessionSettings, type QueueMode, type SettingsTarget } from "./SessionSettings";
+import { useOfficeRuntimeStatus } from "./OfficeRuntimeSwitch";
+import { SessionSettings, providerLabel, type ChatProvider, type QueueMode, type SettingsTarget } from "./SessionSettings";
 import { SessionContextUsage } from "./SessionContextUsage";
 import { useSessionVoice, type SessionVoiceController } from "./useSessionVoice";
 import { SessionVoiceCall } from "./SessionVoice";
@@ -36,7 +37,7 @@ export type SessionClient = {
   onGap?: (handler: (gap: { expected: number; received: number }) => void) => () => void;
 };
 type Approval = { requestId: string; kind: "command" | "file" | "other"; summary: Record<string, unknown>; details?: string; decisions: string[]; supported: boolean; submitted?: boolean };
-type Snapshot = RecoveryState & { capabilities?: { claudeTools?: boolean; send: boolean; stop: boolean; approvals: boolean; nativeConversationTools?: boolean }; workActivity?: WorkActivity | null; userSends?: UserSendSummary; historyEpoch?: string; connected: boolean; version: number; hasMore?: boolean; activeTurnId: string | null; activeTurnStartedAt?: number | null; turnStatus?: string; stopped?: boolean; error?: string | null; retryAt?: number | null; retrying?: boolean; retryExhausted?: boolean; settingsTarget?: SettingsTarget; settingsRevision?: string | null; queueMode?: QueueMode | null; features?: { dictation: boolean; dictationHTTP?: boolean; dictationReason?: string | null; dictationRetryAt?: number | null; voice: boolean; prediction: boolean; accountVersion?: number; composer?: boolean; chatReferences?: boolean; attachments?: boolean; attachmentTypes?: string[] }; tokenUsage?: { last: { inputTokens: number; outputTokens: number }; modelContextWindow?: number | null }; items: LiveSessionItem[]; approvals: Approval[]; approvalCount?: number; questions?: SessionQuestionRequest[] };
+type Snapshot = RecoveryState & { runtimeProvider?: string; routeRevision?: string; capabilities?: { queue?: boolean; claudeTools?: boolean; send: boolean; stop: boolean; approvals: boolean; nativeConversationTools?: boolean }; workActivity?: WorkActivity | null; userSends?: UserSendSummary; historyEpoch?: string; connected: boolean; version: number; hasMore?: boolean; activeTurnId: string | null; activeTurnStartedAt?: number | null; turnStatus?: string; stopped?: boolean; error?: string | null; retryAt?: number | null; retrying?: boolean; retryExhausted?: boolean; settingsTarget?: SettingsTarget; settingsRevision?: string | null; queueMode?: QueueMode | null; features?: { dictation: boolean; dictationHTTP?: boolean; dictationReason?: string | null; dictationRetryAt?: number | null; voice: boolean; prediction: boolean; accountVersion?: number; composer?: boolean; chatReferences?: boolean; attachments?: boolean; attachmentTypes?: string[] }; tokenUsage?: { last: { inputTokens: number; outputTokens: number }; modelContextWindow?: number | null }; items: LiveSessionItem[]; approvals: Approval[]; approvalCount?: number; questions?: SessionQuestionRequest[] };
 type StreamSnapshot = Omit<Snapshot, "items"> & { threadId: string; subscriptionId: string;
   items: (LiveSessionItem | (Omit<LiveSessionItem, "content"> & { append: string; baseVersion: number }))[] };
 type Upload = { id: string; name: string; size: number; ref?: string; error?: string };
@@ -46,8 +47,9 @@ const attachmentDrafts = new Map<string, Upload[]>();
 type TurnEdit = { token: string; turnId: string; inputCount: number; originalText: string; originalUploads: Upload[]; outcome?: string };
 const turnEditDrafts = new Map<string, TurnEdit>();
 
-export function SessionControls({ client, threadId, runtimeLabel, settingsTarget, connected: gatewayConnected, canRefresh = false, active = true, onItems, onHistorySync, onHistoryReset, onActiveTurnChange, onRecoveryChange, onWorkActivityChange, onTokenUsageChange, onSendState, voice: sharedVoice, onOpenThread, onRenamed, onFork, refreshIntent, onRefreshIntentConsumed }: {
+export function SessionControls({ client, threadId, runtimeLabel, settingsTarget, inboxPending, connected: gatewayConnected, canRefresh = false, active = true, onItems, onHistorySync, onHistoryReset, onActiveTurnChange, onRecoveryChange, onWorkActivityChange, onTokenUsageChange, onSendState, voice: sharedVoice, onOpenThread, onRenamed, onFork, refreshIntent, onRefreshIntentConsumed }: {
   client: SessionClient;
+  inboxPending?: boolean;
   active?: boolean; runtimeLabel?: string; settingsTarget?: SettingsTarget; connected?: boolean; canRefresh?: boolean;
   refreshIntent?: RefreshIntent;
   onRefreshIntentConsumed?: () => void;
@@ -66,8 +68,17 @@ export function SessionControls({ client, threadId, runtimeLabel, settingsTarget
 }) {
   const t = useUiText();
   const [state, setState] = useState<Snapshot | null>(null);
-  const target = settingsTarget ?? state?.settingsTarget;
-  const queueModeKey = target ? `${threadId}:${target.provider}` : "";
+  const routeRevision = state?.routeRevision;
+  const routed = routeRevision !== undefined;
+  const target = routed ? state?.settingsTarget : settingsTarget ?? state?.settingsTarget;
+  const runtime = useOfficeRuntimeStatus(client, active && routed) as { providers?: ChatProvider[] } | undefined;
+  const providers = runtime?.providers;
+  const instance = providers?.find(item => item.id === target?.provider);
+  const offline = routed && (!target?.ready || Boolean(providers && (!instance?.enabled || !instance.ready ||
+    (instance.revision !== undefined && target.revision !== instance.revision))));
+  const handoff = Boolean(routed && target && target.provider !== (state?.runtimeProvider ?? "codex"));
+  const nativeUnavailable = handoff || offline;
+  const queueModeKey = target ? `${threadId}:${target.provider}:${routeRevision}` : "";
   const [queueModeState, setQueueModeState] = useState<{ key: string; mode: QueueMode | null } | null>(null);
   const handleQueueModeChange = useCallback((mode: QueueMode | null) => {
     setQueueModeState({ key: queueModeKey, mode });
@@ -86,7 +97,7 @@ export function SessionControls({ client, threadId, runtimeLabel, settingsTarget
     return () => clearInterval(timer);
   }, [state?.retryAt]);
   const [prediction, setPrediction] = useState<{ threadId: string; text: string } | null>(null);
-  const previousPredictionState = useRef({ threadId, working: false });
+  const previousPredictionState = useRef({ threadId, working: false, routeRevision });
   const [text, setTextState] = useState(() => sessionDrafts.get(threadId) || "");
   const setText = useCallback((value: string) => {
     if (value) sessionDrafts.set(threadId, value); else sessionDrafts.delete(threadId);
@@ -124,17 +135,19 @@ export function SessionControls({ client, threadId, runtimeLabel, settingsTarget
   const input = useRef<HTMLTextAreaElement>(null);
   const setInputRef = useCallback((node: HTMLInputElement | HTMLTextAreaElement | null) => { input.current = node as HTMLTextAreaElement | null; }, []);
   const focusPending = useRef(true);
-  const claudeCommands = Boolean(state?.capabilities?.claudeTools);
-  const composer = useSessionComposer({ client, threadId, claudeCommands, enabled: Boolean(!edit && state?.connected && (state.features?.composer || claudeCommands)), chatReferences: Boolean(state?.features?.chatReferences), text, setText, input, onOpenThread, onError: setError,
+  const claudeCommands = Boolean(!nativeUnavailable && state?.capabilities?.claudeTools);
+  const composer = useSessionComposer({ client, threadId, claudeCommands, enabled: Boolean(!nativeUnavailable && !edit && state?.connected && (state.features?.composer || claudeCommands)), chatReferences: Boolean(state?.features?.chatReferences), text, setText, input, onOpenThread, onError: setError,
     onCommand: (command, argument) => { void executeCommand(command, argument).catch(cause => setError(cause instanceof Error ? cause.message : "Command failed")); } });
-  const suggestedText = prediction?.threadId === threadId && state?.connected && !state.activeTurnId && state.turnStatus === "completed" && !text && !uploads.length && !composer.references.length ? prediction.text : "";
+  const suggestedText = !nativeUnavailable && prediction?.threadId === threadId && state?.connected && !state.activeTurnId && state.turnStatus === "completed" && !text && !uploads.length && !composer.references.length ? prediction.text : "";
   useEffect(() => {
     if (!active) return;
     let stopped = false;
     const generationTrigger = previousPredictionState.current.threadId === threadId && previousPredictionState.current.working ? "live" : "catch_up";
-    previousPredictionState.current = { threadId, working: Boolean(state?.activeTurnId) };
+    const previousRoute = previousPredictionState.current.routeRevision;
+    previousPredictionState.current = { threadId, working: Boolean(state?.activeTurnId), routeRevision };
     setPrediction(null);
-    if (!state?.connected || state.features?.prediction === false || state.activeTurnId || state.turnStatus !== "completed") return () => { stopped = true; };
+    if (previousRoute !== undefined && previousRoute !== routeRevision) return;
+    if (nativeUnavailable || !state?.connected || state.features?.prediction === false || state.activeTurnId || state.turnStatus !== "completed") return () => { stopped = true; };
     const requestId = crypto.randomUUID();
     const applyPrediction = (value: unknown) => {
       const result = value as { text?: unknown } | null;
@@ -147,7 +160,7 @@ export function SessionControls({ client, threadId, runtimeLabel, settingsTarget
     });
     void client.call("session.prediction", { threadId, generationTrigger, requestId }).then(applyPrediction).catch(() => {}); // Suggestions never block the composer or its connection.
     return () => { stopped = true; unsubscribe?.(); };
-  }, [active, client, threadId, state?.connected, state?.activeTurnId, state?.turnStatus, state?.features?.prediction]);
+  }, [active, client, threadId, state?.connected, state?.activeTurnId, state?.turnStatus, state?.features?.prediction, nativeUnavailable, routeRevision]);
   const resizeInput = useCallback(() => {
     const node = input.current;
     if (!node?.clientWidth) return; // The chat stays mounted behind the character page.
@@ -205,12 +218,23 @@ export function SessionControls({ client, threadId, runtimeLabel, settingsTarget
   const localVoice = useSessionVoice(client);
   const voice = sharedVoice || localVoice;
   const recording = dictation.phase === "starting" || dictation.phase === "recording";
-  const dictationUnavailable = state?.features?.dictation === false;
+  const dictationUnavailable = nativeUnavailable || state?.features?.dictation === false;
   const dictationReason = state?.features?.dictationReason || "Dictation is unavailable.";
-  const dictatedSend = useRef<((message: string) => void) | null>(null);
+  const switchReason = voice.status !== "off" || dictation.busy ? "Finish voice input before switching backends."
+    : state?.approvalCount || state?.approvals.length || state?.questions?.length ? "Resolve pending requests before switching backends."
+    : state?.activeTurnId || state?.retryAt || state?.retrying ? "Wait for the current turn before switching backends."
+    : inboxPending || state?.userSends?.count || state?.userSends?.queuedCount || state?.userSends?.unavailable ? "Resolve queued inputs before switching backends."
+    : edit ? "Finish editing before switching backends." : undefined;
+  const incompatible = uploads.some(file => state?.features?.attachments === false ||
+    state?.features?.attachmentTypes?.every(ext => !file.name.toLowerCase().endsWith(ext.toLowerCase())))
+    || composer.references.some(ref => !state?.features?.composer || (ref.kind === "chat" && !state.features.chatReferences));
+  const blockedCommand = handoff && /^\/[a-z-]+(?:\s|$)/.test(text.trim());
+  const sendBlocked = offline || incompatible || blockedCommand || (handoff && Boolean(switchReason)) ||
+    (state?.activeTurnId && state.capabilities?.queue === false && activeQueueMode === "queue");
+  const dictatedSend = useRef<((message: string, revision?: string) => void) | null>(null);
   const stopDictation = async (send = false) => {
     const message = await dictation.stop();
-    if (send && message?.trim()) dictatedSend.current?.(message);
+    if (send && message?.trim()) dictatedSend.current?.(message, routeRevision);
   };
   const updateUploads = (next: Upload[]) => { uploadsRef.current = next; if (next.length) attachmentDrafts.set(threadId, next); else attachmentDrafts.delete(threadId); setUploads(next); };
   useEffect(() => {
@@ -222,7 +246,7 @@ export function SessionControls({ client, threadId, runtimeLabel, settingsTarget
     };
   }, [threadId]);
   const addFiles = async (files: File[]) => {
-    if (state?.features?.attachments === false) return;
+    if (offline || state?.features?.attachments === false) return;
     const types = state?.features?.attachmentTypes;
     if (types && files.some(file => !types.some(ext => file.name.toLowerCase().endsWith(ext)))) {
       setError(`Supported attachments: ${types.join(", ")}`); return;
@@ -248,9 +272,9 @@ export function SessionControls({ client, threadId, runtimeLabel, settingsTarget
     }));
   };
   const removeFile = (id: string) => { uploadRequests.current.get(id)?.abort(); updateUploads(uploadsRef.current.filter(item => item.id !== id)); };
-  const canContinue = Boolean(!edit && (state?.turnStatus === "interrupted" || (state?.capabilities?.nativeConversationTools === false && state.turnStatus === "failed")) && !state.activeTurnId && !state.retryAt && !text.trim() && !uploads.length && !composer.references.length && !dictation.busy && voice.status === "off");
+  const canContinue = Boolean(!handoff && !edit && (state?.turnStatus === "interrupted" || (state?.capabilities?.nativeConversationTools === false && state.turnStatus === "failed")) && !state.activeTurnId && !state.retryAt && !text.trim() && !uploads.length && !composer.references.length && !dictation.busy && voice.status === "off");
   const showStop = Boolean(!edit && (state?.activeTurnId || state?.retryAt) && !dictation.busy && !text.trim() && !uploads.length && !composer.references.length);
-  const readyToSend = state?.capabilities?.send !== false && !edit?.outcome && (canContinue || Boolean((recording || text.trim() || suggestedText || uploads.length || composer.references.length) && uploads.every(file => file.ref) && dictation.phase !== "transcribing"));
+  const readyToSend = !sendBlocked && state?.capabilities?.send !== false && !edit?.outcome && (canContinue || Boolean((recording || text.trim() || suggestedText || uploads.length || composer.references.length) && uploads.every(file => file.ref) && dictation.phase !== "transcribing"));
   const send = () => {
     if (busy || settingsBusy || !state?.connected || !readyToSend || !uploadsRef.current.every(file => file.ref)) return;
     if (edit) {
@@ -333,6 +357,7 @@ export function SessionControls({ client, threadId, runtimeLabel, settingsTarget
       }
     };
     const unsubscribeEvent = client.onEvent?.(event => {
+      if (event.event === "office.runtime.changed") { void subscribe(); return; }
       if (event.event !== "session.stream") return;
       const result = event.payload as StreamSnapshot;
       if (result?.threadId === threadId && result.subscriptionId === subscriptionId) apply(result);
@@ -359,12 +384,25 @@ export function SessionControls({ client, threadId, runtimeLabel, settingsTarget
       if (client.onEvent && subscriptionId) void client.call("session.unsubscribe", { threadId, subscriptionId }).catch(() => {});
     };
   }, [active, client, threadId, onItems, onHistorySync, onHistoryReset]);
+  const applySettings = (value: unknown) => {
+    const next = value as Partial<Snapshot> | null;
+    if (next?.settingsTarget && next.routeRevision !== undefined && next.features && next.capabilities) {
+      setState(current => current && current.routeRevision === routeRevision ? {
+        ...current, settingsTarget: next.settingsTarget, routeRevision: next.routeRevision,
+        runtimeProvider: next.runtimeProvider ?? current.runtimeProvider, features: next.features,
+        capabilities: next.capabilities, queueMode: next.queueMode,
+      } : current);
+    }
+    // A new subscription fences off packets from before the settings write.
+    if (client.onEvent || !next?.settingsTarget) void refresh.current?.();
+  };
   const action = async (method: string, params: object) => {
-    if (actionBusy.current || settingsBusy || !state?.connected) return;
+    if (actionBusy.current || !state?.connected || (settingsBusy && method !== "session.stop" && method !== "session.approval.reply")) return;
     actionBusy.current = true;
     setBusy(true); setError(""); setNotice(method === "session.edit.commit" ? "Rewinding the turn and waiting for receipt…" : "");
     if (method === "session.send") {
-      params = { ...params, acknowledgeUnconfirmed: acknowledgePending, ...(refreshIntent ? { refreshIntent } : {}) };
+      const route = routed ? { provider: target?.provider, targetRevision: target?.revision, routeRevision } : {};
+      params = { ...params, ...route, acknowledgeUnconfirmed: acknowledgePending, ...(refreshIntent ? { refreshIntent } : {}) };
       // Consume before the RPC: transport uncertainty must not mark another send.
       if (refreshIntent) onRefreshIntentConsumed?.();
     }
@@ -398,6 +436,7 @@ export function SessionControls({ client, threadId, runtimeLabel, settingsTarget
       if (!client.onEvent) await refresh.current?.();
       return result;
     } catch (cause) {
+      if (send && routed) void refresh.current?.();
       const message = cause instanceof Error ? cause.message : "Action failed. Check the session before retrying.";
       if (method === "session.edit.commit" && edit) { setEdit({ ...edit, outcome: "unknown" }); setNotice(""); }
       // The timeline owns this send's feedback and removes it on exact receipt.
@@ -450,7 +489,8 @@ export function SessionControls({ client, threadId, runtimeLabel, settingsTarget
     setError("Unsupported command. Type / to see available commands.");
   }
   useEffect(() => {
-    dictatedSend.current = message => {
+    dictatedSend.current = (message, revision) => {
+      if (revision !== routeRevision || sendBlocked || state?.capabilities?.send === false) return;
       if (!uploadsRef.current.every(file => file.ref)) return;
       setPrediction(null);
       if (composer.handleCommand(message)) return;
@@ -469,15 +509,20 @@ export function SessionControls({ client, threadId, runtimeLabel, settingsTarget
   };
   return <div onDragOver={event => { if (event.dataTransfer.types.includes("Files")) event.preventDefault(); }} onDrop={event => { if (event.dataTransfer.files.length) { event.preventDefault(); void addFiles(Array.from(event.dataTransfer.files)); } }} className="max-h-[60dvh] shrink-0 overflow-y-auto border-t border-white/10 bg-[#111b27] p-3 text-xs [padding-bottom:max(0.75rem,env(safe-area-inset-bottom))] md:px-4">
     <div className="mx-auto max-w-3xl">
-    {target ? <SessionSettings key={`${threadId}:${state?.features?.accountVersion || 0}:${settingsPanel?.nonce || ""}`} client={client} threadId={threadId} target={target} revision={state?.settingsRevision} connected={settingsConnected} disabled={busy || voice.status !== "off"} active={Boolean(state?.activeTurnId)} onBusyChange={setSettingsBusy} onQueueModeChange={handleQueueModeChange} initialPanel={settingsPanel?.kind}>
+    {target ? <SessionSettings key={`${threadId}:${state?.features?.accountVersion || 0}:${settingsPanel?.nonce || ""}`} client={client} threadId={threadId} target={target} providers={providers} routeRevision={routeRevision} onUpdated={applySettings} switchReason={switchReason} queueAvailable={state?.capabilities?.queue !== false} revision={state?.settingsRevision} connected={settingsConnected} disabled={busy || dictation.busy || voice.status !== "off" || Boolean(edit) || (routed && !settingsConnected)} active={Boolean(state?.activeTurnId)} onBusyChange={setSettingsBusy} onQueueModeChange={handleQueueModeChange} initialPanel={settingsPanel?.kind}>
       {state?.tokenUsage ? <SessionContextUsage usage={state.tokenUsage} client={client} threadId={threadId} canRefresh={canRefresh} disabled={!state?.connected} /> : null}
     </SessionSettings> : null}
+    {handoff && target ? <p role="status" className="mb-2 text-amber-100">
+      {t("Your next send will share up to 24 recent messages (12,000 bytes of text) with {backend}. Earlier history stays read-only. Commands and voice are unavailable until then.", { backend: providerLabel(target.provider) })}
+    </p> : null}
+    {offline ? <p role="alert" className="mb-2 text-amber-100">{t("Backend not ready")}</p> : null}
+    {incompatible ? <p role="alert" className="mb-2 text-amber-100">{t("This model cannot use all attachments or references. Remove them or switch models to send.")}</p> : null}
     {state?.userSends ? <SavedUserInputs key={threadId} client={client} threadId={threadId} summary={state.userSends} activeTurn={Boolean(state.activeTurnId)} disabled={busy || !state.connected} onRestore={restoreSavedInput} /> : null}
     {(state?.userSends?.reviewCount ?? state?.userSends?.count) ? <label className="mb-2 flex items-start gap-2 text-amber-100"><input type="checkbox" checked={acknowledgePending} onChange={e=>setAcknowledgePending(e.target.checked)} /><span>{t('I understand earlier input is not confirmed; send this new message separately.')}</span></label> : null}
     {edit ? <div className="mb-2 flex items-start gap-2 rounded-lg border border-amber-300/20 p-2 text-amber-100" role="status">
       <span className="min-w-0 flex-1">{t("Editing the whole interrupted turn ({count} inputs). Resend rewinds its conversation history. File and code changes remain.", { count: edit.inputCount })}</span>
       <button type="button" disabled={busy} className="shrink-0 underline disabled:opacity-40" onClick={cancelEdit}>{t(edit.outcome ? "Discard edit" : "Cancel edit")}</button>
-    </div> : state?.capabilities?.nativeConversationTools !== false && state?.connected && !state.activeTurnId && state.turnStatus === "interrupted" ? <button type="button" disabled={busy || settingsBusy || dictation.busy || voice.status !== "off"} onClick={() => void beginEdit()} className="mb-2 flex min-h-9 items-center gap-1 text-cyan-200 disabled:opacity-40"><PencilLine size={14} />{t("Edit interrupted turn")}</button> : null}
+    </div> : !handoff && state?.capabilities?.nativeConversationTools !== false && state?.connected && !state.activeTurnId && state.turnStatus === "interrupted" ? <button type="button" disabled={busy || settingsBusy || dictation.busy || voice.status !== "off"} onClick={() => void beginEdit()} className="mb-2 flex min-h-9 items-center gap-1 text-cyan-200 disabled:opacity-40"><PencilLine size={14} />{t("Edit interrupted turn")}</button> : null}
     <input ref={picker} type="file" accept={state?.features?.attachmentTypes?.join(",")} multiple className="hidden" aria-label={t("Choose attachments")} onChange={event => { void addFiles(Array.from(event.target.files || [])); event.target.value = ""; }} />
     {uploads.length ? <div className="mb-2 flex max-h-24 flex-wrap gap-2 overflow-y-auto" aria-label={t("Pending attachments")}>{uploads.map(file => <div key={file.id} className="flex max-w-full items-center gap-2 rounded-lg border border-white/15 bg-white/5 py-1 pl-2">
       <span className="min-w-0 truncate" title={file.name}>{file.name}</span><span className={file.error ? "text-rose-200" : "shrink-0 text-white/40"}>{file.error ? t(file.error) : (!file.ref ? t("Uploading…") : Math.max(1, Math.ceil(file.size / 1024)) + " KB")}</span>
@@ -530,7 +575,7 @@ export function SessionControls({ client, threadId, runtimeLabel, settingsTarget
     <div className="session-composer-actions mt-2">
       <div className="session-composer-tools flex shrink-0 items-center gap-1">
         {dictation.busy ? <button aria-label={t("Cancel recording")} title={t("Cancel recording (Esc)")} onClick={dictation.discard} className="grid h-10 w-10 place-items-center rounded-lg text-white/65 hover:bg-white/5"><X size={19} /></button> :
-          <button aria-label={t("Add attachments")} title={t("Add attachments, drag files, or paste images")} disabled={Boolean(edit) || state?.features?.attachments === false || busy || settingsBusy || !state?.connected} onClick={() => picker.current?.click()} className="grid h-10 w-10 place-items-center rounded-lg text-white/65 hover:bg-white/5 disabled:opacity-40"><Paperclip size={19} /></button>}
+          <button aria-label={t("Add attachments")} title={t("Add attachments, drag files, or paste images")} disabled={Boolean(edit) || offline || state?.features?.attachments === false || busy || settingsBusy || !state?.connected} onClick={() => picker.current?.click()} className="grid h-10 w-10 place-items-center rounded-lg text-white/65 hover:bg-white/5 disabled:opacity-40"><Paperclip size={19} /></button>}
       </div>
       {dictation.busy ? <span role="status" className="session-composer-status min-w-0 truncate text-xs text-rose-200">
         {dictation.phase === "starting" ? t("Preparing microphone…") : dictation.phase === "transcribing" ? t("Transcribing…") : t("Recording · {time}", { time: `${Math.floor(dictation.seconds / 60)}:${String(Math.floor(dictation.seconds % 60)).padStart(2, "0")}` })}
@@ -543,10 +588,10 @@ export function SessionControls({ client, threadId, runtimeLabel, settingsTarget
       </span>}
       <div className="session-composer-submit flex shrink-0 items-center gap-2">
         <button aria-label={recording ? t("Stop recording and transcribe") : t("Dictation")} title={!recording && dictationUnavailable ? t(dictationReason) : dictationShortcut === "off" ? t("Click to record. Enter: transcribe and send. Esc: cancel.") : t("Click to record. {shortcut}: tap to toggle, hold to dictate. Enter: transcribe and send. Esc: cancel.", { shortcut: dictationShortcutLabel(dictationShortcut) })} disabled={Boolean(edit) || (!recording && dictationUnavailable) || dictation.phase === "transcribing" || (!recording && (busy || settingsBusy || !state?.connected || voice.status !== "off"))} onClick={() => { if (recording) void stopDictation(); else void dictation.start(); }} className={"session-composer-audio grid h-10 w-10 place-items-center rounded-lg disabled:opacity-40 " + (dictation.phase === "recording" ? "animate-pulse bg-rose-900/40 text-rose-200" : "text-white/65 hover:bg-white/5")}><Mic size={19} /></button>
-        {!dictation.busy ? <button aria-label={t("Voice chat")} title={state?.features?.voice === false ? t("Live voice is not connected to the Office runtime yet") : t("Start an experimental voice call in this session")} disabled={Boolean(edit) || state?.features?.voice === false || busy || settingsBusy || !state?.connected || dictation.busy || voice.status !== "off"} onClick={() => void voice.start(threadId)} className="session-composer-audio grid h-10 w-10 place-items-center rounded-lg text-white/65 hover:bg-white/5 disabled:opacity-40"><Headphones size={19} /></button> : null}
+        {!dictation.busy ? <button aria-label={t("Voice chat")} title={nativeUnavailable || state?.features?.voice === false ? t("Live voice is not connected to the Office runtime yet") : t("Start an experimental voice call in this session")} disabled={Boolean(edit) || nativeUnavailable || state?.features?.voice === false || busy || settingsBusy || !state?.connected || dictation.busy || voice.status !== "off"} onClick={() => void voice.start(threadId)} className="session-composer-audio grid h-10 w-10 place-items-center rounded-lg text-white/65 hover:bg-white/5 disabled:opacity-40"><Headphones size={19} /></button> : null}
         {!target && state?.tokenUsage ? <SessionContextUsage usage={state.tokenUsage} above client={client} threadId={threadId} canRefresh={canRefresh} disabled={!state?.connected} /> : null}
         <button aria-label={showStop ? t("Stop") : canContinue ? t("Continue interrupted task") : recording ? t("Transcribe and send") : undefined} title={showStop ? t("Stop") : canContinue ? t("Continue interrupted task") : recording ? t("Transcribe and send (Enter)") : undefined}
-          disabled={busy || settingsBusy || !state?.connected || (showStop ? state.capabilities?.stop === false : !readyToSend)} onClick={showStop ? () => void action("session.stop", state?.capabilities?.nativeConversationTools === false && state.activeTurnId ? { turnId: state.activeTurnId } : {}) : send}
+          disabled={busy || (!showStop && settingsBusy) || !state?.connected || (showStop ? state.capabilities?.stop === false : !readyToSend)} onClick={showStop ? () => void action("session.stop", state?.capabilities?.nativeConversationTools === false && state.activeTurnId ? { turnId: state.activeTurnId } : {}) : send}
           className={showStop ? "session-composer-stop grid h-10 w-10 place-items-center rounded-lg text-rose-200 hover:bg-white/5 disabled:opacity-40" : "min-h-10 rounded-lg bg-cyan-700 px-4 text-sm text-white disabled:opacity-40"}>
           {showStop ? <Square size={15} fill="currentColor" aria-hidden="true" /> : busy ? t("Submitting…") : edit ? t("Confirm resend") : canContinue ? <Play size={18} fill="currentColor" aria-hidden="true" /> : dictation.busy ? t("Send") : state?.activeTurnId ? t(activeQueueMode === "queue" ? "Queue" : "Steer") : t("Send")}
         </button>

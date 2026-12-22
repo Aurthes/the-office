@@ -63,10 +63,11 @@ function inboxStatus(message: InboxMessage): { label: string; warn: boolean } {
 
 // Reception is a read-only projection of the existing durable inbox. Loading it
 // never submits native input, clears Stop, or changes Q/source ownership.
-export function SessionInbox({ client, threadId, nativeClientIds, onOwnedIds }: {
+export function SessionInbox({ client, threadId, nativeClientIds, onOwnedIds, onPendingChange }: {
   client: SessionClient;
   threadId: string;
   nativeClientIds: string[];
+  onPendingChange?: (pending: boolean) => void;
   onOwnedIds?: (threadId: string, ids: string[]) => void;
 }) {
   const t = useUiText();
@@ -141,6 +142,11 @@ export function SessionInbox({ client, threadId, nativeClientIds, onOwnedIds }: 
   const effectiveMatched = newMatches.length ? new Set([...matchedBatches, ...newMatches]) : matchedBatches;
   if (newMatches.length) setMatchedBatches(effectiveMatched);
   const messages = inboxMessages.filter(message => !messageMatchKeys(message).some(key => effectiveMatched.has(key)));
+  const pending = messages.some(message => ["pending", "queued", "sending", "uncertain"].includes(message.state));
+  useLayoutEffect(() => {
+    onPendingChange?.(pending);
+    return () => onPendingChange?.(false);
+  }, [pending, onPendingChange]);
   const ownedIdsKey = [...new Set(messages.flatMap(message => messageMatchKeys(message)))].join("\0");
   useLayoutEffect(() => {
     onOwnedIds?.(threadId, ownedIdsKey ? ownedIdsKey.split("\0") : []);
