@@ -395,3 +395,20 @@ it("requires explicit confirmation before auto-accepting Claude file edits", asy
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Allow automatic edits" })); });
   expect(call).toHaveBeenCalledWith("session.settings.update", expect.objectContaining({ settings: { accessMode: "acceptEdits", confirmAcceptEdits: true } }));
 });
+
+it("keeps Claude full access separate from automatic edits and requires confirmation", async () => {
+  const provider = "deepseek";
+  const call = vi.fn(async () => ({ ...choices, provider, current: { ...current, accessMode: "default" },
+    accessModes: [{ id: "default", name: "Default", allowed: true }, { id: "acceptEdits", name: "Auto-accept file edits", allowed: true },
+      { id: "bypassPermissions", name: "Full access", allowed: true }] }));
+  render(React.createElement(SessionSettings, { client: { call }, threadId: "worker", target: { provider, ready: true }, disabled: false, active: false }));
+  const select = await screen.findByLabelText("Select access mode");
+  fireEvent.change(select, { target: { value: "bypassPermissions" } });
+  expect(screen.getByRole("dialog").textContent).toContain("Office MCP");
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(call).toHaveBeenCalledTimes(1);
+  fireEvent.change(select, { target: { value: "acceptEdits" } });
+  fireEvent.change(select, { target: { value: "bypassPermissions" } });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Enable full access" })); });
+  expect(call).toHaveBeenCalledWith("session.settings.update", expect.objectContaining({ settings: { accessMode: "bypassPermissions", confirmFullAccess: true } }));
+});

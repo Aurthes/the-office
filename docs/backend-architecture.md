@@ -73,7 +73,7 @@ Use this table for the backend **selected and ready** in Office. **Yes** means O
 | Text chat, streaming, Stop and history | Yes | Yes | Yes |
 | Send while busy | Queue or Steer | Queue or Steer | Queue or Steer (default) |
 | Model, effort and role defaults | Yes, subject to model support | Native models and available thinking levels | Flash (default) or V4 Pro, high or max effort, role defaults |
-| Permission settings | Read only, Workspace or Full access | Modes reported and confirmed by ACP | Default, Plan or explicitly confirmed Accept Edits |
+| Permission settings | Read only, Workspace or Full access | Modes reported and confirmed by ACP | Default, Plan, Accept Edits or Full access (confirm either elevated mode) |
 | One-time tool approval | Yes | Yes | Yes, when the SDK requests permission |
 | Structured question forms | Yes | Supported ACP form schemas | `AskUserQuestion` single or multiple choice and custom answers |
 | Board, employee messages and schedules | Yes | Yes | Yes |
@@ -99,6 +99,8 @@ Use this table for the backend **selected and ready** in Office. **Yes** means O
 **Switching and refreshing.** An active turn, approval, voice call or unresolved queue prevents a cross-backend handoff. Office blocks handoff of a Codex read-only chat to either target that cannot enforce that restriction. Refresh keeps the same employee and backend, archives the old conversation and starts clean. It sends no save, recap or warm-up turn. Pending real input keeps its own delivery identity.
 
 **Claude Code and the DeepSeek profile.** The [Claude Code client](../server/claude-code-client.js) streams input to the [Agent SDK](https://code.claude.com/docs/en/agent-sdk/streaming-vs-single-mode). Steer appends to the running session. During a tool call the model can read it after the call finishes. If the response ends first, Claude can handle the message in a following response. Queue waits in Office. A pending question or approval must be resolved before steering.
+
+Full access uses Claude Code's `bypassPermissions` mode for this chat, including Office MCP calls. Office still checks the employee's permissions. Interactive questions still go to the user. Forks start in Default unless the source was in Plan mode.
 
 The [profile](../server/office-runtime-profiles.js) supplies endpoint and defaults. Model, effort and permission changes apply on the next new turn. Plan mode does not enforce Office read-only isolation. The subagent model alias stays on Flash. The [DeepSeek API](https://api-docs.deepseek.com/guides/anthropic_api/) accepts images on Flash. Office rejects image uploads on Pro. The [account balance](https://api-docs.deepseek.com/api/get-user-balance/) is separate from token usage and subscription limits.
 

@@ -2393,6 +2393,7 @@ export const ZH_CN: Record<string, string> = {
   "Reset to default": "恢复默认设置",
   "Thinking Level": "思考级别",
   "Confirm full access": "确认完全访问",
+  "Full access lets Claude Code access files outside the workspace, run commands, use the network and call Office MCP tools without individual approvals. Office role limits still apply. This applies to future turns in this chat.": "完全访问允许 Claude Code 访问工作区外的文件、运行命令、联网和调用 Office MCP 工具，无需逐次审批。Office 角色权限仍然有效。此设置从本会话下一轮起生效。",
   "Full access lets Codex access files outside the workspace, run commands, and use the network without individual approvals. This applies to future tasks in this session.": "完全访问允许 Codex 访问工作区外的文件、运行命令和联网，无需逐次审批。更改用于这条会话的后续任务。",
   "Enable full access": "开启完全访问",
   "Retry options": "重试选项",

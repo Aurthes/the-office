@@ -16,6 +16,7 @@ const modes = [
   { id: "default", name: "Default" },
   { id: "plan", name: "Plan" },
   { id: "acceptEdits", name: "Auto-accept file edits" },
+  { id: "bypassPermissions", name: "Full access" },
 ];
 
 function deepseekKey(value) {
@@ -303,7 +304,9 @@ class DeepSeekSessionRuntime extends AntigravitySessionRuntime {
     return choices;
   }
   async settingsUpdate(id, input, guard) {
-    const { confirmAcceptEdits, ...patch } = input || {};
+    const { confirmAcceptEdits, confirmFullAccess, ...patch } = input || {};
+    if (patch.accessMode === "bypassPermissions" && confirmFullAccess !== true)
+      throw Error("Confirm full access for this Claude Code session");
     if (patch.accessMode === "acceptEdits" && confirmAcceptEdits !== true)
       throw Error("Confirm automatic file edits for this session");
     return super.settingsUpdate(id, patch, guard);
