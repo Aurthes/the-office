@@ -53,8 +53,9 @@ function validateAutoCompactOverride(raw: string): { ok: true; value: string | n
 
 const selectClass = "mt-1 min-h-10 w-full rounded-md border border-cyan-500/20 bg-[#152b35] px-2 text-sm text-white";
 
-export function ModelDefaultsSettings({ client, connected, provider }: {
+export function ModelDefaultsSettings({ client, connected, provider, targetRevision }: {
   provider: OfficeRuntimeProvider;
+  targetRevision?: string;
   client: SessionClient;
   connected: boolean;
 }) {
@@ -74,7 +75,7 @@ export function ModelDefaultsSettings({ client, connected, provider }: {
   useEffect(() => {
     if (!connected) return;
     let stopped = false;
-    void client.call("office.modelDefaults.get", { provider }).then(result => {
+    void client.call("office.modelDefaults.get", { provider, ...(targetRevision ? { targetRevision } : {}) }).then(result => {
       if (stopped) return;
       const values = result as ModelDefaultsChoices;
       const savedOverride = typeof values.autoCompactOverride === "string" ? values.autoCompactOverride : "";
@@ -87,7 +88,7 @@ export function ModelDefaultsSettings({ client, connected, provider }: {
       if (!stopped) setError(cause instanceof Error ? cause.message : "Could not load options");
     });
     return () => { stopped = true; };
-  }, [client, connected, provider, attempt]);
+  }, [client, connected, provider, targetRevision, attempt]);
 
   const models = loaded?.models ?? [];
   const autoCompactValidation = validateAutoCompactOverride(autoCompactDraft);
@@ -120,6 +121,7 @@ export function ModelDefaultsSettings({ client, connected, provider }: {
       };
       const payload: Record<string, unknown> = {
         provider,
+        ...(targetRevision ? { targetRevision } : {}),
         leadership: selection(draft.leadership),
         others: selection(draft.others),
       };

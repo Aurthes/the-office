@@ -39,3 +39,14 @@ describe("push roster refresh", () => {
     expect(load).toHaveBeenCalledTimes(2);
   });
 });
+
+it("reloads the creation options after a backend change and a missed event", async () => {
+  let changed!: (e: { event: string }) => void, gap!: () => void;
+  const client = { call: vi.fn(), onEvent: vi.fn(handler => { changed = handler; return () => {}; }),
+    onGap: vi.fn(handler => { gap = handler; return () => {}; }) };
+  const load = vi.fn(async () => {});
+  renderHook(() => useCompanyRosterSync(client, true, load));
+  await act(async () => changed({ event: "office.runtime.changed" }));
+  await act(async () => gap());
+  expect(load).toHaveBeenCalledTimes(3);
+});

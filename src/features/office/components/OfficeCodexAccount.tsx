@@ -3,7 +3,11 @@ import { useEffect, useState } from "react";
 import type { SessionClient } from "./SessionControls";
 import { useUiText } from "@/lib/i18n/ui-language";
 
-export function OfficeCodexAccount({ client, onAccountChange, quiet = false }: { client: SessionClient; onAccountChange?: (loggedIn: boolean) => void; quiet?: boolean }) {
+function codexTarget(targetRevision?: string) {
+  return targetRevision ? { provider: "codex", targetRevision } : {};
+}
+
+export function OfficeCodexAccount({ client, onAccountChange, targetRevision, quiet = false }: { client: SessionClient; targetRevision?: string; onAccountChange?: (loggedIn: boolean) => void; quiet?: boolean }) {
   const t = useUiText();
   const [required, setRequired] = useState(false), [busy, setBusy] = useState(false);
   const [url, setUrl] = useState(""), [error, setError] = useState("");
@@ -12,7 +16,7 @@ export function OfficeCodexAccount({ client, onAccountChange, quiet = false }: {
   useEffect(() => {
     let stopped = false;
     let forceRefresh = retry > 0;
-    const refresh = () => { const options = forceRefresh ? { refresh: true } : {}; forceRefresh = false; void client.call("office.account", options).then(value => {
+    const refresh = () => { const options = { ...(forceRefresh ? { refresh: true } : {}), ...codexTarget(targetRevision) }; forceRefresh = false; void client.call("office.account", options).then(value => {
       if (!stopped) {
         const account = value as { loggedIn: boolean; loginFlow?: string; available?: boolean };
         setRequired(account.available !== false && !account.loggedIn); setBrowserFlow(account.loginFlow === "browser"); setChecked(true); setError("");
@@ -25,10 +29,10 @@ export function OfficeCodexAccount({ client, onAccountChange, quiet = false }: {
     const status = client.onStatus?.(value => { if (value === "connected") refresh(); });
     if (!client.onStatus) refresh();
     return () => { stopped = true; off?.(); status?.(); };
-  }, [client, onAccountChange, retry, t]);
+  }, [client, onAccountChange, retry, t, targetRevision]);
   const signIn = (device = false) => {
     setBusy(true); setError("");
-    void client.call("office.login", device ? { flow: "device" } : {}).then(value => {
+    void client.call("office.login", { ...(device ? { flow: "device" } : {}), ...codexTarget(targetRevision) }).then(value => {
       const result = value as { loggedIn?: boolean; authUrl?: string; verificationUrl?: string; userCode?: string };
       if (result.loggedIn) { setRequired(false); onAccountChange?.(true); return; }
       const target = new URL(result.verificationUrl || result.authUrl || "");

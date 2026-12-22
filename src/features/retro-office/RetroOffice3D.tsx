@@ -1809,9 +1809,11 @@ export function RetroOffice3D({
   monitorByAgentId = EMPTY_MONITOR_MAP,
 
   modelDefaultsSettings,
+  runtimeClient,
   voiceSettings,
   notificationSettings,
   runtimeProvider,
+  multiBackendCodexReady,
   officeTitle = "Luke Headquarters",
   officeTitleLoaded = false,
 
@@ -1886,8 +1888,10 @@ export function RetroOffice3D({
 
   experience?: ExperienceController;
   modelDefaultsSettings?: React.ReactNode;
+  runtimeClient?: React.ComponentProps<typeof SettingsPanel>["runtimeClient"];
   voiceSettings?: React.ReactNode;
   notificationSettings?: React.ReactNode;
+  multiBackendCodexReady?: boolean;
   runtimeProvider?: OfficeRuntimeProvider;
   officeTitle?: string;
   officeTitleLoaded?: boolean;
@@ -5989,9 +5993,9 @@ export function RetroOffice3D({
                   ? "border-amber-400/25 bg-amber-500/10 text-amber-100"
                   : "border-rose-400/25 bg-rose-500/10 text-rose-100"
             }`}
-            title={`Runtime: ${companyLayout ? "Codex App" : activeAdapterType} (${gatewayStatus})`}
+            title={`Runtime: ${companyLayout ? (multiBackendCodexReady === undefined ? "Codex App" : "Office") : activeAdapterType} (${gatewayStatus})`}
           >
-            <span className={companyLayout ? "office-runtime-name max-md:hidden" : undefined}>{companyLayout ? "Codex App" : activeAdapterType} •&nbsp;</span>{gatewayStatus}
+            <span className={companyLayout ? "office-runtime-name max-md:hidden" : undefined}>{companyLayout ? (multiBackendCodexReady === undefined ? "Codex App" : "Office") : activeAdapterType} •&nbsp;</span>{gatewayStatus}
           </div>
           {/* New Idea 7: Heatmap toggle. */}
           <button
@@ -6079,9 +6083,11 @@ export function RetroOffice3D({
             <div className="min-h-0 flex-1 overflow-y-auto">
               <SettingsPanel
                 modelDefaultsSettings={modelDefaultsSettings}
+                runtimeClient={runtimeClient}
                 voiceSettings={voiceSettings}
                 notificationSettings={notificationSettings}
                 runtimeProvider={runtimeProvider}
+                multiBackendCodexReady={multiBackendCodexReady}
                 gatewayStatus={gatewayStatus}
                 gatewayUrl={gatewayUrl}
                 gatewayToken={gatewayToken}

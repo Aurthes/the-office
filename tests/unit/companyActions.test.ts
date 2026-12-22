@@ -235,3 +235,21 @@ it("keeps project and recruit actions but does not mount the global runtime cont
   await act(async () => {});
   expect(call).not.toHaveBeenCalled();
 });
+
+it("uses the configured default at open and requires a fresh choice if that provider goes offline", async () => {
+  const call = vi.fn(async () => ({ threadId: "created" }));
+  const providers = ["codex", "antigravity", "deepseek"].map(id => ({ id, label: id, templates: false }));
+  const props = { client: { call }, projects, selectedProjectId: "p", showAccount: false, defaultProvider: "deepseek",
+    gatewayConnected: true, creationAvailable: true, onCreated: async () => {} };
+  const view = render(React.createElement(CompanyActions, { ...props, providers }));
+  fireEvent.click(screen.getByText("+ Recruit agent"));
+  expect(screen.getByLabelText("Agent runtime")).toHaveValue("deepseek");
+  fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Example" } });
+  view.rerender(React.createElement(CompanyActions, { ...props, providers: providers.slice(0, 1) }));
+  expect(screen.getByText("Recruit and create session")).toBeDisabled();
+  fireEvent.submit(screen.getByRole("dialog"));
+  expect(call).not.toHaveBeenCalled();
+  fireEvent.change(screen.getByLabelText("Agent runtime"), { target: { value: "codex" } });
+  await act(async () => { fireEvent.click(screen.getByText("Recruit and create session")); });
+  expect(call).toHaveBeenCalledWith("session.create", expect.objectContaining({ runtimeProvider: "codex" }));
+});
