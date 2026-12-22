@@ -51,7 +51,7 @@ export function SessionSettings({ client, threadId, target, revision, providers,
   const [loaded, setLoaded] = useState<{ key: string; groups: Record<string, Group> }>({ key: "", groups: {} });
   const [feedback, setFeedback] = useState({ key: "", error: "", notice: "" });
   const [busy, setBusy] = useState(false);
-  const [confirmKey, setConfirmKey] = useState<string | null>(null);
+  const [confirmation, setConfirmation] = useState<{ key: string; mode: string } | null>(null);
   const [modelOpen, setModelOpen] = useState(initialPanel === "model");
   const [permissionsOpen, setPermissionsOpen] = useState(initialPanel === "permissions");
   const [attempt, setAttempt] = useState(0);
@@ -89,7 +89,7 @@ export function SessionSettings({ client, threadId, target, revision, providers,
       || settings.resetModelDefaults && (selected.modelOverride !== true || !connected)
       || settings.accessMode !== undefined && !selected.accessAvailable
       || settings.queueMode !== undefined && !selected.queueModeAvailable) return;
-    setBusy(true); onBusyChange?.(true); setFeedback({ key, error: "", notice: "" }); setConfirmKey(null);
+    setBusy(true); onBusyChange?.(true); setFeedback({ key, error: "", notice: "" }); setConfirmation(null);
     try {
       const result = await client.call("session.settings.update", { threadId, provider: id, targetRevision: destination.revision, ...(routeRevision !== undefined ? { routeRevision } : {}), settings });
       if (routeRevision !== undefined) onUpdated?.(result);
@@ -147,9 +147,11 @@ export function SessionSettings({ client, threadId, target, revision, providers,
   const queueModeLabel = queueModeOption ? t(queueModeOption.name) : current.queueMode === "queue" ? t("Queue") : current.queueMode === "steer" ? t("Steer") : t("Send mode");
   const queueModeDescription = queueModeOption?.description ? t(queueModeOption.description) : t("Choose how messages sent while working are handled");
   const changeAccess = (value: string) => {
-    if (provider === "deepseek" && value === "acceptEdits" && current.accessMode !== value) setConfirmKey(key);
-    else if (value === ":danger-full-access" && current.accessMode !== value) setConfirmKey(key);
-    else void update({ accessMode: value });
+    if (current.accessMode === value) return;
+    if ((provider === "deepseek" && (value === "acceptEdits" || value === "bypassPermissions")) ||
+        (provider === "codex" && value === ":danger-full-access")) {
+      setConfirmation({ key, mode: value });
+    } else void update({ accessMode: value });
   };
   const changeQueueMode = (value: string) => {
     if (value !== "queue" && value !== "steer") return;
@@ -213,14 +215,14 @@ export function SessionSettings({ client, threadId, target, revision, providers,
       </div> : null}
     </div> : null}
     {permissionsOpen ? <div className="mb-2 rounded-xl border border-white/15 bg-[#172330] p-3"><label className="text-xs text-white/60">{t("Permissions")}<select aria-label={t("Select access mode")} value={current.accessMode} disabled={accessBlocked} onChange={event => changeAccess(event.target.value)} className={selectClass}>{!access ? <option value={current.accessMode}>{accessLabel}</option> : null}{choices?.accessModes.map(mode => <option key={mode.id} value={mode.id} disabled={!mode.allowed}>{t(mode.name)}</option>)}</select></label></div> : null}
-    {confirmKey === key && provider === "deepseek" && choices?.accessAvailable ? <section role="dialog" aria-label="Confirm automatic file edits" className="mb-2 rounded-xl border border-amber-300/40 p-3 text-xs">
+    {confirmation?.key === key && confirmation.mode === "acceptEdits" && choices?.accessAvailable ? <section role="dialog" aria-label="Confirm automatic file edits" className="mb-2 rounded-xl border border-amber-300/40 p-3 text-xs">
       <p>Allow Claude Code to edit files in this workspace without asking for each edit? This setting persists for this chat.</p>
       <button disabled={accessBlocked} onClick={() => void update({ accessMode: "acceptEdits", confirmAcceptEdits: true })} className="min-h-10 px-3">Allow automatic edits</button>
-      <button onClick={() => setConfirmKey(null)} className="min-h-10 px-3">{t("Cancel")}</button>
+      <button onClick={() => setConfirmation(null)} className="min-h-10 px-3">{t("Cancel")}</button>
     </section> : null}
-    {confirmKey === key && provider === "codex" && choices?.accessAvailable ? <section role="dialog" aria-label={t("Confirm full access")} className="mb-2 rounded-xl border border-amber-300/30 bg-amber-900/15 p-3 text-xs text-amber-100">
-      <p>{t("Full access lets Codex access files outside the workspace, run commands, and use the network without individual approvals. This applies to future tasks in this session.")}</p>
-      <div className="mt-2 flex gap-2"><button disabled={accessBlocked} onClick={() => void update({ accessMode: ":danger-full-access", confirmFullAccess: true })} className="min-h-10 rounded-lg border border-amber-300/40 px-3">{t("Enable full access")}</button><button onClick={() => setConfirmKey(null)} className="min-h-10 px-3 text-white/70">{t("Cancel")}</button></div>
+    {confirmation?.key === key && confirmation.mode !== "acceptEdits" && choices?.accessAvailable ? <section role="dialog" aria-label={t("Confirm full access")} className="mb-2 rounded-xl border border-amber-300/30 bg-amber-900/15 p-3 text-xs text-amber-100">
+      <p>{provider === "deepseek" ? t("Full access lets Claude Code access files outside the workspace, run commands, use the network and call Office MCP tools without individual approvals. Office role limits still apply. This applies to future turns in this chat.") : t("Full access lets Codex access files outside the workspace, run commands, and use the network without individual approvals. This applies to future tasks in this session.")}</p>
+      <div className="mt-2 flex gap-2"><button disabled={accessBlocked} onClick={() => void update({ accessMode: confirmation.mode, confirmFullAccess: true })} className="min-h-10 rounded-lg border border-amber-300/40 px-3">{t("Enable full access")}</button><button onClick={() => setConfirmation(null)} className="min-h-10 px-3 text-white/70">{t("Cancel")}</button></div>
     </section> : null}
     {error ? <p role="alert" className="mb-2 break-words text-xs text-amber-100">{t(error)}{!choices ? <> <button onClick={() => setAttempt(n => n + 1)} className="underline">{t("Retry options")}</button></> : null}</p> : null}
     {modelState || accessUnavailable || settingsNotice ? <p role="status" className="mb-2 text-[11px] text-white/45">

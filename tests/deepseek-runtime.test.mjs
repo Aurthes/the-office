@@ -127,6 +127,7 @@ test(
   { timeout: 45000 },
   async (t) => {
     const requests = [];
+    const taskInput = {};
     let steer,
       started = 0;
 
@@ -189,41 +190,38 @@ test(
       const write =
         messages.includes("gateway prompt") && messages.includes("toolu_office") && !messages.includes("toolu_write");
       const ask = messages.includes("ask me") && !messages.includes("toolu_ask");
-      const call = ask || check || write || (messages.includes("gateway prompt") && !messages.includes("toolu_office"));
-      const content_block = ask
-        ? { type: "tool_use", id: "toolu_ask", name: "AskUserQuestion", input: {} }
-        : call
-          ? write
-            ? { type: "tool_use", id: "toolu_write", name: "Write", input: {} }
-            : {
-                type: "tool_use",
-                id: check ? "toolu_check" : "toolu_office",
-                name: "mcp__office_tasks__todo_list",
-                input: {},
-              }
-          : { type: "text", text: "" };
+      let call;
+      if (messages.includes("start test task") && !messages.includes("toolu_start")) {
+        call = { id: "toolu_start", name: "mcp__office_tasks__todo_start", input: taskInput };
+      } else if (messages.includes("pause test task") && !messages.includes("toolu_pause")) {
+        call = { id: "toolu_pause", name: "mcp__office_tasks__todo_pause", input: { ...taskInput, reason: "Test" } };
+      } else if (ask) {
+        call = {
+          id: "toolu_ask",
+          name: "AskUserQuestion",
+          input: {
+            questions: [{
+              question: "Where?",
+              header: "Place",
+              multiSelect: false,
+              options: [
+                { label: "North", description: "Go north" },
+                { label: "South", description: "Go south" },
+              ],
+            }],
+          },
+        };
+      } else if (write) {
+        call = { id: "toolu_write", name: "Write", input: { file_path: blockedFile, content: "not approved" } };
+      } else if (check || (messages.includes("gateway prompt") && !messages.includes("toolu_office"))) {
+        call = { id: check ? "toolu_check" : "toolu_office", name: "mcp__office_tasks__todo_list", input: {} };
+      }
+      const content_block = call
+        ? { type: "tool_use", id: call.id, name: call.name, input: {} }
+        : { type: "text", text: "" };
       emit("content_block_start", { index: 0, content_block });
       const delta = call
-        ? {
-            type: "input_json_delta",
-            partial_json: ask
-              ? JSON.stringify({
-                  questions: [
-                    {
-                      question: "Where?",
-                      header: "Place",
-                      multiSelect: false,
-                      options: [
-                        { label: "North", description: "Go north" },
-                        { label: "South", description: "Go south" },
-                      ],
-                    },
-                  ],
-                })
-              : write
-                ? JSON.stringify({ file_path: blockedFile, content: "not approved" })
-                : "{}",
-          }
+        ? { type: "input_json_delta", partial_json: JSON.stringify(call.input) }
         : { type: "text_delta", text: "mock reply" };
       emit("content_block_delta", { index: 0, delta });
       emit("content_block_stop", { index: 0 });
@@ -305,6 +303,7 @@ test(
       requests.filter((r) => r.body.stream && JSON.stringify(r.body.messages).includes("new direction")).length,
       1,
     );
+    await adapter.settingsUpdate(f.row.id, { accessMode: "bypassPermissions", confirmFullAccess: true }, () => {});
     const answer = f.send("ask me");
     const state = f.runtime.active.data(f.row);
     for (let i = 0; i < 300 && !state.questions.size && (i < 10 || state.turn); i++) await delay(15);
@@ -330,7 +329,7 @@ test(
         else process.env[k] = v;
     }
     if (process.env.CLAW3D_OFFICE_CLAUDE_BIN) {
-      await checkGateway(origin, requests, blockedFile);
+      await checkGateway(origin, requests, blockedFile, taskInput);
       t.diagnostic(
         "Real CLI + disposable Gateway verified MCP, fork/resume, compaction boundary and managed skill expansion",
       );
@@ -395,7 +394,7 @@ test("provider errors are redacted and never replayed automatically", async (t) 
 
 // Run a disposable gateway using the real SDK and local CLI. This wrapper only
 // changes the provider origin. The MCP endpoint is the actual gateway.
-async function checkGateway(origin, requests, blockedFile) {
+async function checkGateway(origin, requests, blockedFile, taskInput) {
   const root = path.dirname(blockedFile);
   const wrapper = path.join(root, "local-claude");
   const cli = process.env.CLAW3D_OFFICE_CLAUDE_BIN;
@@ -480,25 +479,8 @@ async function checkGateway(origin, requests, blockedFile) {
       requestId: "gateway-send",
     });
     assert.equal(response.status, "submitted");
-    let snapshot,
-      declined = false;
-    for (let i = 0; i < 200; i++) {
-      snapshot = await client.call("session.attach", { threadId });
-      if (snapshot.approvals?.length && !declined) {
-        assert.equal(snapshot.approvals[0].summary.tool, "Write");
-        await client.call("session.approval.reply", {
-          threadId,
-          requestId: snapshot.approvals[0].requestId,
-          decision: "decline",
-        });
-        declined = true;
-      }
-      if (!snapshot.activeTurnId) break;
-      await delay(50);
-    }
-    assert.equal(snapshot.turnStatus, "completed", snapshot.error);
+    await settle(threadId, "Write");
     assert.equal(existsSync(blockedFile), false);
-    assert.equal(declined, true);
     const history = await client.call("session.history", { threadId });
     assert.ok(JSON.stringify(history).includes("mock reply"));
     assert.doesNotMatch(JSON.stringify(history), /mock-provider|Bearer /);
@@ -532,6 +514,30 @@ async function checkGateway(origin, requests, blockedFile) {
       provider: "deepseek",
       settings: { accessMode: "acceptEdits", confirmAcceptEdits: true },
     });
+    const editsFork = await client.call("session.fork", { threadId, requestId: "edits-fork", name: "Edits branch" });
+    const editsSettings = await client.call("session.settings.choices", { ...editsFork, provider: "deepseek" });
+    assert.equal(editsSettings.current.accessMode, "default");
+    assert.ok(choices.accessModes.some((m) => m.id === "bypassPermissions" && m.allowed));
+    await client.call("session.settings.update", {
+      threadId,
+      provider: "deepseek",
+      settings: { accessMode: "bypassPermissions", confirmFullAccess: true },
+    });
+    const { todo } = await client.call("todo.create", {
+      actorId: threadId,
+      title: "Test Claude MCP",
+      executionMode: "phases",
+      phases: [{ title: "Start", assigneeId: threadId }],
+      requestId: "full-access-mcp",
+    });
+    Object.assign(taskInput, { actorId: threadId, id: todo.id, phaseId: todo.phases[0].id, revision: todo.revision });
+    await client.call("session.send", { threadId, message: "start test task", requestId: "mcp-write" });
+    await settle(threadId);
+    const started = await client.call("todo.get", { id: todo.id });
+    const startResult = requests.flatMap((r) => r.body.messages).flatMap((m) => m.content)
+      .find((block) => block.tool_use_id === "toolu_start");
+    assert.ok(startResult && !startResult.is_error, JSON.stringify(startResult)?.slice(0, 200));
+    assert.equal(started.todo.phases[0].status, "running");
     const fork = { threadId, requestId: "clone-one", name: "Claude branch" };
     const branch = await client.call("session.fork", fork);
     assert.notEqual(branch.threadId, threadId);
@@ -542,14 +548,30 @@ async function checkGateway(origin, requests, blockedFile) {
       provider: "deepseek",
       settings: { accessMode: "default" },
     });
+    taskInput.revision = started.todo.revision;
+    await client.call("session.send", { threadId, message: "pause test task", requestId: "mcp-decline" });
+    await settle(threadId, "mcp__office_tasks__todo_pause");
+    assert.equal((await client.call("todo.get", { id: todo.id })).todo.phases[0].status, "running");
     assert.deepEqual(await client.call("session.fork", fork), branch);
     const branchHistory = await client.call("session.history", branch);
     assert.match(JSON.stringify(branchHistory), /gateway prompt/);
-    async function settle(id) {
+    async function settle(id, declineTool) {
+      let declined = false;
       for (let i = 0; i < 200; i++) {
         const snapshot = await client.call("session.attach", { threadId: id });
+        if (snapshot.approvals?.length) {
+          assert.equal(snapshot.approvals[0].summary.tool, declineTool);
+          assert.equal(declined, false);
+          await client.call("session.approval.reply", {
+            threadId: id,
+            requestId: snapshot.approvals[0].requestId,
+            decision: "decline",
+          });
+          declined = true;
+        }
         if (!snapshot.activeTurnId) {
           assert.equal(snapshot.turnStatus, "completed", snapshot.error);
+          assert.equal(declined, Boolean(declineTool));
           return;
         }
         await delay(50);
@@ -590,7 +612,9 @@ test("Claude profile settings stay isolated, reject permission escalation and ro
   f.row.antigravityModel = "gemini";
   f.row.antigravityQueueMode = "queue";
   assert.equal(a.queueModeOf(f.row), "steer");
-  await assert.rejects(change({ accessMode: "bypassPermissions" }));
+  await assert.rejects(change({ accessMode: "bypassPermissions" }), /Confirm full access/);
+  await assert.rejects(change({ accessMode: "bypassPermissions", confirmAcceptEdits: true }), /Confirm full access/);
+  assert.equal(f.row.deepseekAccessMode, undefined);
   await assert.rejects(change({ model: "wrong" }));
   await change({ model: "deepseek-v4-pro[1m]", effort: "high", accessMode: "plan", queueMode: "queue" });
   assert.equal(f.row.antigravityModel, "gemini");
@@ -611,6 +635,14 @@ test("Claude profile settings stay isolated, reject permission escalation and ro
   await f.send("default");
   assert.equal(calls[1].model, "deepseek-flash[1m]");
   assert.equal(calls[1].permissionMode, "default");
+  await change({ accessMode: "bypassPermissions", confirmFullAccess: true });
+  await f.send("full");
+  assert.equal(calls[2].permissionMode, "bypassPermissions");
+  assert.equal(calls[2].allowDangerouslySkipPermissions, true);
+  await change({ accessMode: "default" });
+  await f.send("normal");
+  assert.equal(calls[3].permissionMode, "default");
+  assert.equal(calls[3].allowDangerouslySkipPermissions, undefined);
 });
 
 test("Claude delegation activity and history require a verified current parent and child", async (t) => {

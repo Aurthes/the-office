@@ -96,6 +96,7 @@ function sdkOptions(session, configRoot, profile, abortController, canUseTool) {
     canUseTool,
     effort,
     permissionMode: accessMode,
+    ...(accessMode === "bypassPermissions" ? { allowDangerouslySkipPermissions: true } : {}),
     settingSources: [],
     plugins: [{ type: "local", path: installSkills(config) }],
     skills: managedSkills.map((name) => "office:" + name),
