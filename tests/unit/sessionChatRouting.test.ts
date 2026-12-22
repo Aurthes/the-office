@@ -180,3 +180,18 @@ it("blocks commands before takeover and enables target tools only on the new exe
   expect(input()).toHaveValue("/");
   expect(call.mock.calls.some(([method]) => method === "session.send")).toBe(false);
 });
+
+it("refreshes the input route and execution label even if no new history items arrived", async () => {
+  const { stream } = setup("metadata");
+  await stream({ version: 8 });
+  fireEvent.change(input(), { target: { value: "keep draft" } });
+  await stream({ ...route("deepseek", "next"), version: 8 });
+  expect(button("Model settings")).toHaveTextContent("DeepSeek");
+  expect(screen.getByText(/24 recent messages/)).toBeVisible();
+  await stream({ ...route("deepseek", "committed"), runtimeProvider: "deepseek", version: 8 });
+  expect(screen.queryByText(/24 recent messages/)).toBeNull();
+  expect(screen.getByText(/DeepSeek .* Connected/)).toBeVisible();
+  await stream({ ...route("codex", "stale"), version: 7 });
+  expect(button("Model settings")).toHaveTextContent("DeepSeek");
+  expect(input()).toHaveValue("keep draft");
+});

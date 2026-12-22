@@ -120,7 +120,9 @@ export function SessionControls({ client, threadId, runtimeLabel, settingsTarget
   const faultWaiting = recoveryWaiting(state, streamError);
   const turnAlert = Boolean(state?.connected && !state.activeTurnId && (state.turnStatus === "interrupted" || state.turnStatus === "failed"));
   const statusAlert = Boolean(faultLabel || turnAlert);
-  const statusText = faultLabel ? t(faultLabel) : state?.connected ? state.activeTurnId ? (runtimeLabel ? t("{runtime} is working…", { runtime: runtimeLabel }) : t("Codex is working…")) : state.turnStatus === "interrupted" ? t("Interrupted") : state.turnStatus === "failed" ? t("Failed") : (runtimeLabel ? t("{runtime} · Connected", { runtime: runtimeLabel }) : t("Codex · Connected")) : (runtimeLabel ? t("Connecting to {runtime}…", { runtime: runtimeLabel }) : t("Connecting to Codex…"));
+  const statusProvider = state?.activeTurnId ? state.runtimeProvider : target?.provider;
+  const statusLabel = routed && statusProvider ? providerLabel(statusProvider) : runtimeLabel;
+  const statusText = faultLabel ? t(faultLabel) : state?.connected ? state.activeTurnId ? (statusLabel ? t("{runtime} is working…", { runtime: statusLabel }) : t("Codex is working…")) : state.turnStatus === "interrupted" ? t("Interrupted") : state.turnStatus === "failed" ? t("Failed") : (statusLabel ? t("{runtime} · Connected", { runtime: statusLabel }) : t("Codex · Connected")) : (statusLabel ? t("Connecting to {runtime}…", { runtime: statusLabel }) : t("Connecting to Codex…"));
   useEffect(() => { onRecoveryChange?.(faultLabel ? t(faultLabel) : null); }, [faultLabel, onRecoveryChange, t]);
   const [notice, setNotice] = useState("");
   const [commandResult, setCommandResult] = useState("");
@@ -305,7 +307,15 @@ export function SessionControls({ client, threadId, runtimeLabel, settingsTarget
     const apply = (result: StreamSnapshot | Snapshot) => {
       if (stopped) return;
       const epochChanged = Boolean(result.historyEpoch && result.historyEpoch !== historyEpoch.current);
-      if (!epochChanged && result.version <= version) return;
+      if (!epochChanged && result.version < version) return;
+      if (!epochChanged && result.version === version) {
+        // Routing and capabilities can change without advancing the history cursor.
+        // Keep the timeline intact and only refresh the snapshot metadata.
+        if (result.routeRevision !== undefined) {
+          setState(current => current && { ...result, items: current.items });
+        }
+        return;
+      }
       if (epochChanged) {
         historyEpoch.current = result.historyEpoch; items.clear(); version = -1; onHistoryReset?.(result.historyEpoch!);
       }
