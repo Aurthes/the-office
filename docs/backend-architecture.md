@@ -28,19 +28,24 @@ flowchart LR
     ClaudeSDK["Claude Agent SDK"] --> ClaudeCLI["Claude Code"] --> DeepSeekAPI["DeepSeek API"]
   end
 
-  UI -- "Select suite" --> DeepSeek
-  UI -- "Select suite" --> OpenAI
-  UI -- "Select suite" --> Google
+  UI -- "Choose a session model" --> DeepSeek
+  UI -- "Choose a session model" --> OpenAI
+  UI -- "Choose a session model" --> Google
 ```
 
-Office selects one target at a time. A previous backend can remain active while it finishes existing work.
+Office can keep all three backends running at once. Each chat has an execution owner and an input target. The Office default applies only to new chats.
+
+- `office.runtime.status` and `office.runtime.changed` report the new-chat default in `target`, disabled backends finishing work in `draining`, and each backend’s `enabled`, `ready`, instance `revision` and any startup error in `providers`. Use `office.runtime.configure` to enable, disable, retry or make a provider the default. The legacy selector enables a provider and sets the default. On upgrade Office enables only the saved selection. Chats without an owner belong to Codex.
+- `office.snapshot.runtimeProviders` lists ready creation choices. Supply `runtimeProvider` to create a chat on a specific one. Scope model defaults and usage requests by `provider` and `targetRevision`. Each provider retains separate leadership and other-member defaults.
+- `session.inspect`, `session.attach` and `session.stream` expose the execution owner in `runtimeProvider` and the next user input destination in `settingsTarget`. Read `session.settings.choices` for each provider independently. Send `provider`, `targetRevision` and the chat’s `routeRevision` with `session.settings.update` and `session.send`. A model selection changes the input target without sending a prompt. Selecting the owner again cancels a pending handoff. On a stale response, refresh the chat and keep the draft.
+- Schedules, inbox input, retries, approvals, Stop and history follow the execution owner. Voice, dictation and native commands wait for a matching owner. A disabled provider rejects new work while its active turns and native queues finish. Office refuses to disable the last ready provider.
 
 ---
 
 ## 2. Design Rationale & Invariants
 
 1. **No silent provider substitution**
-   - The selected suite supplies the runtime, credentials, dictation, voice, usage readers and capability flags for new sessions. Existing turns can drain on their original suite.
+   - Each suite supplies its own runtime, credentials, dictation, voice, usage readers and capability flags.
    - An active Google/Antigravity suite must **never** silently call OpenAI/Codex for dictation, voice, or fallback turns (and vice versa). This keeps authentication, billing, data residency/privacy, and failure domains cleanly separated per provider.
 2. **Unified Office Capability Contract**
    - Office UI, task orchestration (`office_tasks` MCP), schedules, and inbox delivery depend only on Office's normalized capability flags (`send`, `stop`, `queue`, `approvals`, `subagents`, `schedules`, `dictation`, `voice`, `terminal`), never on whether a provider fulfills them through 1 executable or N official tools.
@@ -51,7 +56,7 @@ Office selects one target at a time. A previous backend can remain active while 
    - If a capability is neither exposed by the suite's backbone nor packaged via an official companion adapter (for example, realtime voice chat on Google today), Office explicitly marks it unavailable (`voice: false`) rather than hacking into a desktop App's private state or silently routing to another provider.
    - See [Non-invasive Codex integration](codex-integration-boundary.md) and [Office-owned runtime](office-owned-state.md) for the non-invasive ownership rules that apply equally to every provider suite.
 5. **Explicit Handoff on Suite Switch**
-   - Existing conversations retain their provider ownership, native identity, history, and model preferences. After switching suites, a deliberate new message hands an idle conversation over using a bounded context excerpt while preserving earlier read-only history. Unfinished or unconfirmed execution is never automatically replayed across suites.
+   - Existing conversations retain their provider ownership, native identity, history, and model preferences. After a chat model switch, the first explicit user send transfers up to 24 recent messages with at most 12,000 bytes of text. Earlier history stays read-only. Office rolls back a handoff known to precede a native write and blocks further dispatch if the outcome is unknown. Unfinished or unconfirmed execution is never automatically replayed across suites.
 
 ---
 
@@ -91,7 +96,7 @@ Use this table for the backend **selected and ready** in Office. **Yes** means O
 | AI Center quota and detailed usage | Account quota and Office usage detail | `agy usage --json` quota only | DeepSeek API account balance only |
 | Local Mac terminal | Office host and access checks | Same | Same |
 
-**Switching and refreshing.** A switch selects the target for new input. Existing work can finish on its original backend. An idle chat can transfer a bounded excerpt on the next deliberate send. Office blocks handoff of a Codex read-only chat to either target that cannot enforce that restriction. Refresh keeps the same employee and backend, archives the old conversation and starts clean. It sends no save, recap or warm-up turn. Pending real input keeps its own delivery identity.
+**Switching and refreshing.** An active turn, approval, voice call or unresolved queue prevents a cross-backend handoff. Office blocks handoff of a Codex read-only chat to either target that cannot enforce that restriction. Refresh keeps the same employee and backend, archives the old conversation and starts clean. It sends no save, recap or warm-up turn. Pending real input keeps its own delivery identity.
 
 **Claude Code and the DeepSeek profile.** The [Claude Code client](../server/claude-code-client.js) streams input to the [Agent SDK](https://code.claude.com/docs/en/agent-sdk/streaming-vs-single-mode). Steer appends to the running session. During a tool call the model can read it after the call finishes. If the response ends first, Claude can handle the message in a following response. Queue waits in Office. A pending question or approval must be resolved before steering.
 
@@ -109,11 +114,11 @@ Office verifies the current parent and child on every page of subagent history. 
 
 ### Find the implementation and tests
 
-For a missing control, check `office.runtime.status` for the selected target and `session.inspect` for the chat owner, capability flags and settings target. During a switch these can differ. Look up the names below in the linked files.
+For a missing control, check `office.runtime.status` for the enabled providers and `session.inspect` for the chat owner, capability flags and settings target. During a switch these can differ. Look up the names below in the linked files.
 
 | Question | Implementation | Direct checks |
 |---|---|---|
-| Which backend owns this turn? | [OfficeSessionRuntime](../server/office-session-runtime.js) · `capabilities`, `select`, `dispatch` · [handoff packet](../server/office-runtime-handoff.js) | [Switch, drain and handoff](../tests/unit/officeRuntimeSwitch.test.ts) · [Studio selector](../tests/unit/officeRuntimeSwitchControl.test.ts) |
+| Which backend owns this turn? | [OfficeSessionRuntime](../server/office-session-runtime.js) · `capabilities`, `configure`, `dispatch` · [handoff packet](../server/office-runtime-handoff.js) | [Parallel Gateway](../tests/integration/office-parallel-runtime.mjs) · [Switch, drain and handoff](../tests/unit/officeRuntimeSwitch.test.ts) · [Studio selector](../tests/unit/officeRuntimeSwitchControl.test.ts) |
 | Why is an action unavailable? | [Gateway](../server/codex-office-gateway.js) · `nativeConversationMethods`, `refreshMethods`, `activeFeatures` · [local terminal](../server/office-local-terminal.js) · `available` | [Refresh eligibility](../tests/unit/codexSessionRefreshFacts.test.ts) · [Antigravity refresh](../tests/unit/antigravityRefreshE2E.test.ts) |
 | Can I steer, change permissions or select a model? | [Codex settings](../server/codex-session-settings.js) · [Antigravity](../server/antigravity-session-runtime.js) · `prepareTurn`, `queueModeOf` · [DeepSeek](../server/deepseek-session-runtime.js) · `settingsChoices`, `prepareTurn` · [Claude streaming and permissions](../server/claude-code-client.js) · `prompt`, `permission` | [Codex choices](../tests/unit/codexSessionSettings.test.ts) · [ACP readback](../tests/unit/antigravitySettings.test.ts) · [Queue and Steer](../tests/unit/antigravityQueueGateway.test.ts) |
 | Where are Claude commands, skills, compaction and fork implemented? | [Commands and branch checks](../server/deepseek-session-runtime.js) · [SDK fork](../server/claude-fork.mjs) · [Plugin, retry and MCP status](../server/claude-code-client.js) | [Gateway and SDK](../tests/deepseek-runtime.test.mjs) · [Command menu](../tests/unit/sessionComposer.test.ts) · [Edit consent](../tests/unit/nativeSessionSettings.test.ts) |

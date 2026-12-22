@@ -1,0 +1,223 @@
+// A real loopback Office Gateway, ephemeral Office state and deterministic adapters.
+// Run with node tests/integration/office-parallel-runtime.mjs.
+import assert from "node:assert/strict";
+import { fork } from "node:child_process";
+import { once } from "node:events";
+import fs from "node:fs";
+import { createRequire } from "node:module";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+
+const require = createRequire(import.meta.url);
+const ids = ["codex", "antigravity", "deepseek"];
+const model = "shared-name";
+let fail = true;
+function fixture({ provider, publish }) {
+  const turns = new Map();
+  const log = (action, id, requestId) => fs.appendFileSync(process.env.LOG, JSON.stringify([provider, action, id, requestId]) + "\n");
+  const models = [{ id: model, efforts: ["medium", "high"] }];
+  return {
+    id: provider, ready: () => true,
+    start() {
+      if (provider === "deepseek" && fail) { fail = false; throw Error("injected startup failure"); }
+      log("start");
+    },
+    close() { log("close"); },
+    native: { call: async method => {
+      assert.equal(method, "model/list");
+      return { data: [{ model, supportedReasoningEfforts: models[0].efforts.map(reasoningEffort => ({ reasoningEffort })) }] };
+    } },
+    modelCatalog: () => ({ models }), quota: () => ({ provider }),
+    settingsChoices: () => ({ models }),
+    settingsUpdate(id, settings, guard) {
+      guard();
+      if (settings.model !== model) throw Error("unknown model");
+      log("settings", id);
+      return { updated: true };
+    },
+    canAuthenticateInput: async () => true, requireInputAccount() {},
+    capabilities: () => ({ send: true, queue: true, stop: true, nativeConversationTools: provider === "codex",
+      voice: provider === "codex", claudeTools: provider === "deepseek" }),
+    attachmentTypes: provider === "codex" ? undefined : () => provider === "deepseek" ? [] : [".png"],
+    admissionState: () => ({ stop: 0, generation: provider }),
+    sessionInfo: () => ({}), attach() {}, synchronize() {},
+    state: id => ({ busy: turns.has(id), activeTurnId: turns.get(id), turnKnown: true, status: turns.has(id) ? "running" : "idle" }),
+    snapshot: () => ({ version: 1, items: [], approvals: [], connected: true }),
+    async send(id, text, requestId, files, options) {
+      if (text === "prevent") throw Error("prevented");
+      options.onDispatch();
+      log(options.usage?.trigger || "send", id, requestId);
+      if (text === "lost") throw Error("lost ACK");
+      const turnId = provider + "-" + requestId;
+      if (text === "hold") turns.set(id, turnId);
+      if (options.usage?.trigger === "schedule") publish({ type: "turnEnded", threadId: id, turnId, status: "completed" });
+      return { status: "started", turnId };
+    },
+    enqueue(id, text, requestId, context, originals, guard) {
+      guard();
+      log("inbox", id, originals[0].uid);
+      return { status: "accepted", turnId: "inbox-turn" };
+    },
+    stop(id, turnId) {
+      assert.equal(turns.get(id), turnId);
+      turns.delete(id);
+      publish({ type: "turnEnded", threadId: id, turnId, status: "interrupted" });
+      return { status: "stopped" };
+    },
+  };
+}
+
+async function run() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "office-parallel-"));
+  const log = path.join(root, "log");
+  const file = path.join(root, "office", "office.json");
+  fs.mkdirSync(path.dirname(file));
+  const legacy = "77374e37-7688-477f-b33d-397c1b1c30a9";
+  fs.writeFileSync(file, JSON.stringify({
+    sessions: [{ id: legacy, name: "read-only", workspace: root, status: "idle", settings: { accessMode: ":read-only" } }],
+    requests: {}, projects: [], runtimeSelection: { provider: "codex", handoffAllowed: true },
+  }));
+  const writes = () => fs.readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line));
+  const listener = net.createServer().listen(0, "127.0.0.1");
+  await once(listener, "listening");
+  const { port } = listener.address();
+  await new Promise(resolve => listener.close(resolve));
+  const token = "test-only";
+  const gateway = fork(fileURLToPath(import.meta.url), ["--fixture"], { env: {
+    HOME: root, PATH: process.env.PATH, NODE_ENV: "test", LOG: log, CODEX_ADAPTER_PORT: String(port),
+    CLAW3D_DATA_DIR: root, CLAW3D_OFFICE_DATA_DIR: path.join(root, "office"),
+    CLAW3D_GATEWAY_TOKEN: token, OPENCLAW_STATE_DIR: path.join(root, "studio"),
+  }, silent: true });
+  const exit = once(gateway, "exit");
+  gateway.stderr.pipe(process.stderr);
+  gateway.stdout.resume();
+  const client = require("../../server/office-todo-mcp").createGatewayClient({ address: "ws://127.0.0.1:" + port, token });
+  const call = (method, params = {}) => client.call(method, params);
+  const wait = async (condition, reason) => {
+    const end = Date.now() + 16000;
+    while (Date.now() < end && gateway.exitCode === null) {
+      if (await condition()) return;
+      await delay(40);
+    }
+    throw Error(reason);
+  };
+  try {
+    await wait(() => fetch("http://127.0.0.1:" + port + "/health").then(r => r.ok, () => false), "gateway startup");
+    const status = () => call("office.runtime.status");
+    const entry = async provider => (await status()).providers.find(p => p.id === provider);
+    const configure = (provider, flags) => call("office.runtime.configure", { provider, ...flags });
+    const create = async (name, runtimeProvider) => (await call("session.create", { workspace: root, name, requestId: name, runtimeProvider })).threadId;
+    const snapshot = threadId => call("session.attach", { threadId });
+    const route = async (threadId, provider) => ({
+      threadId, provider, targetRevision: (await entry(provider)).revision, routeRevision: (await snapshot(threadId)).routeRevision,
+    });
+    const choose = async (id, provider) => call("session.settings.update", { ...await route(id, provider), settings: { model } });
+    const send = (params, requestId, message = "hello") => call("session.send", { ...params, message, requestId });
+    assert.deepEqual((await status()).providers.filter(p => p.enabled).map(p => p.id), ["codex"]);
+    await assert.rejects(configure("codex", { enabled: false }));
+    await configure("antigravity", { enabled: true });
+    await configure("deepseek", { enabled: true });
+    await wait(async () => (await entry("deepseek")).error, "startup error");
+    assert.equal((await entry("codex")).ready, true);
+    const failed = await entry("deepseek");
+    await configure("deepseek", { retry: true });
+    await wait(async () => (await status()).providers.every(p => p.ready), "retry");
+    assert.notEqual((await entry("deepseek")).revision, failed.revision);
+    assert.deepEqual((await call("office.snapshot")).runtimeProviders.map(p => p.id), ids);
+    assert.equal((await snapshot(legacy)).runtimeProvider, "codex");
+    for (const provider of ids.slice(1)) await assert.rejects(choose(legacy, provider), /read-only/);
+    assert(!writes().some(([, , id]) => id === legacy));
+    const chats = await Promise.all(ids.map(id => create(id, id)));
+    const held = await Promise.all(chats.map((threadId, i) => send({ threadId }, "run" + i, "hold")));
+    assert.deepEqual(held.map(row => row.turnId), ids.map((id, i) => id + "-run" + i));
+    await assert.rejects(choose(chats[0], "antigravity"), /Finish/);
+    await configure("deepseek", { enabled: false });
+    assert.deepEqual((await status()).draining, [{ id: "deepseek" }]);
+    await assert.rejects(send({ threadId: chats[2] }, "no-steer"));
+    await Promise.all(chats.map((threadId, i) => call("session.stop", { threadId, turnId: held[i].turnId })));
+    await wait(async () => !(await status()).draining.length, "drain");
+    await configure("deepseek", { enabled: true });
+    await wait(async () => (await entry("deepseek")).ready, "enable");
+    const prefs = {};
+    for (const [i, provider] of ids.entries()) {
+      const targetRevision = (await entry(provider)).revision;
+      const leadership = { model, effort: i === 1 ? "medium" : "high" }, others = { model, effort: i === 0 ? "high" : "medium" };
+      await call("office.modelDefaults.update", { provider, targetRevision, leadership, others });
+      prefs[provider] = [leadership.effort, others.effort];
+      if (i) assert.equal((await call("office.usage", { provider, targetRevision })).provider, provider);
+    }
+    for (const provider of ids) {
+      const defaults = await call("office.modelDefaults.get", { provider });
+      assert.deepEqual([defaults.leadership.effort, defaults.others.effort], prefs[provider]);
+    }
+    await assert.rejects(call("office.usage", { provider: "deepseek", targetRevision: failed.revision }));
+    await assert.rejects(call("office.modelDefaults.get", { provider: "deepseek", targetRevision: failed.revision }));
+    await call("office.runtime.select", { provider: "deepseek" });
+    assert.equal((await snapshot(await create("default"))).runtimeProvider, "deepseek");
+    const a = await create("a", "codex"), b = await create("b", "codex");
+    const before = await snapshot(b);
+    await Promise.all(ids.map(async provider => call("session.settings.choices", await route(a, provider))));
+    assert.equal((await snapshot(a)).settingsTarget.provider, "codex");
+    const original = await route(a, "codex");
+    const pending = await choose(a, "antigravity");
+    assert.equal(pending.runtimeProvider, "codex");
+    assert.equal(pending.settingsTarget.provider, "antigravity");
+    assert.deepEqual(pending.features.attachmentTypes, [".png"]);
+    assert.equal(pending.features.voice, false);
+    assert.deepEqual(await snapshot(b), before);
+    await assert.rejects(send(original, "stale"));
+    await assert.rejects(send({ threadId: a }, "legacy"));
+    await assert.rejects(call("session.settings.update", { ...original, settings: { model } }));
+    await assert.rejects(call("session.composer.options", { threadId: a, kind: "command" }));
+    await assert.rejects(call("session.voice.start", { threadId: a }));
+    await assert.rejects(send({ ...await route(a, "antigravity"), references: [{}] }, "reference"));
+    const recording = await fetch("http://127.0.0.1:" + port + "/dictation?threadId=" + a,
+      { method: "POST", headers: { Authorization: "Bearer " + token }, body: "test" });
+    assert.equal(recording.status, 409);
+    assert.equal((await choose(a, "codex")).settingsTarget.provider, "codex");
+    await choose(a, "deepseek");
+    await assert.rejects(send({ ...await route(a, "deepseek"), attachments: [{}] }, "file"));
+    assert(!writes().some(([, kind, id]) => id === a && kind !== "settings"));
+    const schedule = await call("schedule.create", { name: "schedule", threadId: a, prompt: "tick", firstRunAt: Date.now() + 60000, intervalMinutes: 60, enabled: true, requestId: "schedule" });
+    await call("schedule.run", { id: schedule.id, requestId: "tick" });
+    const mail = { threadId: a, actorId: b, message: "inbox", requestId: "mail" };
+    await call("session.send", mail);
+    await wait(() => writes().some(([, kind]) => kind === "inbox"), "inbox dispatch");
+    await call("session.send", mail);
+    await wait(() => writes().some(([, kind]) => kind === "schedule"), "schedule");
+    for (const action of ["inbox", "schedule"]) assert.deepEqual(writes().filter(([, k]) => k === action).map(([p]) => p), ["codex"]);
+    const target = await route(a, "deepseek");
+    await assert.rejects(send(target, "prevent", "prevent"), /prevented/);
+    assert.equal((await snapshot(a)).runtimeProvider, "codex");
+    const row = id => JSON.parse(fs.readFileSync(file)).sessions.find(r => r.id === id);
+    assert.equal(row(a).runtimeHandoff, undefined);
+    assert.equal(row(a).inputProvider, "deepseek");
+    const result = await send(target, "migrate");
+    assert.equal(result.turnId, "deepseek-migrate");
+    assert.equal((await snapshot(a)).runtimeProvider, "deepseek");
+    await assert.rejects(send(target, "old-route"));
+    await send(await route(a, "deepseek"), "migrate");
+    assert.equal(writes().filter(row => row[3] === "migrate").length, 1);
+    await choose(b, "antigravity");
+    const unknown = await route(b, "antigravity");
+    await assert.rejects(send(unknown, "uncertain", "lost"), /lost ACK/);
+    await assert.rejects(send(unknown, "uncertain", "lost"));
+    assert.equal(writes().filter(row => row[3] === "uncertain").length, 1);
+    assert.equal(row(b).runtimeHandoff.state, "unknown");
+    assert.equal(row(a).runtimeHistory[0].runtimeProvider, "codex");
+    assert.equal((await status()).providers.filter(p => p.ready).length, 3);
+    assert.deepEqual(writes().filter(([, k]) => k === "close").map(([p]) => p), ["deepseek", "deepseek"]);
+    console.log("PASS concurrent turns, drain/retry, per-provider defaults, stale input, capabilities, queue/schedule ownership, rollback and replay");
+  } finally {
+    client.close();
+    if (gateway.exitCode === null) gateway.kill("SIGTERM");
+    await exit;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+if (process.argv.includes("--fixture")) require("../../server/codex-office-gateway").startOfficeGateway({ createRuntime: fixture });
+else await run();

@@ -48,6 +48,8 @@ function begin(store, row, target, requestId, fingerprint, text, source = bindin
 function settle(store, row, intent, outcome, turnId) {
   if (row.runtimeHandoff !== intent) return;
   if (outcome === "accepted") {
+    delete row.inputProvider;
+    row.routeRevision = epoch();
     (row.runtimeHistory ||= []).push(intent.source);
     (row.runtimeHandoffReceipts ||= []).push({ requestId: intent.requestId, fingerprint: intent.fingerprint, turnId });
     delete row.runtimeHandoff;

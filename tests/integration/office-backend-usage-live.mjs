@@ -133,6 +133,8 @@ try {
   const lateOverview = call("office.usage", withScope(first)).then(payload => ({ payload }), error => ({ error }));
   await until(() => fs.existsSync(observed), "old overview in flight");
   const agyTarget = await select("antigravity");
+  assert(alive(oldCodex), "a default change must not close a sibling");
+  await call("office.runtime.configure", { provider: "codex", enabled: false });
   await until(() => !alive(oldCodex), "old Codex closed");
   await assert.rejects(call("office.usage", withScope(first)), denied);
   await assert.rejects(call("office.usage.detail", withScope(agyTarget, { ...detail, refresh: true })), denied);
@@ -150,6 +152,7 @@ try {
   assert(!observerTrace.some(row => /^session\/(?:new|resume|prompt|load)$/.test(row.method)));
   console.log(JSON.stringify({ check: "real AGY quota, coalesced, no Codex relaunch or ACP session traffic", groups: quota.groups.map(group => group.buckets.map(bucket => bucket.window)), turns: 0 }));
   const last = await select("codex");
+  await call("office.runtime.configure", { provider: "antigravity", enabled: false });
   assert.notEqual(last.revision, first.revision);
   await until(async () => !(await call("office.runtime.status")).draining.length, "old AGY observer retired");
   fs.unlinkSync(hold);

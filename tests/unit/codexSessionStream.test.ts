@@ -131,3 +131,31 @@ it("emits a new-epoch snapshot even when the refreshed conversation restarts at 
   expect(second).toMatchObject({ historyEpoch: "epoch-2", version: 1, tokenUsage: null, items: [] });
   stream.disconnected(ws);
 });
+
+it("pushes input route and readiness changes when the owner transcript version stays fixed", async () => {
+  vi.useFakeTimers();
+  const { ws, frames } = setup();
+  const settingsTarget = { provider: "codex", ready: true, revision: "codex-1" };
+  let routeRevision = "0";
+  const stream = new OfficeSessionStream({
+    attach() {},
+    snapshot: () => ({ runtimeProvider: "codex", routeRevision, settingsTarget, items: [], version: 4 }),
+  });
+  await stream.subscribe(ws, "a", "one");
+  await vi.runAllTimersAsync();
+  routeRevision = "1";
+  Object.assign(settingsTarget, { provider: "deepseek", revision: "ds-1" });
+  stream.changed("b");
+  await vi.runAllTimersAsync();
+  expect(frames()).toHaveLength(1);
+  stream.changed("a");
+  await vi.runAllTimersAsync();
+  expect(frames().at(-1)).toMatchObject({ threadId: "a", runtimeProvider: "codex", routeRevision, settingsTarget });
+  settingsTarget.ready = false;
+  stream.refresh();
+  await vi.runAllTimersAsync();
+  stream.refresh();
+  await vi.runAllTimersAsync();
+  expect(frames().map(frame => frame.settingsTarget.ready)).toEqual([true, true, false]);
+  stream.disconnected(ws);
+});

@@ -1295,7 +1295,7 @@ class AntigravitySessionRuntime {
       automaticRetry,
       context: options.replyContext, trigger: automaticRetry ? "automaticRetry" : options.usage?.trigger,
       originalInputs: options.originalInputs, continuation: Boolean(options.resumeInterrupted || automaticRetry), guard: options.dispatchGuard, runtimeDispatch: options };
-    const humanQueueable = Boolean(options.userSend && !input.onlyIfIdle && !options.bufferContinuation && this.queueUser);
+    const humanQueueable = Boolean(options.userSend && !options.runtimeHandoff && !input.onlyIfIdle && !options.bufferContinuation && this.queueUser);
     if (!attachments?.length) {
       if (humanQueueable) {
         const queued = this.maybeQueueUser(id, message, requestId, [], input);

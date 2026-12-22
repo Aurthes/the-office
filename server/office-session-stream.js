@@ -51,7 +51,9 @@ class OfficeSessionStream {
         entry.items.clear(); entry.historyEpoch = snapshot.historyEpoch;
         snapshot = this.runtime.snapshot(threadId, 0);
       }
-      if (!epochChanged && snapshot.version === entry.version) return;
+      const route = JSON.stringify([snapshot.runtimeProvider, snapshot.routeRevision, snapshot.settingsTarget,
+        snapshot.capabilities, snapshot.features]);
+      if (!epochChanged && snapshot.version === entry.version && entry.route === route) return;
       const items = snapshot.items.map(item => {
         const previous = entry.items.get(item.id);
         entry.items.set(item.id, item);
@@ -69,7 +71,7 @@ class OfficeSessionStream {
       if (ws.bufferedAmount + Buffer.byteLength(frame) > this.maxBufferedBytes) {
         this.disconnected(ws); ws.close(1013, "Session stream backpressure; reconnect to resync"); return;
       }
-      ws.send(frame); entry.version = snapshot.version;
+      ws.send(frame); entry.route = route; entry.version = snapshot.version;
       // Drain one bounded frame per event-loop turn, never asking the browser
       // to pull another chunk or advancing past omitted items.
       if (snapshot.hasMore) this.schedule(entry, 0);

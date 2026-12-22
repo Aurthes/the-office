@@ -5,6 +5,18 @@ import { expect, it } from "vitest";
 const require = createRequire(import.meta.url);
 const { OfficeSessionRuntime } = require("../../server/office-session-runtime.js");
 
+// Exercise the explicit human route. Background sends omit inputRoute.
+async function human(runtime: InstanceType<typeof OfficeSessionRuntime>, threadId: string, text: string, requestId: string) {
+  const provider = runtime.backend;
+  runtime.store.get(threadId).inputProvider = provider;
+  const inputRoute = runtime.userRoute({ threadId, provider, targetRevision: runtime.settingsTarget().revision,
+    routeRevision: runtime.revision(threadId) });
+  return runtime.send(threadId, text, requestId, [], { inputRoute });
+}
+function disable(runtime: InstanceType<typeof OfficeSessionRuntime>, provider: string) {
+  runtime.configure({ provider, enabled: false });
+}
+
 function setup(failAfterWrite = false) {
   const rows = [{ id: "hot", runtimeProvider: "codex" }, { id: "cold", runtimeProvider: "codex" }, { id: "untouched", runtimeProvider: "codex" }];
   const controls: string[] = [], starts: string[] = [], exits: string[] = [], writes: unknown[][] = [], reads: string[] = [];
@@ -34,14 +46,16 @@ function setup(failAfterWrite = false) {
   return { runtime, controls, starts, exits, writes, reads, rows, queue: (value: boolean) => { queue = value; } };
 }
 
-it("admits only to the target and retains exact controls and cold history ownership", async () => {
+it("drains an explicitly disabled backend and retains exact controls and cold history ownership", async () => {
   const { runtime, controls, starts, exits, writes, reads, rows } = setup();
   await runtime.start();
   runtime.select("antigravity");
   await setImmediate();
+  disable(runtime, "codex");
+  await setImmediate();
   expect(starts).toEqual(["codex", "antigravity"]);
   expect(exits).toEqual([]);
-  await expect(runtime.send("hot", "Not a steer", "r-hot", [])).rejects.toThrow(/finishing/);
+  await expect(human(runtime, "hot", "Not a steer", "r-hot")).rejects.toThrow(/Finish/);
   runtime.replyApproval("hot", "old-request", "decline");
   runtime.stop("hot", "old-turn");
   runtime.checkDrains();
@@ -49,12 +63,14 @@ it("admits only to the target and retains exact controls and cold history owners
   expect(exits).toEqual(["codex"]);
   expect(controls).toEqual(["codex:approval:old-request", "codex:stop:old-turn"]);
   expect(reads).toEqual([]);
-  const first = await Promise.all([runtime.send("cold", "Once", "r-cold", []), runtime.send("cold", "Once", "r-cold", [])]);
+  const first = await Promise.all([human(runtime, "cold", "Once", "r-cold"), human(runtime, "cold", "Once", "r-cold")]);
   expect(first.map(result => result.turnId)).toEqual(["antigravity-turn", "antigravity-turn"]);
   expect(writes).toEqual([["antigravity", "cold", "Once", expect.stringContaining("Prior marker")]]);
   expect(rows[1]).toMatchObject({ id: "cold", runtimeProvider: "antigravity", runtimeHistory: [{ runtimeProvider: "codex" }] });
   expect(rows[2]).toEqual({ id: "untouched", runtimeProvider: "codex" });
   runtime.select("codex");
+  await setImmediate();
+  disable(runtime, "antigravity");
   await setImmediate();
   expect(exits).toEqual(["codex", "antigravity"]);
   expect(starts).toEqual(["codex", "antigravity", "codex"]);
@@ -68,9 +84,11 @@ it("admits unrelated work while holding only the old queue owner and its convers
   queue(true); // unresolved ownership even while the old session reports idle
   runtime.select("antigravity");
   await setImmediate();
-  expect(runtime.status()).toEqual({ target: { id: "antigravity", ready: true }, draining: [{ id: "codex" }] });
-  await expect(runtime.send("hot", "Keep draft", "r-wait", [])).rejects.toThrow(/Nothing was sent/);
-  await runtime.send("cold", "Ready now", "r-unrelated", []);
+  disable(runtime, "codex");
+  await setImmediate();
+  expect(runtime.status()).toMatchObject({ target: { id: "antigravity", ready: true }, draining: [{ id: "codex" }] });
+  await expect(human(runtime, "hot", "Keep draft", "r-wait")).rejects.toThrow(/Nothing was sent/);
+  await human(runtime, "cold", "Ready now", "r-unrelated");
   expect(writes).toEqual([["antigravity", "cold", "Ready now", expect.stringContaining("Prior marker")]]);
   expect(exits).toEqual([]);
   queue(false);
@@ -85,10 +103,12 @@ it("holds an unconfirmed cold send instead of replaying it at either backend", a
   await runtime.start();
   runtime.select("antigravity");
   await setImmediate();
-  await expect(runtime.send("cold", "Unconfirmed", "original", [])).rejects.toThrow(/ACK was lost/);
+  disable(runtime, "codex");
+  await setImmediate();
+  await expect(human(runtime, "cold", "Unconfirmed", "original")).rejects.toThrow(/ACK was lost/);
   expect(rows[1]).toMatchObject({ id: "cold", runtimeHandoff: { state: "unknown", requestId: "original", target: "antigravity", source: { runtimeProvider: "codex" } } });
-  await expect(runtime.send("cold", "Unconfirmed", "original", [])).rejects.toThrow(/unconfirmed/);
-  await expect(runtime.send("cold", "New ID is not a recovery decision", "different", [])).rejects.toThrow(/unconfirmed/);
+  await expect(human(runtime, "cold", "Unconfirmed", "original")).rejects.toThrow(/unconfirmed/);
+  await expect(human(runtime, "cold", "New ID is not a recovery decision", "different")).rejects.toThrow(/unconfirmed/);
   expect(writes).toHaveLength(1);
   await runtime.close();
 });
@@ -98,10 +118,14 @@ it("switches back to the draining process without restarting or interrupting it"
   await runtime.start();
   runtime.select("antigravity");
   await setImmediate();
+  disable(runtime, "codex");
+  await setImmediate();
   expect(runtime.status().draining).toEqual([{ id: "codex" }]);
   runtime.select("codex");
   await setImmediate();
-  expect(runtime.status()).toEqual({ target: { id: "codex", ready: true }, draining: [] });
+  disable(runtime, "antigravity");
+  await setImmediate();
+  expect(runtime.status()).toMatchObject({ target: { id: "codex", ready: true }, draining: [] });
   expect(starts).toEqual(["codex", "antigravity"]);
   expect(exits).toEqual(["antigravity"]);
   expect(controls).toEqual([]);
@@ -117,6 +141,8 @@ it("reconciles old queue ownership before deciding that a backend must remain op
   runtime.target().reconcileDrain = async () => { reconciled++; queue(false); };
   runtime.select("antigravity");
   await setImmediate();
+  disable(runtime, "codex");
+  await setImmediate();
   await setImmediate();
   expect(reconciled).toBe(1);
   expect(exits).toEqual(["codex"]);
@@ -128,14 +154,16 @@ it("routes an idle chat through DeepSeek and Antigravity with distinct journal i
   await runtime.start();
   runtime.select("deepseek");
   await setImmediate();
-  const input = () => runtime.send("cold", "DeepSeek input", "ds-1", []);
+  const input = () => human(runtime, "cold", "DeepSeek input", "ds-1");
   await Promise.all([input(), input()]);
   expect(writes).toEqual([["deepseek", "cold", "DeepSeek input", expect.stringContaining("Prior marker")]]);
   expect(rows[1]).toMatchObject({ runtimeProvider: "deepseek", agyBinding: expect.any(String) });
   const binding = Reflect.get(rows[1], "agyBinding");
   runtime.select("antigravity");
   await setImmediate();
-  await runtime.send("cold", "Next input", "next-1", []);
+  disable(runtime, "codex");
+  await setImmediate();
+  await human(runtime, "cold", "Next input", "next-1");
   expect(rows[1]).toMatchObject({ runtimeProvider: "antigravity", runtimeHistory: [
     { runtimeProvider: "codex" }, { runtimeProvider: "deepseek", agyBinding: binding },
   ] });
@@ -188,14 +216,61 @@ it("keeps verified current context when an older retired runtimeHistory entry is
   await runtime.start();
   runtime.select("antigravity");
   await setImmediate();
+  disable(runtime, "codex");
+  await setImmediate();
 
   // Succeeds with verified current + mid history despite purged oldest runtimeHistory entry.
-  const res = await runtime.send("si-head", "Freefall vs Skydive", "req-si-1", []);
+  const res = await human(runtime, "si-head", "Freefall vs Skydive", "req-si-1");
   expect(res.turnId).toBe("antigravity-turn");
   expect(writes).toEqual([["antigravity", "si-head", "Freefall vs Skydive", expect.stringContaining("Latest Codex marker")]]);
   expect(String(writes[0][3])).toContain("Mid AGY marker");
 
   // Current active binding failing must still reject.
-  await expect(runtime.send("broken-current", "Hello", "req-broken-1", [])).rejects.toThrow("cannot be verified");
+  await expect(human(runtime, "broken-current", "Hello", "req-broken-1")).rejects.toThrow("cannot be verified");
   await runtime.close();
+});
+
+it("opens a healthy sibling without waiting for a slow startup and rejects a late settings write after disable", async () => {
+  let releaseStartup!: () => void, releaseWrite!: () => void;
+  const starting = new Promise<void>(resolve => { releaseStartup = resolve; });
+  const writing = new Promise<void>(resolve => { releaseWrite = resolve; });
+  const row = { id: "legacy" };
+  const store = { data: { sessions: [row], runtimeSelection: { provider: "antigravity", enabled: ["codex", "antigravity"] } },
+    get: () => row, save() {} };
+  const applied: string[] = [];
+  const runtime = new OfficeSessionRuntime(store, "codex", (id: string) => ({
+    id, ready: () => true, start: () => id === "antigravity" ? starting : undefined, close() {},
+    state: () => ({}),
+    async settingsUpdate(_id: string, _settings: object, guard: () => void) {
+      await writing;
+      guard();
+      applied.push(id);
+    },
+  }));
+  await runtime.start();
+  expect(runtime.providers().map((p: { id: string }) => p.id)).toEqual(["codex"]);
+  releaseStartup();
+  await runtime.records.get("antigravity").opening;
+  const target = runtime.settingsTarget("antigravity");
+  const params = { threadId: row.id, provider: target.provider, targetRevision: target.revision,
+    routeRevision: "0", settings: { model: "chosen" } };
+  const update = runtime.updateSettings(params, target, () => {});
+  await expect(runtime.updateSettings(params, target, () => {})).rejects.toThrow(/Concurrent/);
+  disable(runtime, "antigravity");
+  releaseWrite();
+  await expect(update).rejects.toThrow(/unavailable|changed/);
+  expect(applied).toEqual([]);
+  expect(runtime.inputProvider(row.id)).toBe("codex");
+  expect(runtime.revision(row.id)).toBe("0");
+  await runtime.close();
+});
+
+it("caps handoff text by UTF-8 bytes and count without including tool output", () => {
+  const { packet } = require("../../server/office-runtime-handoff");
+  const messages = Array.from({ length: 30 }, (_, i) => ({ role: "assistant", content: String(i) }));
+  const excerpt = (items: object[]) => JSON.parse(packet([items]).split("\n")[1]) as { text: string }[];
+  expect(excerpt(messages).map(item => item.text)).toEqual(messages.slice(-24).map(item => item.content));
+  const long = excerpt([...messages.map(() => ({ role: "user", content: "测试".repeat(1500) })), { role: "tool", content: "secret" }]);
+  expect(Buffer.byteLength(long.map(item => item.text).join(""))).toBeLessThanOrEqual(12000);
+  expect(long.every(item => /^[测试]+$/.test(item.text))).toBe(true);
 });

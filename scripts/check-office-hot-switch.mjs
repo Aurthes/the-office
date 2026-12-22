@@ -3,6 +3,18 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 
+// Only these opt-in tests intentionally retire the previous provider.
+export async function chooseInput(client, threadId, provider) {
+  const { providers } = await client.call("office.runtime.status");
+  const targetRevision = providers.find(entry => entry.id === provider && entry.ready).revision;
+  const { routeRevision } = await client.call("session.attach", { threadId });
+  const params = { threadId, provider, targetRevision };
+  const { models, current } = await client.call("session.settings.choices", params);
+  const model = models.find(choice => choice.id === current.model)?.id ?? models[0].id;
+  const result = await client.call("session.settings.update", { ...params, routeRevision, settings: { model } });
+  return { ...params, routeRevision: result.routeRevision };
+}
+
 export async function checkHotSwitch({ client, gateway, workspace, data, fs, path, until, check, setModelFixture }) {
   const row = id => JSON.parse(fs.readFileSync(path.join(data, "office.json"))).sessions.find(entry => entry.id === id);
   const state = () => client.call("office.runtime.status");
@@ -13,7 +25,8 @@ export async function checkHotSwitch({ client, gateway, workspace, data, fs, pat
   const live = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
   const { project } = await client.call("project.create", { name: "Switch test", rootPaths: [workspace], requestId: "switch-project" });
   const create = async name => (await client.call("session.create", { name, projectId: project.id, requestId: name })).threadId;
-  const send = (id, requestId, message) => client.call("session.send", { threadId: id, requestId, message });
+  const routes = new Map();
+  const send = (id, requestId, message) => client.call("session.send", { threadId: id, requestId, message, ...routes.get(id) });
   const select = provider => client.call("office.runtime.select", { provider });
   const completed = id => until(async () => (await snapshot(id)).turnStatus === "completed", "Turn did not settle");
   const initialPid = gateway.pid;
@@ -58,11 +71,12 @@ export async function checkHotSwitch({ client, gateway, workspace, data, fs, pat
   try {
     await select("antigravity");
     await until(async () => (await state()).target.ready && (await state()).target.id === "antigravity", "AGY did not initialize");
+    await client.call("office.runtime.configure", { provider: "codex", enabled: false });
     const agy = born().find(entry => /agy/.test(entry.command));
     assert(agy && live(agy.pid));
     assert(live(codex.pid), "Codex did not stay available for its existing turns");
     assert.equal((await snapshot(old)).activeTurnId, stopped.turnId);
-    await assert.rejects(send(old, "wrong-target", "Must not steer the old backend"), /finishing/);
+    await assert.rejects(chooseInput(client, old, "antigravity"), /Finish/);
     const active = await create("New Antigravity");
     const priorAgy = "AGY_MARKER_914783";
     await send(active, "agy-before", "Reply exactly " + priorAgy + ". Do not use any tools.");
@@ -77,12 +91,15 @@ export async function checkHotSwitch({ client, gateway, workspace, data, fs, pat
     await until(async () => !live(codex.pid) && !(await state()).draining.length, "Codex did not exit after its approval and stop settled");
     check("old exact approval and Stop stayed on Codex while AGY ran, then Codex PID exited", true);
     assert.equal(gateway.pid, initialPid);
-    await assert.rejects(send(approval, "keep-read-only", "Do not widen the old conversation's access."), /read-only/);
+    await assert.rejects(chooseInput(client, approval, "antigravity"), /read-only/);
     await client.call("session.inspect", { threadId: untouched, includeHistory: false });
     await client.call("session.history", { threadId: untouched });
     assert.deepEqual(row(untouched), untouchedOriginal);
+    routes.set(cold, await chooseInput(client, cold, "antigravity"));
+    const selected = row(cold);
     await send(cold, "cold-before", "T369_COLD_CODEX. Record the secret marker from the assistant for later.");
-    assert.deepEqual(row(cold), original);
+    assert.deepEqual(row(cold), selected);
+    assert.equal(selected.codexThreadId, original.codexThreadId);
     const ask = "What exact COLD_CODEX_MARKER value did the earlier assistant give? Read the prior Office excerpt and reply only the marker, no tools.";
     const [one, two] = await Promise.all([send(cold, "first-agy", ask), send(cold, "first-agy", ask)]);
     assert.equal(one.turnId, two.turnId);
@@ -98,9 +115,12 @@ export async function checkHotSwitch({ client, gateway, workspace, data, fs, pat
     check("first Codex-to-AGY send consumes exact cold text once after Codex exit", true);
 
     await select("codex");
+    await until(async () => (await state()).target.ready, "Codex did not restart");
+    await client.call("office.runtime.configure", { provider: "antigravity", enabled: false });
     await until(async () => (await state()).target.ready && !(await state()).draining.length && !live(agy.pid), "AGY did not exit after the reverse switch");
     const secondCodex = born().find(entry => /codex/.test(entry.command));
     assert(secondCodex && secondCodex.pid !== codex.pid);
+    routes.set(active, await chooseInput(client, active, "codex"));
     const next = "T369_AGY_TO_CODEX_ONE";
     const [a, b] = await Promise.all([send(active, "first-codex", next), send(active, "first-codex", next)]);
     assert.equal(a.turnId, b.turnId);

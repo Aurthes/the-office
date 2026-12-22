@@ -1,5 +1,6 @@
 // Opt-in integration: real Codex queue and actual Antigravity. Only the
 // Codex model is a loopback fixture, with an explicit gate per old turn.
+import { chooseInput } from "./check-office-hot-switch.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 
@@ -37,7 +38,8 @@ export async function checkNativeDrain({ client, gateway, workspace, check, setM
 
   const create = async name => (await client.call("session.create", { name, workspace, requestId: name })).threadId;
   const old = await create("R08 Old native queue"), independent = await create("R08 Independent");
-  const send = (threadId, requestId, message) => client.call("session.send", { threadId, requestId, message });
+  const routes = new Map();
+  const send = (threadId, requestId, message) => client.call("session.send", { threadId, requestId, message, ...routes.get(threadId) });
   const snapshot = threadId => client.call("session.attach", { threadId });
   const runtime = () => client.call("office.runtime.status");
   const delivered = async uid => (await snapshot(old)).items.find(item => item.role === "user" && item.clientId === uid && item.turnId);
@@ -65,16 +67,19 @@ export async function checkNativeDrain({ client, gateway, workspace, check, setM
     assert.notEqual(queued[0], queued[1]);
     await client.call("office.runtime.select", { provider: "antigravity" });
     await until(async () => (await runtime()).target.ready, "AGY did not become ready");
+    await client.call("office.runtime.configure", { provider: "codex", enabled: false });
     await pendingClose();
     trace("new-target-ready-old-pending-close", { gatewayPid: pid, oldPid: codexPid, oldNativeId });
-    await assert.rejects(send(old, "r08-not-old", "DO NOT SEND THIS TO OLD CODEX"), /Nothing was sent/);
+    await assert.rejects(chooseInput(client, old, "antigravity"), /Nothing was sent/);
 
     // An existing conversation bound to Codex but with no old native queue
     // can move first; a check on only a newly created target would miss it.
     const independentMarker = "R08_INDEPENDENT_66371";
+    routes.set(independent, await chooseInput(client, independent, "antigravity"));
     await send(independent, "r08-independent", "Reply exactly " + independentMarker + ". Use no tools.");
     await until(async () => (await snapshot(independent)).items.some(item => item.role === "assistant" && item.content.includes(independentMarker)), "AGY did not reply independently");
     assert.deepEqual(inputs, [markers[0]]);
+    await client.call("office.runtime.configure", { provider: "codex", enabled: false });
     await pendingClose();
     trace("new-target-answered-before-old-drain", { oldPid: codexPid });
 
@@ -88,7 +93,7 @@ export async function checkNativeDrain({ client, gateway, workspace, check, setM
       assert.equal((await snapshot(old)).activeTurnId, started.turnId);
       assert.equal(await nativeId(), oldNativeId);
       await pendingClose();
-      await assert.rejects(send(old, "r08-still-blocked-" + index, "DO NOT SEND THIS TO OLD CODEX"), /finishing.*Nothing was sent/);
+      await assert.rejects(chooseInput(client, old, "antigravity"), /Finish.*Nothing was sent/);
       trace("old-queue-entry-running-pending-close", { marker, queueId: queued[index - 1], turnId: started.turnId });
       gates.get(marker)();
     }
@@ -96,6 +101,7 @@ export async function checkNativeDrain({ client, gateway, workspace, check, setM
     assert.deepEqual(inputs, markers);
     assert.equal(gateway.pid, pid);
     trace("old-pid-exited", { codexPid });
+    routes.set(old, await chooseInput(client, old, "antigravity"));
     const ask = "What exact final marker did the prior assistant give in the last queued turn? Use the prior Office excerpt, reply with only the marker and no tools.";
     const [a, b] = await Promise.all([send(old, "r08-lazy-first", ask), send(old, "r08-lazy-first", ask)]);
     assert.equal(a.turnId, b.turnId);

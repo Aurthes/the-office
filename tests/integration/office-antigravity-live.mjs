@@ -141,6 +141,12 @@ stream_max_retries = 0
   fs.writeFileSync(path.join(root, "trace-agy"), `#!/usr/bin/env node\nrequire("node:fs").appendFileSync(${JSON.stringify(agyLaunches)}, "spawned\\n");\nimport(${JSON.stringify(path.join(fixtures, "trace-acp.mjs"))}).then(({ trace }) => trace(${JSON.stringify(agy)},${JSON.stringify(trace)}));\n`, { mode: 0o700 });
   let office = await launch(productPaths || recoveryOnly || restartRecovery ? "codex" : "antigravity");
   const call = (method, params) => office.call(method, params);
+  const route = async (threadId, provider) => {
+    const { providers } = await call("office.runtime.status");
+    const { routeRevision } = await call("session.attach", { threadId });
+    return { threadId, provider, routeRevision, targetRevision: providers.find(p => p.id === provider)?.revision };
+  };
+  const disable = provider => call("office.runtime.configure", { provider, enabled: false });
   const providers = async () => (await call("office.snapshot")).runtimeProviders.map(row => row.id);
   const newSession = (name, runtimeProvider) =>
     call("session.create", { name, workspace: root, requestId: "new-" + name, ...(runtimeProvider ? { runtimeProvider } : {}) });
@@ -203,6 +209,7 @@ stream_max_retries = 0
     const { threadId: legacy } = await newSession("Idle Codex before selection");
     await call("office.runtime.select", { provider: "antigravity" });
     await until("selected agy ready", async () => (await call("office.runtime.status")).target.ready, 12_000);
+    await disable("codex");
     const { threadId } = await newSession("Restart recovery fixture");
     const settings = { model: "gemini-4-hydrogen", effort: "high", accessMode: "auto" };
     await call("session.settings.update", { threadId, provider: "antigravity", settings });
@@ -230,9 +237,11 @@ stream_max_retries = 0
     const inspection = await call("session.inspect", { threadId, includeHistory: false });
     assert.equal(inspection.controlsAvailable, true);
     assert.equal(inspection.settingsTarget.provider, "antigravity");
-    assert.equal((await call("session.inspect", { threadId: legacy, includeHistory: false })).controlsAvailable, true);
+    const prior = await call("session.inspect", { threadId: legacy, includeHistory: false });
+    assert.equal(prior.controlsAvailable, false);
+    assert.equal(prior.runtimeProvider, "codex");
     const choices = await call("session.settings.choices", { threadId, provider: "antigravity" });
-    assert.deepEqual(choices.current, settings);
+    assert.deepEqual(choices.current, { ...settings, queueMode: choices.defaults.queueMode });
     assert(choices.models.some(model => model.id === settings.model));
     assert.equal(prompts().length, 1, "Restart or inspection resent a native prompt");
     const continuation = await call("session.send", { threadId, requestId: "after-restart", message: "Use no tools. Reply with just the synthetic REBOOT marker from my previous message." });
@@ -293,6 +302,8 @@ stream_max_retries = 0
     office = await launch("codex");
     const choose = async provider => {
       await call("office.runtime.select", { provider });
+      await until(provider + " ready", async () => (await call("office.runtime.status")).target.ready, 12_000);
+      await disable(provider === "codex" ? "antigravity" : "codex");
       await until(provider + " ready without pending close", async () => {
         const status = await call("office.runtime.status");
         return status.target.id === provider && status.target.ready && !status.draining.length;
@@ -304,7 +315,7 @@ stream_max_retries = 0
       const restoredRow = JSON.parse(fs.readFileSync(file)).sessions.find(row => row.id === threadId);
       assert.equal(restoredRow.codexThreadId, row.codexThreadId);
       assert.equal(restoredRow.conversationVersion, 2);
-      assert.equal((await call("session.inspect", { threadId, includeHistory: false })).controlsAvailable, true);
+      assert.equal((await call("session.inspect", { threadId, includeHistory: false })).controlsAvailable, false);
       assert.equal(prompts().length, 0);
       log("PASS retained native conversation's terminal queue reconciled after context replacement; agy ready; no model prompt or input replay.");
     }
@@ -316,9 +327,10 @@ stream_max_retries = 0
     const options = await choice();
     assert.deepEqual(options.accessModes.map(mode => mode.id), ["default", "accept-edits", "auto", "plan"]);
     for (const [index, mode] of ["accept-edits", "auto"].entries()) {
-      await call("session.settings.update", { threadId, provider: "antigravity", settings: { accessMode: mode } });
+      await call("session.settings.update", { ...await route(threadId, "antigravity"),
+        settings: { model: options.current.model, accessMode: mode } });
       assert.equal((await choice()).current.accessMode, mode);
-      const submitted = await call("session.send", { threadId, requestId: "recovery-agy-" + index,
+      const submitted = await call("session.send", { ...await route(threadId, "antigravity"), requestId: "recovery-agy-" + index,
         message: "Use no tools. Reply exactly with the CODEX- marker from the prior assistant replies." });
       await until("Antigravity context and " + mode, async () => {
         if (!await finished()) return false;
@@ -393,13 +405,15 @@ stream_max_retries = 0
         const { target } = await call("office.runtime.status");
         return target.id === mode && target.ready;
       }, 12_000);
+      await disable(mode === "codex" ? "antigravity" : "codex");
     };
     const { threadId } = await newSession("AGY settings fixture");
     const choice = provider => call("session.settings.choices", { threadId, provider });
-    const set = (provider, settings) => call("session.settings.update", { threadId, provider, settings });
+    const set = async (provider, settings) => call("session.settings.update", { ...await route(threadId, provider), settings });
     const snapshot = () => call("session.attach", { threadId });
     const markers = async (id, marker) => {
-      await call("session.send", { threadId, requestId: id, message: "Use no tools. Reply exactly " + marker });
+      const { settingsTarget } = await snapshot();
+      await call("session.send", { ...await route(threadId, settingsTarget.provider), requestId: id, message: "Use no tools. Reply exactly " + marker });
       await until(marker, async () => {
         const state = await snapshot();
         if (state.turnStatus === "failed") throw Error(state.error);
@@ -435,12 +449,12 @@ stream_max_retries = 0
     assert(codex.accessModes.some(mode => mode.id === ":read-only"));
     assert.equal(codex.effective.model, null);
     const cp = codex.models.find(m => m.id !== codex.defaults.model).id;
-    await assert.rejects(set("codex", { accessMode: ":danger-full-access" }), /confirm|确认/);
-    await set("codex", { model: cp, accessMode: ":read-only" });
+    await assert.rejects(set("codex", { model: cp, accessMode: ":danger-full-access" }), /confirm|确认/);
+    await set("codex", { model: cp });
     assert.equal((await choice("codex")).current.model, cp);
     const storedRow = () => JSON.parse(read(path.join(root, "office", "office.json"))).sessions.find(row => row.id === threadId);
     assert(!storedRow().codexThreadId);
-    assert.equal(storedRow().settings.accessMode, ":read-only");
+    assert.equal(storedRow().settings.accessMode, ":workspace");
     assert.equal(storedRow().settings.model, cp);
     assert.equal(storedRow().antigravityModel, model);
 
@@ -450,6 +464,7 @@ stream_max_retries = 0
     assert.equal(resumedSaved.current.model, model);
     assert.equal(resumedSaved.effective.model, null);
     assert(!wire().slice(afterRestart).some(e => e.event === "session/resume"));
+    await set("antigravity", { model });
     await markers("t369-model-2", "OFFICE_R04_RESUMED");
     const secondWire = wire().slice(afterRestart);
     assert(secondWire.some(e => e.event === "session/resume"));
@@ -459,6 +474,7 @@ stream_max_retries = 0
     assert.equal(storedRow().settings.model, cp);
     if (hotSettings) {
       await chooseBackend("codex");
+      await set("codex", { model: cp, accessMode: ":read-only" });
       const codexAgain = await choice("codex");
       assert.equal(codexAgain.current.model, cp);
       assert.equal(codexAgain.current.accessMode, ":read-only");
@@ -508,15 +524,15 @@ stream_max_retries = 0
     assert.equal(read(codexLaunches), firstCodexCalls, "Selecting Antigravity must not invoke the configured Codex executable");
     assert.equal(launchCount(agyLaunches), 1);
     assert.equal((await call("office.account")).available, false);
-    await assert.rejects(call("office.backend.status"), /not selected/);
+    await assert.rejects(call("office.backend.status"), /unavailable/);
     assert((await call("project.folders.list", { path: root })).entries.includes("office"));
     await assert.rejects(send(codex, "wrong", "Must stay bound to Codex."), /unavailable/);
-    await assert.rejects(history(codex), /not selected/);
+    assert((await history(codex)).messages.some(item => item.content.includes("CODEX-614")));
     const inactive = await call("session.inspect", { threadId: codex, includeHistory: false });
     assert.equal(inactive.controlsAvailable, false);
     assert.equal(inactive.runtimeLabel, "Codex");
     assert.equal(inactive.runtimeInactive, true);
-    await assert.rejects(newSession("Disabled Codex", "codex"), /not selected/i);
+    await assert.rejects(newSession("Disabled Codex", "codex"), /unavailable/i);
     await assert.rejects(newSession("Replay existing creation"), /not selected/i);
     const { threadId: fresh } = await call("session.new", { threadId: codex, requestId: "new-from-inactive" });
     assert.equal((await call("session.inspect", { threadId: fresh, includeHistory: false })).runtimeLabel, "Antigravity");
@@ -622,7 +638,7 @@ stream_max_retries = 0
     const savedAgy = await call("session.inspect", { threadId: continued, includeHistory: false });
     assert.equal(savedAgy.runtimeLabel, "Antigravity");
     assert.equal(savedAgy.controlsAvailable, false);
-    await assert.rejects(history(continued), /not selected/);
+    assert((await history(continued)).messages.length > 0);
     await assert.rejects(send(continued, "wrong-runtime", "Do not migrate this chat."), /unavailable/);
     log("Both directions: only the selected backend was invoked. Codex history recovered under its original identity. PASS.");
   } else {
