@@ -605,9 +605,10 @@ class CodexSessionControls {
       }
     };
     assertUnstopped();
+    const attachments = originals?.[0]?.sourceKind === "human" ? originals[0].payload?.attachments || [] : [];
     if (runtimeDispatch?.steer) {
       const senderId = originals?.[0]?.senderId;
-      return this.send(id, text, requestId, [], {
+      return this.send(id, text, requestId, attachments, {
         agentSteer: true,
         replyContext: context,
         originalInputs: originals,
@@ -615,7 +616,9 @@ class CodexSessionControls {
         runtimeDispatch: { ...runtimeDispatch, dispatchGuard: assertUnstopped },
       });
     }
-    const input = await this.prepareInput(id, text, [], []);
+    let input;
+    try { input = await this.prepareInput(id, text, attachments, []); }
+    catch (error) { error.nativeDispatchPrevented = true; throw error; }
     try { await this.attach(id); } catch (error) { error.nativeDispatchPrevented = true; throw error; }
     assertUnstopped();
     this.options.replyContext?.prepare(id, requestId, context, "handoff");

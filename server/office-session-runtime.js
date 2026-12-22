@@ -221,14 +221,13 @@ class OfficeSessionRuntime {
     if (!this.supportsAccess(id, provider))
       throw Object.assign(new Error("The target cannot enforce this conversation's read-only access. Nothing was sent; keep your draft."), { nativeDispatchPrevented: true });
   }
-  readyForInput(id) {
-    const provider = this.providerOf(id);
+  readyForInput(id, provider = this.providerOf(id)) {
     return this.ready(provider) && this.supportsAccess(id, provider) && !this.store.get(id).runtimeHandoff && !this.inflight.has(id);
   }
-  assertIdle(id, updatingCodex = false) {
+  assertIdle(id, updatingCodex = false, dispatchId) {
     const owner = this.forId(id);
     if (this.records.get(owner.id)?.pending.has(id) || owner.queueOutstanding?.(id) ||
-        this.busy(owner, id) || this.options.unsettled?.(id, updatingCodex))
+        this.busy(owner, id) || this.options.unsettled?.(id, updatingCodex, dispatchId))
       throw Object.assign(new Error("Finish the current turn, approvals, voice call and queued inputs before switching. Nothing was sent."), { nativeDispatchPrevented: true });
   }
   assertCurrent(record) {
@@ -499,8 +498,10 @@ class OfficeSessionRuntime {
       } }), inputRoute);
   }
   enqueue(id, message, requestId, context, originals, guard, options = {}) {
+    const provider = this.inputProvider(id);
+    const route = { provider, revision: this.revision(id), record: this.records.get(provider) };
     return this.dispatch(id, requestId, [message, originals], true, (adapter, details) =>
-      adapter.enqueue(id, message, requestId, context, originals, () => { details.dispatchGuard(); guard(); }, { ...details, ...(options?.steer ? { steer: true } : {}) }));
+      adapter.enqueue(id, message, requestId, context, originals, () => { details.dispatchGuard(); guard(); }, { ...details, ...(options?.steer ? { steer: true } : {}) }), route);
   }
   async dispatch(id, requestId, payload, inbox, invoke, route) {
     const row = this.store.get(id);
@@ -527,7 +528,9 @@ class OfficeSessionRuntime {
     check();
     const source = this.forId(id);
     const migrating = source.id !== record.id;
-    if (migrating) this.assertIdle(id);
+    // OfficeDelivery has already claimed this original as sending.
+    const dispatchId = inbox ? requestId : undefined;
+    if (migrating) this.assertIdle(id, false, dispatchId);
     record.active++;
     record.pending.set(id, (record.pending.get(id) || 0) + 1);
     const stopVersion = this.stops.get(id);
@@ -578,7 +581,7 @@ class OfficeSessionRuntime {
           }
           text = handoff.packet(messages);
           dispatchGuard();
-          if (source.queueOutstanding?.(id) || this.busy(source, id) || this.options.unsettled?.(id)) throw Object.assign(unavailable("A handoff while the previous execution is unsettled"), { nativeDispatchPrevented: true });
+          this.assertIdle(id, false, dispatchId);
           intent = handoff.begin(this.store, row, record.id, requestId, fingerprint, text, old);
           this.options.prepare?.(record.id, id, row.historyEpoch);
         }

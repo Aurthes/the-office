@@ -15,7 +15,8 @@ const require = createRequire(import.meta.url);
 const ids = ["codex", "antigravity", "deepseek"];
 const model = "shared-name";
 let fail = true;
-function fixture({ provider, publish }) {
+function fixture({ provider, publish, queueUser }) {
+  const exhausted = new Set();
   const turns = new Map();
   const log = (action, id, requestId) => fs.appendFileSync(process.env.LOG, JSON.stringify([provider, action, id, requestId]) + "\n");
   const models = [{ id: model, efforts: ["medium", "high"] }];
@@ -47,6 +48,14 @@ function fixture({ provider, publish }) {
     state: id => ({ busy: turns.has(id), activeTurnId: turns.get(id), turnKnown: true, status: turns.has(id) ? "running" : "idle" }),
     snapshot: () => ({ version: 1, items: [], approvals: [], connected: true }),
     async send(id, text, requestId, files, options) {
+      if (text === "quota") {
+        exhausted.add(id);
+        throw Error("429 quota_exceeded willRetry=false");
+      }
+      if (exhausted.has(id)) {
+        const receipt = queueUser({ recipient: id, requestId, message: text, sender: { source: "user", name: "You" } });
+        return { status: "queued", journalId: receipt.deliveryId };
+      }
       if (text === "prevent") throw Error("prevented");
       options.onDispatch();
       log(options.usage?.trigger || "send", id, requestId);
@@ -56,9 +65,16 @@ function fixture({ provider, publish }) {
       if (options.usage?.trigger === "schedule") publish({ type: "turnEnded", threadId: id, turnId, status: "completed" });
       return { status: "started", turnId };
     },
-    enqueue(id, text, requestId, context, originals, guard) {
+    async enqueue(id, text, requestId, context, originals, guard, dispatch) {
       guard();
+      if (exhausted.has(id)) throw Object.assign(Error("quota_exceeded"), { nativeDispatchPrevented: true });
+      dispatch.onDispatch();
       log("inbox", id, originals[0].uid);
+      if (originals[0].uid === "held-mail") {
+        for (let i = 0; i < 500 && !fs.existsSync(process.env.LOG + ".release"); i++) await delay(20);
+      }
+      if (originals[0].uid === "lost-mail") throw Error("lost inbox ACK");
+      if (originals[0].uid === "native-mail") return { status: "queued", queueId: "native" };
       return { status: "accepted", turnId: "inbox-turn" };
     },
     stop(id, turnId) {
@@ -183,12 +199,46 @@ async function run() {
     assert(!writes().some(([, kind, id]) => id === a && kind !== "settings"));
     const schedule = await call("schedule.create", { name: "schedule", threadId: a, prompt: "tick", firstRunAt: Date.now() + 60000, intervalMinutes: 60, enabled: true, requestId: "schedule" });
     await call("schedule.run", { id: schedule.id, requestId: "tick" });
-    const mail = { threadId: a, actorId: b, message: "inbox", requestId: "mail" };
+    await wait(() => writes().some(([, kind]) => kind === "schedule"), "schedule");
+    assert.deepEqual(writes().filter(([, k]) => k === "schedule").map(([p]) => p), ["codex"]);
+    const mail = { threadId: await create("mail", "codex"), actorId: b, message: "inbox", requestId: "mail" };
+    await choose(mail.threadId, "deepseek");
     await call("session.send", mail);
     await wait(() => writes().some(([, kind]) => kind === "inbox"), "inbox dispatch");
     await call("session.send", mail);
-    await wait(() => writes().some(([, kind]) => kind === "schedule"), "schedule");
-    for (const action of ["inbox", "schedule"]) assert.deepEqual(writes().filter(([, k]) => k === action).map(([p]) => p), ["codex"]);
+    assert.deepEqual(writes().filter(([, k]) => k === "inbox").map(([p]) => p), ["deepseek"]);
+
+    const miles = await create("Miles", "antigravity");
+    await assert.rejects(send({ threadId: miles }, "quota", "quota"), /quota_exceeded/);
+    const colleague = requestId => call("session.send", { ...mail, threadId: miles, requestId });
+    const inbox = async id => (await call("session.inbox", { threadId: id })).messages;
+    await colleague("first");
+    await colleague("second");
+    await send({ threadId: miles }, "human", "queued prompt");
+    const pendingIds = async () => (await inbox(miles)).filter(m => m.state === "pending").map(m => m.uid).sort();
+    await wait(async () => (await pendingIds()).length === 3, "three pending originals");
+    await assert.rejects(call("session.settings.update", { ...await route(miles, "codex"), settings: { model: "bad" } }), /unknown model/);
+    assert.deepEqual(await pendingIds(), ["first", "human", "second"]);
+    await choose(miles, "codex");
+    const deliveries = () => writes().filter(([, k, id]) => k === "inbox" && id === miles);
+    await wait(() => deliveries().length >= 3, "backlog migrated");
+    await colleague("first");
+    assert.equal((await snapshot(miles)).runtimeProvider, "codex");
+    const migrated = await route(miles, "codex");
+    await send(migrated, "human", "queued prompt");
+    await assert.rejects(send(migrated, "human", "changed payload"), /conflict/i);
+    assert(!writes().some(([, kind, id]) => id === miles && kind === "send"));
+    assert.deepEqual(deliveries().map(([p,,, uid]) => p + "/" + uid).sort(), ["codex/first", "codex/human", "codex/second"]);
+    for (const [requestId, state] of [["held-mail", "sending"], ["lost-mail", "uncertain"], ["native-mail", "queued"]]) {
+      const threadId = await create(requestId, "codex");
+      const submit = () => call("session.send", { ...mail, threadId, requestId });
+      await submit();
+      await wait(async () => (await inbox(threadId)).some(m => m.state === state), state);
+      await assert.rejects(choose(threadId, "antigravity"), /Finish/);
+      await submit();
+      assert.equal(writes().filter(row => row[3] === requestId).length, 1);
+      if (state === "sending") fs.writeFileSync(log + ".release", "ok");
+    }
     const target = await route(a, "deepseek");
     await assert.rejects(send(target, "prevent", "prevent"), /prevented/);
     assert.equal((await snapshot(a)).runtimeProvider, "codex");
@@ -210,7 +260,7 @@ async function run() {
     assert.equal(row(a).runtimeHistory[0].runtimeProvider, "codex");
     assert.equal((await status()).providers.filter(p => p.ready).length, 3);
     assert.deepEqual(writes().filter(([, k]) => k === "close").map(([p]) => p), ["deepseek", "deepseek"]);
-    console.log("PASS concurrent turns, drain/retry, per-provider defaults, stale input, capabilities, queue/schedule ownership, rollback and replay");
+    console.log("PASS concurrent turns, drain/retry, per-provider defaults, stale input, capabilities, 429 backlog migration, queue/schedule ownership, rollback and replay");
   } finally {
     client.close();
     if (gateway.exitCode === null) gateway.kill("SIGTERM");

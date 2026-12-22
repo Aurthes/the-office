@@ -124,7 +124,7 @@ export function ExistingSessionPanel({ client, threadId, active = true, onReturn
   const characterOpen = characterMode !== "chat";
   const [data, setData] = useState<SessionInspection | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
-  const [inboxPending, setInboxPending] = useState(false);
+  const [inboxBlocksSwitch, setInboxBlocksSwitch] = useState(false);
   const [inboxOwned, setInboxOwned] = useState<{ threadId: string; ids: ReadonlySet<string> }>({ threadId, ids: EMPTY_ID_SET });
   const messagesRef = useRef(messages);
   const owner = useRef(threadId);
@@ -534,7 +534,7 @@ export function ExistingSessionPanel({ client, threadId, active = true, onReturn
       })}
       <SessionVoiceHistory messages={messages} currentBoundaryId={voice?.threadId === threadId && voice.visible ? voice.boundaryId : null} currentCallId={voice?.threadId === threadId && voice.visible ? voice.nativeCallId : null} />
       <SessionTranscript runtimeLabel={runtimeLabel} onRunShell={active && connected && data?.id === threadId && data.terminalAvailable ? runShell : undefined} messages={transcriptMessages} activeTurnId={activeTurnId} recoveryStatus={recoveryStatus} workActivity={workActivity} onForkFrom={onFork && nativeTools ? lastTurnId => onFork(undefined, lastTurnId) : undefined} forkDisabled={forkDisabled || !data?.controlsAvailable} />
-      {data?.capabilities?.queue !== false ? <SessionInbox key={threadId} client={client} threadId={threadId} nativeClientIds={nativeClientIds} onOwnedIds={onInboxOwnedIds} onPendingChange={setInboxPending} /> : null}
+      {data?.capabilities?.queue !== false ? <SessionInbox key={threadId} client={client} threadId={threadId} nativeClientIds={nativeClientIds} onOwnedIds={onInboxOwnedIds} onSwitchBlockedChange={setInboxBlocksSwitch} /> : null}
       </div>
     </div>
     {showLatest ? <button aria-label={t("Go to latest message")} onClick={() => {
@@ -543,7 +543,7 @@ export function ExistingSessionPanel({ client, threadId, active = true, onReturn
     }} className="absolute bottom-3 left-1/2 z-10 min-h-10 -translate-x-1/2 rounded-full border border-white/20 bg-[#243346] px-4 text-xs text-white shadow-xl hover:bg-[#30445c]">{t("↓ Latest messages")}</button> : null}
     </div>
     {data?.runtime === "office" && nativeTools ? <OfficeCodexAccount client={client} quiet /> : null}
-    {data?.id === threadId && (data.runtime === "office" || data.controlsAvailable) ? <SessionControls key={threadId} inboxPending={inboxPending} active={active && !messageTarget} client={client} threadId={threadId} runtimeLabel={data.runtimeLabel} settingsTarget={settingsTarget} connected={connected} canRefresh={canRefresh} onItems={onLiveItems} onHistorySync={onHistorySync} onHistoryReset={onHistoryReset} onActiveTurnChange={setActiveTurnId} onRecoveryChange={setRecoveryStatus} onWorkActivityChange={setWorkActivity} onSendState={onSendState} refreshIntent={nextIntent} onRefreshIntentConsumed={() => setNextTopic(null)} voice={voice} onOpenThread={onOpenThread} onFork={onFork} onRenamed={name => { setData(previous => previous ? { ...previous, name } : previous); onSessionRenamed?.(name); }} /> : data?.id === threadId && settingsTarget ? <div className="border-t border-white/10 p-3"><SessionSettings client={client} threadId={threadId} target={settingsTarget} connected={connected} disabled={!connected} active={false} /></div> : null}
+    {data?.id === threadId && (data.runtime === "office" || data.controlsAvailable) ? <SessionControls key={threadId} inboxBlocksSwitch={inboxBlocksSwitch} active={active && !messageTarget} client={client} threadId={threadId} runtimeLabel={data.runtimeLabel} settingsTarget={settingsTarget} connected={connected} canRefresh={canRefresh} onItems={onLiveItems} onHistorySync={onHistorySync} onHistoryReset={onHistoryReset} onActiveTurnChange={setActiveTurnId} onRecoveryChange={setRecoveryStatus} onWorkActivityChange={setWorkActivity} onSendState={onSendState} refreshIntent={nextIntent} onRefreshIntentConsumed={() => setNextTopic(null)} voice={voice} onOpenThread={onOpenThread} onFork={onFork} onRenamed={name => { setData(previous => previous ? { ...previous, name } : previous); onSessionRenamed?.(name); }} /> : data?.id === threadId && settingsTarget ? <div className="border-t border-white/10 p-3"><SessionSettings client={client} threadId={threadId} target={settingsTarget} connected={connected} disabled={!connected} active={false} /></div> : null}
     </div>
     {workspaceOpen ? <SessionListDivider pane="workspace" /> : null}
     {workspaceOpen ? <SessionWorkspace commandRequest={commandRequest} viewRequest={workspaceView} libraryRequest={libraryRequest} key={`${gateway}:${threadId}`} noteAgents={noteAgents} gateway={gateway} connected={connected} library={<SessionLibrary threadId={threadId} organization={organization} gateway={gateway} />} toolbox={<SessionToolbox gateway={gateway} threadId={threadId} organization={organization} />} taskProgress={taskProgress} progressRequest={progressRequest} active={active && !messageTarget} client={client} threadId={threadId} asset={previewAsset} terminalAvailable={data?.terminalAvailable ?? false} nativeViews={nativeTools}

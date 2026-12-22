@@ -47,9 +47,9 @@ const attachmentDrafts = new Map<string, Upload[]>();
 type TurnEdit = { token: string; turnId: string; inputCount: number; originalText: string; originalUploads: Upload[]; outcome?: string };
 const turnEditDrafts = new Map<string, TurnEdit>();
 
-export function SessionControls({ client, threadId, runtimeLabel, settingsTarget, inboxPending, connected: gatewayConnected, canRefresh = false, active = true, onItems, onHistorySync, onHistoryReset, onActiveTurnChange, onRecoveryChange, onWorkActivityChange, onTokenUsageChange, onSendState, voice: sharedVoice, onOpenThread, onRenamed, onFork, refreshIntent, onRefreshIntentConsumed }: {
+export function SessionControls({ client, threadId, runtimeLabel, settingsTarget, inboxBlocksSwitch, connected: gatewayConnected, canRefresh = false, active = true, onItems, onHistorySync, onHistoryReset, onActiveTurnChange, onRecoveryChange, onWorkActivityChange, onTokenUsageChange, onSendState, voice: sharedVoice, onOpenThread, onRenamed, onFork, refreshIntent, onRefreshIntentConsumed }: {
   client: SessionClient;
-  inboxPending?: boolean;
+  inboxBlocksSwitch?: boolean;
   active?: boolean; runtimeLabel?: string; settingsTarget?: SettingsTarget; connected?: boolean; canRefresh?: boolean;
   refreshIntent?: RefreshIntent;
   onRefreshIntentConsumed?: () => void;
@@ -225,7 +225,7 @@ export function SessionControls({ client, threadId, runtimeLabel, settingsTarget
   const switchReason = voice.status !== "off" || dictation.busy ? "Finish voice input before switching backends."
     : state?.approvalCount || state?.approvals.length || state?.questions?.length ? "Resolve pending requests before switching backends."
     : state?.activeTurnId || state?.retryAt || state?.retrying ? "Wait for the current turn before switching backends."
-    : inboxPending || state?.userSends?.count || state?.userSends?.queuedCount || state?.userSends?.unavailable ? "Resolve queued inputs before switching backends."
+    : inboxBlocksSwitch || state?.userSends?.count || state?.userSends?.queuedCount || state?.userSends?.unavailable ? "Resolve queued inputs before switching backends."
     : edit ? "Finish editing before switching backends." : undefined;
   const incompatible = uploads.some(file => state?.features?.attachments === false ||
     state?.features?.attachmentTypes?.every(ext => !file.name.toLowerCase().endsWith(ext.toLowerCase())))
@@ -523,7 +523,7 @@ export function SessionControls({ client, threadId, runtimeLabel, settingsTarget
       {state?.tokenUsage ? <SessionContextUsage usage={state.tokenUsage} client={client} threadId={threadId} canRefresh={canRefresh} disabled={!state?.connected} /> : null}
     </SessionSettings> : null}
     {handoff && target ? <p role="status" className="mb-2 text-amber-100">
-      {t("Your next send will share up to 24 recent messages (12,000 bytes of text) with {backend}. Earlier history stays read-only. Commands and voice are unavailable until then.", { backend: providerLabel(target.provider) })}
+      {t("The next message, including any pending inbox message, will share up to 24 recent messages (12,000 bytes of text) with {backend}. Earlier history stays read-only. Commands and voice are unavailable until then.", { backend: providerLabel(target.provider) })}
     </p> : null}
     {offline ? <p role="alert" className="mb-2 text-amber-100">{t("Backend not ready")}</p> : null}
     {incompatible ? <p role="alert" className="mb-2 text-amber-100">{t("This model cannot use all attachments or references. Remove them or switch models to send.")}</p> : null}

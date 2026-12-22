@@ -12,13 +12,13 @@ it('shows received input while Stop remains untouched; event ACK bridges native 
    return {recipient:'target',messages:accepted?[]:[{uid:'original',message:'Important message',state:'pending',sender:{name:'Head'},lastWait:{reasons:['stopped']}}],settled:accepted?[{uid:'original',state:'sent',batchId:'batch'}]:[]};
  });
  const client={call,onEvent:(fn:typeof listener)=>{listener=fn;return ()=>{};}};
- const onPendingChange = vi.fn();
- const view=render(React.createElement(SessionInbox,{client,threadId:'target',nativeClientIds:[],onPendingChange}));
+ const onSwitchBlockedChange = vi.fn();
+ const view=render(React.createElement(SessionInbox,{client,threadId:'target',nativeClientIds:[],onSwitchBlockedChange}));
  await screen.findByText('Important message');expect(screen.getByText('Not yet submitted to the model')).toBeVisible();
- expect(onPendingChange).toHaveBeenLastCalledWith(true);
+ expect(onSwitchBlockedChange).toHaveBeenLastCalledWith(false);
  accepted=true;await act(async()=>listener?.({event:'office.delivery',payload:{recipientId:'target'}}));
  await screen.findByText('Native turn accepted');
- expect(onPendingChange).toHaveBeenLastCalledWith(false);
+ expect(onSwitchBlockedChange).toHaveBeenLastCalledWith(false);
  expect(screen.getByText('Important message')).toBeVisible();
  view.rerender(React.createElement(SessionInbox,{client,threadId:'target',nativeClientIds:['batch']}));
  expect(screen.queryByText('Important message')).toBeNull();expect(call.mock.calls.every(([method])=>method==='session.inbox')).toBe(true);
@@ -101,6 +101,14 @@ it('keeps the first page ACK while loading another page',async()=>{
  const {fireEvent}=await import('@testing-library/react');fireEvent.click(screen.getByText('Load earlier received messages'));
  await screen.findByText('Older input');accepted=true;await act(async()=>listener?.({event:'office.delivery',payload:{recipientId:'target'}}));
  await screen.findByText('Native turn accepted');expect(screen.getByText('Newest input')).toBeVisible();
+});
+
+it.each(['queued', 'sending', 'uncertain'])('blocks switching for %s inbox input', async state => {
+ const onSwitchBlockedChange = vi.fn();
+ const call = vi.fn(async () => ({recipient:'target',messages:[{uid:'input',message:'Claimed input',state}]}));
+ render(React.createElement(SessionInbox,{client:{call},threadId:'target',nativeClientIds:[],onSwitchBlockedChange}));
+ await screen.findByText('Claimed input');
+ expect(onSwitchBlockedChange).toHaveBeenLastCalledWith(true);
 });
 
 it('distinguishes native queued from an accepted turn without submitting input',async()=>{

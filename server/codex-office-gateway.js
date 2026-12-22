@@ -248,7 +248,7 @@ function publishRuntimeFact(fact) {
 // The adapter samples task identity at dispatch, before awaiting its reply.
 const taskScope = id => todos.context(id);
 function openSelectedRuntime(provider) {
-  if (createRuntime) return createRuntime({ publish: publishRuntimeFact, taskScope, provider, replyContext });
+  if (createRuntime) return createRuntime({ publish: publishRuntimeFact, taskScope, provider, replyContext, queueUser: input => delivery.enqueue(input) });
   if (usesLocalJournal(provider)) {
     const SessionRuntime = provider === "deepseek" ? require("./deepseek-session-runtime").DeepSeekSessionRuntime
       : require("./antigravity-session-runtime").AntigravitySessionRuntime;
@@ -318,12 +318,20 @@ const runtime = new OfficeSessionRuntime(store, selectedBackend, openSelectedRun
   blockRetire: id => id === "codex" && Boolean(voice?.active || refresh?.fences.size),
   drainError: (id, error) => console.warn(`Office ${id} drain reconciliation:`, error.message),
   // Codex settings writes acquire one store mutation token before calling their guard.
-  unsettled: (id, updatingCodex) => voice?.active?.threadId === id || store.pendingQuestions(id).length ||
-    delivery?.pending(id).length || store.nativeQueueOutstanding(id) || userSends.blocked(id) || refresh?.held(id) ||
+  unsettled: (id, updatingCodex, dispatchId) => voice?.active?.threadId === id || store.pendingQuestions(id).length ||
+    store.nativeQueueOutstanding(id) || userSends.blocked(id) || refresh?.held(id) ||
     (store.mutableOperations.get(id)?.size ?? 0) > (updatingCodex ? 1 : 0) ||
-    Object.values(delivery?.data.batches || {}).some(entry => entry.recipient === id && ["sending", "uncertain", "queued"].includes(entry.state)),
+    delivery?.hasNativeInput(id, dispatchId),
   userReceipt: (id, requestId, message, attachments, options) => {
     if (!options.userSend || options.bufferContinuation) return null;
+    // A queued human original keeps its ID even after the native binding changes.
+    if (delivery.receiptFor(id, requestId)) {
+      if (options.references?.length || options.userSend.sourcePurpose) throw Object.assign(new Error("Operation ID conflict"), { code: "USER_SEND_CONFLICT" });
+      const saved = delivery.enqueue({ recipient: id, requestId, message, attachments, sender: { source: "user", name: "You" } });
+      return saved.deliveryState === "sent" && saved.turnId
+        ? { status: "submitted", turnId: saved.turnId }
+        : { status: "queued", journalId: saved.deliveryId };
+    }
     const receipt = userSends.check(id, requestId, { message, attachments: attachments || [],
       references: options.references || [], sourcePurpose: options.userSend.sourcePurpose ?? null });
     if (!receipt || receipt.queuedFor && options.userSend.queuedFor === receipt.queuedFor) return null;
@@ -334,7 +342,11 @@ const runtime = new OfficeSessionRuntime(store, selectedBackend, openSelectedRun
     coldCodexHistory(nativeHome, value, limit) : coldAntigravityHistory(directory, id, value, limit),
   prepare: (provider, id, epoch) => { if (provider === "codex") controls.refreshed(id, epoch); },
   rollback: (id, provider, epoch) => { if (provider === "codex") controls.refreshed(id, epoch); stream?.changed(id); },
-  committed: (id, historyEpoch) => { broadcast("session.historyReset", { threadId: id, historyEpoch }); stream?.changed(id); changed(); },
+  committed: (id, historyEpoch) => {
+    broadcast("session.historyReset", { threadId: id, historyEpoch }); stream?.changed(id); changed();
+    // Only the first original could claim the handoff. Wake the rest once it settles.
+    if (delivery.pending(id).length) setImmediate(() => delivery.notify(id));
+  },
 });
 store.runtimeWrite = (id, permit) => runtime.assertProvider("codex", id, permit);
 store.runtimeVersion = () => native?.identity?.version;
@@ -654,7 +666,9 @@ controls.options.cancelRefresh = id => refresh.cancel(id);
 controls.options.refreshSettled = (id, requestId) => refresh.settleTrigger(id, requestId);
 // Agent messages retain the current conversation. Refresh is an explicit control.
 delivery.dispatchReady = (id, source) => {
-  if (!runtime.readyForInput(id)) return false;
+  const provider = runtime.inputProvider(id);
+  if (!runtime.readyForInput(id, provider) || runtime.editing.has(id)) return false;
+  if (provider !== runtime.providerOf(id)) return !delivery.hasNativeInput(id) && !runtime.busy(runtime.forId(id), id);
   if (!runtime.capabilities(id).queueWhenIdle) return true;
   const state = runtime.state(id);
   const steer = company.shouldSteerDelivery(source?.sender, id);
@@ -662,7 +676,7 @@ delivery.dispatchReady = (id, source) => {
   // needs an idle session with no other delivery in flight.
   return !state.retrying && !state.waitingForInput && (steer || (!state.busy && !delivery.isSending(id)));
 };
-delivery.dispatchAllowed = (id, originalId) => runtime.capabilities(id).queue && !runtime.state(id).stopped &&
+delivery.dispatchAllowed = (id, originalId) => runtime.capabilities(id, runtime.inputProvider(id)).queue && !runtime.state(id).stopped &&
   (bufferRefresh.active.get(id)?.deliveryUID ? originalId === bufferRefresh.active.get(id).deliveryUID : !refresh.held(id)) &&
   (!store.get(id).refreshNextRequest || store.get(id).refreshNextRequest.id === originalId && !store.get(id).refreshNextRequest.dispatchRequestId);
 const taskHandoffRefresh = createTaskHandoffRefresh({
@@ -1028,6 +1042,7 @@ const methods = {
     if (voice.active?.threadId === p.threadId) throw new Error("End the voice call before changing settings");
     try {
       const result = await runtime.updateSettings(p, target, guard);
+      if (delivery.pending(p.threadId).length) setImmediate(() => delivery.notify(p.threadId));
       stream.changed(p.threadId);
       return { ...result, ...sessionRoute(p.threadId) };
     }

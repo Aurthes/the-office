@@ -423,8 +423,9 @@ class OfficeDelivery {
   isSending(recipient) {
     return Object.values(this.data.batches).some(row => row.recipient === recipient && row.state === "sending");
   }
-  hasNativeInput(recipient) {
-    return Object.values(this.data.batches).some(row => row.recipient === recipient && ["queued", "sending", "uncertain"].includes(row.state));
+  hasNativeInput(recipient, ownDispatchId) {
+    return Object.values(this.data.batches).some(row => row.recipient === recipient &&
+      (row.state === "sending" ? !ownDispatchId || row.id !== ownDispatchId : ["queued", "uncertain"].includes(row.state)));
   }
   async flush() {
     const recipients = new Set([...this.sources(), ...Object.values(this.data.messages), ...Object.values(this.data.batches)].map(row => row.recipient));

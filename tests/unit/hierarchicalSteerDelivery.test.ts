@@ -171,6 +171,14 @@ describe("CodexSessionControls agent steer", () => {
   };
 
   const rejected = () => Object.assign(new Error("no active turn to steer"), { code: -32600 });
+  it("keeps a queued human original unsent if Codex cannot resolve its attachment", async () => {
+    const { controls, enqueueCalls } = createControls({ activeTurnId: null });
+    const originals = [{ uid: "queued-user", sourceKind: "human", payload: { message: "read this", attachments: ["invalid"] } }];
+    await expect(controls.enqueue("worker-1", "read this", "delivery-user", null, originals))
+      .rejects.toMatchObject({ nativeDispatchPrevented: true });
+    expect(enqueueCalls).toHaveLength(0);
+  });
+
   const deliver = (controls: InstanceType<typeof CodexSessionControls>) => controls.enqueue(
     "worker-1", "Report", "delivery-race", null,
     [{ uid: "original", sourceKind: "agent", senderId: "peer" }], () => {}, { steer: true },

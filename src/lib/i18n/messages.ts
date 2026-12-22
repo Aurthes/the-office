@@ -2338,7 +2338,7 @@ export const ZH_CN: Record<string, string> = {
   "Wait for the current turn before switching backends.": "请等当前回合结束后再切换后端。",
   "Resolve queued inputs before switching backends.": "请先处理排队中的消息，再切换后端。",
   "Finish editing before switching backends.": "请先结束编辑，再切换后端。",
-  "Your next send will share up to 24 recent messages (12,000 bytes of text) with {backend}. Earlier history stays read-only. Commands and voice are unavailable until then.": "下次发送时，{backend} 会收到最近最多 24 条消息（正文合计不超过 12,000 字节）。此前的历史记录保留为只读。发送前暂时无法使用命令和语音。",
+  "The next message, including any pending inbox message, will share up to 24 recent messages (12,000 bytes of text) with {backend}. Earlier history stays read-only. Commands and voice are unavailable until then.": "下一条消息（含收件箱待发消息）投递时，{backend} 会收到最近最多 24 条消息（正文合计不超过 12,000 字节）。此前的历史记录保留为只读。发送前暂时无法使用命令和语音。",
   "This model cannot use all attachments or references. Remove them or switch models to send.": "当前模型不支持部分附件或引用。请移除不支持的内容或切换模型后再发送。",
   "Backend not ready": "后端尚未就绪",
   "Loading options…": "正在读取选项…",
