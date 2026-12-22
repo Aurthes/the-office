@@ -333,6 +333,8 @@ export const ZH_CN: Record<string, string> = {
   "Current work not recorded": "当前工作未记录",
   "Execution not recorded": "执行未记录",
   "Not started": "未开始",
+  "Interactive backtest": "交互回测",
+  "Opens in this tab": "在当前页面打开",
   "Maker markout": "Maker 成交 Markout",
   "P50 line · P25–P75 / P5–P95 sample distribution bands": "P50 中位线 · P25–P75 / P5–P95 样本分布带",
   "Horizon": "观察期限",

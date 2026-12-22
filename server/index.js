@@ -8,6 +8,7 @@ const { allowsLibraryAccess } = require("./office-library-access");
 const { createInstallAssets } = require("./install-assets");
 const { createAccessGate } = require("./access-gate");
 const { createAccountMonitorProxy } = require("./account-monitor-proxy");
+const { createMmBacktestProxy } = require("./mm-backtest-proxy");
 const { createMmPnlProxy } = require("./mm-pnl-proxy");
 const { createGatewayProxy } = require("./gateway-proxy");
 const { assertPublicHostAllowed, resolveHosts } = require("./network-policy");
@@ -112,6 +113,8 @@ async function main() {
   });
   const accountMonitor = createAccountMonitorProxy(process.env.CLAW3D_ACCOUNT_MONITOR_URL);
   const mmPnl = createMmPnlProxy();
+  // Backtest controls are only available behind the authenticated web proxy.
+  const mmBacktest = process.env.NEXT_PUBLIC_CLAW3D_WEB_ACCESS === "1" ? createMmBacktestProxy() : null;
   const installAssets = createInstallAssets();
   const departmentLibrary = createDepartmentLibrary();
   const backendUpdates = process.env.CLAW3D_CODEX_GATEWAY === "1" ? createBackendUpdates() : () => false;
@@ -164,6 +167,7 @@ async function main() {
     if (installAssets(req, res)) return;
     if (accountMonitor(req, res)) return;
     if (mmPnl(req, res)) return;
+    if (mmBacktest?.(req, res)) return;
     handle(req, res);
   };
   const createServer = () => useHttps ? https.createServer(httpsCert, handleHttp) : http.createServer(handleHttp);

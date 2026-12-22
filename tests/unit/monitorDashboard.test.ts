@@ -142,3 +142,15 @@ it("shows all five filesystem blocks by default, retaining unknown paths and a s
   expect(unknown.textContent).toContain("— / —"); expect(unknown.textContent).not.toContain("0%");
   expect(within(document.querySelector(".monitor-disk-column") as HTMLElement).getAllByRole("button")).toHaveLength(1);
 });
+
+it("offers the interactive backtest in the authenticated web dashboard", async () => {
+  vi.stubEnv("NEXT_PUBLIC_CLAW3D_WEB_ACCESS", "1");
+  try {
+    render(createElement(MonitorDashboard, { open: true, onClose: vi.fn() }));
+    await screen.findByRole("button", { name: "Open monitor: Grafana" });
+    const tile = screen.getByRole("button", { name: "Open monitor: Interactive backtest" });
+    expect(within(tile).getByText("Opens in this tab")).toBeInTheDocument();
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});

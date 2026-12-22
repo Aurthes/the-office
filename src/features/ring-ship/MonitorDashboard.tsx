@@ -52,6 +52,7 @@ export function MonitorDashboard({ open, onClose }: { open: boolean; onClose: ()
   }, [open]);
   const configure = () => { setDraft(links.map(link => ({ ...link }))); setError(""); setView("configure"); };
   const launch = (link: MonitorLink) => {
+    if (link.url === "/mm-backtest/") { window.location.assign(link.url); return; }
     if (embedsMarkout(link)) { setEmbedded(link); setView("maker-markout"); setError(""); return; }
     if (embedsFillProbability(link)) { setEmbedded(link); setView("fill-probability"); setError(""); return; }
     if (embedsCapacity(link)) { setEmbedded(link); setView("capacity"); setError(""); return; }
@@ -72,6 +73,9 @@ export function MonitorDashboard({ open, onClose }: { open: boolean; onClose: ()
   const back = () => { setEmbedded(null); setView("hub"); setError(""); };
   const close = () => { back(); onClose(); };
   const monitors: MonitorLink[] = [...links];
+  if (process.env.NEXT_PUBLIC_CLAW3D_WEB_ACCESS === "1" && !links.some(link => link.url === "/mm-backtest/")) {
+    monitors.push({ id: "builtin:mm-backtest", label: t("Interactive backtest"), url: "/mm-backtest/", visual: "chart" });
+  }
   if (!links.some(embedsCapacity)) monitors.push({ id: "builtin:capacity", label: t("Order capacity"), url: "/rate-limit-capacity/", visual: "chart" });
   if (!links.some(embedsFillProbability)) monitors.push({ id: "builtin:fill-probability", label: t("Fill probability"), url: "/fill-probability/", visual: "chart" });
   if (!links.some(embedsMarkout)) monitors.push({ id: "builtin:maker-markout", label: t("Maker markout"), url: "/maker-markout/", visual: "chart" });
@@ -92,7 +96,7 @@ export function MonitorDashboard({ open, onClose }: { open: boolean; onClose: ()
           <div className="monitor-tiles">
             {monitors.map(link => <button key={link.id} type="button" className="monitor-tile" onClick={() => launch(link)} aria-label={t("Open monitor: {name}", { name: link.label })}>
               <div className="monitor-tile-graphic" data-visual={link.visual}><div className="monitor-window-bar"><i /><i /><i /><span>{link.id === "grafana" ? t("Strategy performance") : t("Dashboard")}</span><small>{t("Illustration")}</small></div><MonitorIllustration visual={link.visual} /></div>
-              <div className="monitor-tile-caption"><div><h3>{link.label}</h3><p>{t(embedsMonitor(link) ? "Opens inside this console" : "Opens in a reusable browser tab")}</p></div>{embedsMonitor(link) ? <Monitor size={21} /> : <ArrowUpRight size={21} />}</div>
+              <div className="monitor-tile-caption"><div><h3>{link.label}</h3><p>{t(link.url === "/mm-backtest/" ? "Opens in this tab" : embedsMonitor(link) ? "Opens inside this console" : "Opens in a reusable browser tab")}</p></div>{embedsMonitor(link) ? <Monitor size={21} /> : <ArrowUpRight size={21} />}</div>
             </button>)}
             <button className="monitor-add-tile" type="button" onClick={configure} disabled={loading}><Plus size={22} /><span>{t("Add a monitor")}</span><small>{t("Connect another dashboard")}</small></button>
           </div>
