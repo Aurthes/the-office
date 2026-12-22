@@ -776,10 +776,11 @@ describe("T1076 create phase id rejection, phase revision drift tolerance, and s
     expect(startedP2.phases[1].status).toBe("running");
 
     // Starting already-running P2 with stale revision fails with structured TODO_REVISION_CONFLICT.
-    let err: { code?: string; current?: Record<string, unknown> } | undefined;
+    type RevisionConflict = { code?: string; current?: Record<string, unknown> };
+    let err: RevisionConflict | undefined;
     try {
       f.todos.change({ id: task.id, revision: rev1, actorId: "bob", phaseId: p2 }, "start");
-    } catch (e) { err = e as typeof err; }
+    } catch (e) { err = e as RevisionConflict; }
     expect(err?.code).toBe("TODO_REVISION_CONFLICT");
     expect(err?.current).toMatchObject({ id: task.id, revision: startedP2.revision, phaseId: p2, phaseStatus: "running", timing: true });
 
@@ -794,7 +795,7 @@ describe("T1076 create phase id rejection, phase revision drift tolerance, and s
     err = undefined;
     try {
       f.todos.change({ id: task.id, revision: resumedP2.revision + 5, actorId: "alice", phaseId: p1 }, "start");
-    } catch (e) { err = e as typeof err; }
+    } catch (e) { err = e as RevisionConflict; }
     expect(err?.code).toBe("TODO_REVISION_CONFLICT");
     expect(err?.current).toMatchObject({ revision: resumedP2.revision, phaseId: p1, phaseStatus: "queued" });
 
@@ -803,7 +804,7 @@ describe("T1076 create phase id rejection, phase revision drift tolerance, and s
     err = undefined;
     try {
       f.todos.change({ id: task.id, revision: rev1, actorId: "alice", phaseId: p1 }, "start");
-    } catch (e) { err = e as typeof err; }
+    } catch (e) { err = e as RevisionConflict; }
     expect(err?.code).toBe("TODO_REVISION_CONFLICT");
     expect(err?.current).toMatchObject({ archived: true, phaseId: p1 });
   });
