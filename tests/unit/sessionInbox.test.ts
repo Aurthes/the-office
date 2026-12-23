@@ -24,9 +24,9 @@ it('shows received input while Stop remains untouched; event ACK bridges native 
  expect(screen.queryByText('Important message')).toBeNull();expect(call.mock.calls.every(([method])=>method==='session.inbox')).toBe(true);
 });
 
-it('keeps a matched receipt hidden when a transcript reload omits its native item', async () => {
+it.each([true, false])('deduplicates across history resets with a confirmed native turn = %s', async confirmed => {
  const threadId = 'target';
- const receipt = {uid: 'original', message: 'Earlier agent input', state: 'pending'};
+ const receipt = {uid: 'original', message: 'Earlier agent input', state: 'pending', sender: {source: 'agent'}};
  const nativeItem = {id: 'native', role: 'user', content: receipt.message, clientId: 'batch'};
  let accepted = false;
  let historyEpoch = 'initial';
@@ -40,10 +40,10 @@ it('keeps a matched receipt hidden when a transcript reload omits its native ite
   },
   async call(method: string, params: unknown) {
    if (method === 'session.inspect') return {id: threadId, name: 'Target', status: 'idle'};
-   if (method === 'session.history') return {threadId, historyEpoch, messages: history, nextCursor: null};
+   if (method === 'session.history') return {threadId, historyEpoch, messages: history, nextCursor: confirmed && historyEpoch === 'initial' ? 'older' : null};
    if (method === 'session.inbox') {
     const {known} = params as {known: string[]};
-    const settled = accepted && known.includes(receipt.uid) ? [{uid: receipt.uid, state: 'sent', batchId: 'batch'}] : [];
+    const settled = accepted && known.includes(receipt.uid) ? [{uid: receipt.uid, state: 'sent', batchId: 'batch', result: confirmed ? {turnId: 'first-turn'} : undefined}] : [];
     return {recipient: threadId, messages: accepted ? [] : [receipt], settled};
    }
    return {};
@@ -63,8 +63,15 @@ it('keeps a matched receipt hidden when a transcript reload omits its native ite
  expect(await screen.findByText('Not yet submitted to the model')).toBeVisible();
  accepted = true;
  await emit('office.delivery', {recipientId: threadId});
- expect(screen.getByText('Native turn accepted')).toBeVisible();
- expect(screen.getByText(receipt.message)).toBeVisible();
+ if (confirmed) {
+  // The first user item is on an older page that has never been loaded.
+  expect(screen.getByText('Initial transcript')).toBeVisible();
+  expect(screen.queryByLabelText('Received messages')).toBeNull();
+  expect(screen.queryByText(receipt.message)).toBeNull();
+ } else {
+  expect(screen.getByText('Native turn accepted')).toBeVisible();
+  expect(screen.getByText(receipt.message)).toBeVisible();
+ }
 
  await reload('with-native-item', [nativeItem]);
  expect(screen.getByText(receipt.message)).toBeVisible();

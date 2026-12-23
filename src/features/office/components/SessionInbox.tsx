@@ -16,7 +16,7 @@ type InboxMessage = {
   lastWait?: { reasons: string[] };
   error?: string;
 };
-type InboxPage = { settled?: { uid: string; state: string; batchId?: string }[]; recipient: string; messages: InboxMessage[]; nextCursor?: string | null };
+type InboxPage = { settled?: { uid: string; state: string; batchId?: string; result?: { turnId?: string } }[]; recipient: string; messages: InboxMessage[]; nextCursor?: string | null };
 
 const DELIVERY_BATCH_ID_RE = /^delivery-[0-9a-f-]{36}$/;
 
@@ -92,7 +92,10 @@ export function SessionInbox({ client, threadId, nativeClientIds, onOwnedIds, on
         if (!stopped && result.recipient === threadId) {
           const accepted = (result.settled || []).flatMap(receipt => {
             const previous = known.current.find(message => message.uid === receipt.uid);
-            return previous ? [{ ...previous, ...receipt }] : [];
+            if (!previous) return [];
+            // A confirmed agent turn can already be on an older page or in a retired conversation.
+            if (previous.sender?.source !== "user" && receipt.state === "sent" && receipt.result?.turnId) return [];
+            return [{ ...previous, ...receipt }];
           });
           const seen = new Set(result.messages.map(message => message.uid));
           result.messages = [...result.messages, ...accepted.filter(message => !seen.has(message.uid))];
