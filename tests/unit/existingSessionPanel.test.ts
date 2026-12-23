@@ -694,7 +694,7 @@ it("replaces live receipt state for the same message and reconciles only its exa
 
   await push(3, [{ ...input, status: "completed" }, { id: "turn-1:answer", turnId: "turn-1", role: "assistant", content: "MARKER" }]);
   expect(screen.getByText("MARKER")).toBeVisible();
-  expect(screen.getByText("Native accepted", { exact: true }).closest("article")).toHaveAttribute("data-message-id", input.id);
+  expect(screen.getByText("Processing started · Turn linked", { exact: true }).closest("article")).toHaveAttribute("data-message-id", input.id);
   expect(screen.queryByText("Waiting for receipt…")).toBeNull();
   expect(screen.getAllByText("Recall the marker", { exact: true })).toHaveLength(2); // Accepted input and independent rejection.
   expect(screen.getByText(/Explicit rejection/)).toBeVisible();

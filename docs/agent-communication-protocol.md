@@ -49,6 +49,11 @@
 
 ## 4. 投递与回执
 
+界面与 MCP 分开标记投递和委派。新增字段只用于展示，原有 state、status、deliveryState 和回执内容不变。
+
+- 直信返回的 `stage`、`delivery_status` 的 `deliveries[].stage` 和 `batches[].stage`、委派的 `delivery.stage` 表示投递。已保存待发（saved）→ 发送中待回执（sending）→ 已入队等待开始（queued）→ 已开始处理，即回合已关联（turn_linked）。不确定为 uncertain，已忽略为 dismissed。缺少回合 ID 的 sent 或原生 accepted 标为 unknown，可按 requestId 对照批次 deliveryIds。委派仅在请求和委派 ID 都匹配时才引用活动的回合 ID。
+- `todo_get` 的 `delegations[].stage` 和操作回执的 `handoffStage` 表示委派。working 表示已委派（assigned），对应执行人的活动回合经 execution 确认后显示执行中（executing）。review 表示已提交待验收（submitted），只有委派 accepted 表示上级已验收（manager_accepted）。撤回为 recalled，未知为 unknown。查已关闭委派需 includeHistory。提交后的投递可能指向经理。
+
 | 观察值 | 能证明什么 | 源码 |
 | --- | --- | --- |
 | 首次直信 `status=saved`、`deliveryState=pending` | Office 已持久保存，待派发。任务通知的原件在卡上 | `office-delivery.js:enqueue`、`office-delegation.js:deliverySources` |
@@ -120,5 +125,5 @@ v1 是本文档版本。Office 部门维护 `office-company.js:WORKFLOW, TASK_WO
 
 1. **身份冒用**。共享令牌缺少个人绑定。建议由网关将调用身份绑定到 Office 会话并校验 actorId（`office-todo-mcp.js:session_send`）。
 2. **重复操作或漏送**。任务操作缓存有限，原生入队响应丢失时无法保证恰好一次。建议持久保存关键操作结果并提供按原件 ID 精确核对的接口（`codex-office-store.js:once, enqueue`、`office-delivery.js:reconcile`）。
-3. **回执易误读**。原生 accepted 和委派 accepted 含义不同，适配器对忙时入队的支持也不同。建议分开显示入队、回合关联、执行和验收（`office-session-runtime.js:enqueue`、`office-delivery.js:observe`、`office-todos.js:changePhase`）。
+3. **回执分层已实施**。第 4 节列出双语界面和 MCP 的投递、执行、提交与验收标记。
 4. **寻址提示已实施，版本协商待定**。工具参数列出地址来源，直信和进度查询提供分类错误与候选地址，保留原英文错误文本。v1 仍无协商字段。

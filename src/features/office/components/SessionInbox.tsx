@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { deliveryLabel } from "@/lib/office/receiptLabels";
 import type { SessionClient } from "./SessionControls";
 import { SessionMarkdown } from "./SessionMarkdown";
 import { useUiText } from "@/lib/i18n/ui-language";
@@ -9,6 +10,7 @@ type InboxMessage = {
   message: string;
   sender?: { source?: string; id?: string; name?: string };
   state: string;
+  result?: { turnId?: string };
   timestamp?: number;
   taskId?: string;
   batchId?: string;
@@ -48,17 +50,8 @@ function messageMatchKeys(message: InboxMessage): string[] {
 }
 
 function inboxStatus(message: InboxMessage): { label: string; warn: boolean } {
-  if (message.sender?.source === "user") {
-    if (message.state === "pending" || message.state === "queued") return { label: "Queued", warn: false };
-    if (message.state === "sending") return { label: "Waiting for receipt…", warn: false };
-    if (message.state === "sent") return { label: "Native accepted · History not confirmed", warn: false };
-    return { label: "Model receipt not confirmed · Do not resend", warn: true };
-  }
-  if (message.state === "pending") return { label: "Not yet submitted to the model", warn: true };
-  if (message.state === "sending") return { label: "Waiting for receipt…", warn: false };
-  if (message.state === "queued") return { label: "Queued in Codex · Waiting to start", warn: true };
-  if (message.state === "sent") return { label: "Native turn accepted", warn: true };
-  return { label: "Model receipt not confirmed · Do not resend", warn: true };
+  const warn = message.state === "uncertain" || (message.sender?.source !== "user" && message.state !== "sending");
+  return { label: deliveryLabel(message), warn };
 }
 
 // Reception is a read-only projection of the existing durable inbox. Loading it
@@ -166,7 +159,7 @@ export function SessionInbox({ client, threadId, nativeClientIds, onOwnedIds, on
       const dismissing = Boolean(dismissBatchId && dismissingBatches.has(dismissBatchId));
       const detailError = typeof message.error === "string" && message.error.trim() ? message.error.trim() : null;
       return <article key={message.uid} data-inbox-uid={message.uid} className="session-user-message">
-        {!human ? <p className="mb-1 text-xs text-white/65">{message.sender?.name || t("Colleague")} · {t("Received in this conversation")}</p> : null}
+        {!human ? <p className="mb-1 text-xs text-white/65">{message.sender?.name || t("Colleague")} · {t("Conversation inbox")}</p> : null}
         <SessionMarkdown content={message.message} user />
         <div className="mt-1 flex flex-wrap items-center justify-between gap-2">
           <p role="status" className={`text-xs ${status.warn ? "text-amber-200" : "text-white/55"}`}>{t(status.label)}</p>

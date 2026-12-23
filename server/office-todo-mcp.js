@@ -1,6 +1,7 @@
 "use strict";
 // Office-only MCP bridge. Credentials travel through the child environment,
 // never through arguments, model context, or the native Codex App profile.
+const { deliveryStage, handoffStage } = require("../src/lib/office/receiptStages");
 const readline = require("node:readline");
 const { performance } = require("node:perf_hooks");
 const crypto = require("node:crypto");
@@ -284,11 +285,13 @@ const measurements = createMcpReporter(batch => (measurementBridge ||= createGat
 function compactPhase(phase) {
   return { id: phase.id, title: phase.title, status: phase.status, assigneeId: phase.assigneeId ?? null };
 }
-function compactDelivery(delivery) {
+function compactDelivery(entry, todo) {
+  const delivery = entry?.delivery;
   if (!delivery || typeof delivery !== "object") return undefined;
   const receipt = {};
   if (delivery.requestId !== undefined) receipt.requestId = delivery.requestId;
   if (delivery.state !== undefined) receipt.state = delivery.state;
+  if (Object.keys(receipt).length) receipt.stage = deliveryStage(delivery, entry, todo);
   return Object.keys(receipt).length ? receipt : undefined;
 }
 function findTargetPhase(name, args, todo, handoff) {
@@ -365,7 +368,8 @@ function compactTodoMutation(name, args = {}, todo) {
     if (handoffId !== undefined && handoffId !== null) compact.handoffId = handoffId;
     const assigneeId = handoff?.workerId ?? phase?.assigneeId ?? todo.assigneeId;
     if (assigneeId !== undefined) compact.assigneeId = assigneeId;
-    const delivery = compactDelivery(handoff?.delivery);
+    if (handoff) compact.handoffStage = handoffStage(handoff, todo);
+    const delivery = compactDelivery(handoff, todo);
     if (delivery) compact.delivery = delivery;
     return compact;
   }
@@ -381,8 +385,9 @@ function compactTodoMutation(name, args = {}, todo) {
     }
     if (handoff) {
       compact.handoffId = handoff.id;
+      compact.handoffStage = handoffStage(handoff, todo);
       if (handoff.state !== undefined) compact.handoffState = handoff.state;
-      const delivery = compactDelivery(handoff.delivery);
+      const delivery = compactDelivery(handoff, todo);
       if (delivery) compact.delivery = delivery;
     } else if (args.handoffId) {
       compact.handoffId = args.handoffId;
@@ -435,6 +440,11 @@ function compactDeliveryStatus(result) {
   if (!result || typeof result !== "object") return result;
   const out = compactRecord(result);
   if (Array.isArray(result.deliveries) && !out.deliveries) out.deliveries = [];
+  for (const key of ["deliveries", "batches"]) {
+    if (Array.isArray(out[key])) {
+      for (const row of out[key]) if (row && typeof row === "object") row.stage = deliveryStage(row);
+    }
+  }
   if (result.inbox && typeof result.inbox === "object") {
     out.inbox = compactRecord(result.inbox);
     if (out.inbox.statusTool) delete out.inbox.statusTool;
@@ -469,14 +479,15 @@ function boundPhase(phase, maxNotesChars) {
   return { ...phase };
 }
 
-function boundDelegation(entry, maxFieldChars) {
+function boundDelegation(entry, todo, maxFieldChars) {
   if (!entry || typeof entry !== "object") return entry;
   const clipInstructions = typeof entry.instructions === "string" && entry.instructions.length > maxFieldChars;
   const clipAcceptance = typeof entry.acceptanceCriteria === "string" && entry.acceptanceCriteria.length > maxFieldChars;
   const clipReport = typeof entry.report === "string" && entry.report.length > maxFieldChars;
   const clipReviewNotes = entry.review && typeof entry.review === "object"
     && typeof entry.review.notes === "string" && entry.review.notes.length > maxFieldChars;
-  const out = { ...entry };
+  const out = { ...entry, stage: handoffStage(entry, todo) };
+  if (entry.delivery) out.delivery = { ...entry.delivery, stage: deliveryStage(entry.delivery, entry, todo) };
   delete out.replyContext;
   if (clipInstructions) {
     out.instructions = clipText(entry.instructions, maxFieldChars);
@@ -537,6 +548,7 @@ function modelResult(name, args, result) {
     }
     return context;
   }
+  if (name === "session_send" && result?.deliveryState) return { ...result, stage: deliveryStage(result) };
   if (name === "delivery_status" && result && typeof result === "object") {
     return compactDeliveryStatus(result);
   }
@@ -557,7 +569,7 @@ function modelResult(name, args, result) {
         phases: phases.map(p => compactRecord({ ...compactPhase(p), acceptanceManagerId: p.acceptanceManagerId,
           handlingAgentId: p.handlingAgentId, reviewerId: p.reviewerId, handoffId: p.handoffId, timing: p.startedAt != null })),
         delegations: delegations.map(d => ({ id: d.id, phaseId: d.phaseId, managerId: d.managerId,
-          workerId: d.workerId, state: d.state, delivery: compactDelivery(d.delivery) })),
+          workerId: d.workerId, state: d.state, stage: handoffStage(d, todo), delivery: compactDelivery(d, todo) })),
       }, serverTime: result.serverTime };
     }
     // Source links remain on the stored card. Never echo nested conversation
@@ -580,7 +592,7 @@ function modelResult(name, args, result) {
       if (Array.isArray(todo.delegations)) {
         const scoped = targetPhaseId ? todo.delegations.filter(e => e && e.phaseId === targetPhaseId) : todo.delegations;
         const kept = scoped.length > HISTORY_MAX_DELEGATIONS ? scoped.slice(-HISTORY_MAX_DELEGATIONS) : scoped;
-        details.delegations = kept.map(entry => boundDelegation(entry, targetPhaseId ? properties.report.maxLength : HISTORY_FIELD_MAX_CHARS));
+        details.delegations = kept.map(entry => boundDelegation(entry, todo, targetPhaseId ? properties.report.maxLength : HISTORY_FIELD_MAX_CHARS));
         if (scoped.length > HISTORY_MAX_DELEGATIONS) {
           details.delegationsOmitted = scoped.length - HISTORY_MAX_DELEGATIONS;
         }
@@ -614,7 +626,7 @@ function modelResult(name, args, result) {
       let closedCount = 0;
       for (const entry of scoped) {
         if (entry && (entry.state === "accepted" || entry.state === "recalled")) closedCount += 1;
-        else active.push(boundDelegation(entry, targetPhaseId ? properties.report.maxLength : DEFAULT_FIELD_MAX_CHARS));
+        else active.push(boundDelegation(entry, todo, targetPhaseId ? properties.report.maxLength : DEFAULT_FIELD_MAX_CHARS));
       }
       details.delegations = active;
       if (closedCount > 0) details.closedDelegations = closedCount;

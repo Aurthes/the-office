@@ -56,7 +56,7 @@ it.each(["before", "after"])("shows immediately and reconciles canonical arrivin
   if (order === "before") await f.push([canonical]);
   await act(async () => f.sends[0].gate.resolve({ status: "steered", turnId: "turn" }));
   if (order === "after") {
-    expect(screen.getByText("Native accepted · History not confirmed")).toBeInTheDocument();
+    expect(screen.getByText("Turn linked · History not confirmed")).toBeInTheDocument();
     await f.push([canonical]);
   }
   expect(screen.getAllByText("Visible immediately", { selector: "p" })).toHaveLength(1);
@@ -158,7 +158,7 @@ it("keeps pending input across a concurrent first history read and cached hidden
   expect(screen.getByText("Same message", { selector: "p" })).toBeInTheDocument();
   f.view.rerender(React.createElement(ExistingSessionPanel, { ...f.props, active: false }));
   await act(async () => f.sends[0].gate.resolve({ status: "steered", turnId: "turn" }));
-  expect(screen.getByText(/Native accepted · History not confirmed/)).toBeInTheDocument();
+  expect(screen.getByText(/Turn linked · History not confirmed/)).toBeInTheDocument();
   f.history.push(f.canonical(0));
   f.view.rerender(React.createElement(ExistingSessionPanel, f.props));
   await f.push();
@@ -281,8 +281,8 @@ it("renders a queued Antigravity human message once across SessionTranscript and
 
   const historyRegion = screen.getByLabelText("Session history");
   expect(within(historyRegion).getAllByText("Antigravity queued prompt", { selector: "p" })).toHaveLength(1);
-  expect(within(historyRegion).getByText("Queued")).toBeInTheDocument();
-  expect(within(historyRegion).queryByText(/Received in this conversation/)).toBeNull();
+  expect(within(historyRegion).getByText("Saved · Not dispatched")).toBeInTheDocument();
+  expect(within(historyRegion).queryByText(/Conversation inbox/)).toBeNull();
   expect(within(historyRegion).queryByText("Not yet submitted to the model")).toBeNull();
 
   // Transition to sending -> still one bubble, no false uncertain-receipt warning.
@@ -297,7 +297,7 @@ it("renders a queued Antigravity human message once across SessionTranscript and
   settledRows = [{ uid: reqId, batchId: reqId, state: "sent" }];
   await emit("office.delivery", { recipientId: threadId });
   expect(within(historyRegion).getAllByText("Antigravity queued prompt", { selector: "p" })).toHaveLength(1);
-  expect(within(historyRegion).getByText("Native accepted · History not confirmed")).toBeInTheDocument();
+  expect(within(historyRegion).getByText("Turn status unknown")).toBeInTheDocument();
 
   // Canonical transcript item lands -> single canonical bubble, inbox section clears cleanly.
   const canonical: LiveSessionItem = { id: "canonical-agy-queued", clientId: reqId, turnId: "turn-2", role: "user", content: "Antigravity queued prompt" };
@@ -314,6 +314,6 @@ it("renders a queued Antigravity human message once across SessionTranscript and
   const reloadedHistory = await screen.findByLabelText("Session history");
   expect(await within(reloadedHistory).findByText("Survives reload")).toBeVisible();
   expect(within(reloadedHistory).getAllByText("Survives reload", { selector: "p" })).toHaveLength(1);
-  expect(within(reloadedHistory).getByText("Queued")).toBeInTheDocument();
-  expect(within(reloadedHistory).queryByText(/Received in this conversation/)).toBeNull();
+  expect(within(reloadedHistory).getByText("Saved · Not dispatched")).toBeInTheDocument();
+  expect(within(reloadedHistory).queryByText(/Conversation inbox/)).toBeNull();
 });

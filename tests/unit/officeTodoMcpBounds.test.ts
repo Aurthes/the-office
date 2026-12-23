@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { createRequire } from "node:module";
 import { describe, expect, it } from "vitest";
 
@@ -41,7 +42,7 @@ describe("office-todo-mcp todo_get payload bounds", () => {
     expect(defaultOut.todo).not.toHaveProperty("events");
     expect(defaultOut.todo.phases[0]).toEqual(exactDefault.todo.phases[0]);
     expect(defaultOut.todo.phases[0]).not.toHaveProperty("notesTruncated");
-    expect(defaultOut.todo.delegations[0]).toEqual(exactDefault.todo.delegations[0]);
+    expect(defaultOut.todo.delegations[0]).toEqual({ ...exactDefault.todo.delegations[0], stage: "assigned" });
     expect(defaultOut.todo.delegations[0]).not.toHaveProperty("instructionsTruncated");
     expect(defaultOut.todo.delegations[0]).not.toHaveProperty("acceptanceCriteriaTruncated");
     expect(defaultOut.todo.delegations[0]).not.toHaveProperty("reportTruncated");
@@ -77,7 +78,7 @@ describe("office-todo-mcp todo_get payload bounds", () => {
 
     expect(historyOut).not.toBe(exactHistory);
     expect(historyOut.todo).not.toBe(exactHistory.todo);
-    expect(historyOut.todo).toEqual(exactHistory.todo);
+    expect(historyOut.todo).toEqual({ ...exactHistory.todo, delegations: exactHistory.todo.delegations.map(d => ({ ...d, stage: d.state === "accepted" ? "manager_accepted" : "assigned" })) });
     expect(historyOut.todo).not.toHaveProperty("documentationTruncated");
     expect(historyOut.todo).not.toHaveProperty("documentationChars");
     expect(historyOut.todo).not.toHaveProperty("eventsOmitted");

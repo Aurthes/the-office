@@ -14,10 +14,10 @@ it('shows received input while Stop remains untouched; event ACK bridges native 
  const client={call,onEvent:(fn:typeof listener)=>{listener=fn;return ()=>{};}};
  const onSwitchBlockedChange = vi.fn();
  const view=render(React.createElement(SessionInbox,{client,threadId:'target',nativeClientIds:[],onSwitchBlockedChange}));
- await screen.findByText('Important message');expect(screen.getByText('Not yet submitted to the model')).toBeVisible();
+ await screen.findByText('Important message');expect(screen.getByText('Saved · Not dispatched')).toBeVisible();
  expect(onSwitchBlockedChange).toHaveBeenLastCalledWith(false);
  accepted=true;await act(async()=>listener?.({event:'office.delivery',payload:{recipientId:'target'}}));
- await screen.findByText('Native turn accepted');
+ await screen.findByText('Turn status unknown');
  expect(onSwitchBlockedChange).toHaveBeenLastCalledWith(false);
  expect(screen.getByText('Important message')).toBeVisible();
  view.rerender(React.createElement(SessionInbox,{client,threadId:'target',nativeClientIds:['batch']}));
@@ -60,7 +60,7 @@ it.each([true, false])('deduplicates across history resets with a confirmed nati
 
  render(React.createElement(ExistingSessionPanel, {client, threadId}));
  await screen.findByText('Initial transcript');
- expect(await screen.findByText('Not yet submitted to the model')).toBeVisible();
+ expect(await screen.findByText('Saved · Not dispatched')).toBeVisible();
  accepted = true;
  await emit('office.delivery', {recipientId: threadId});
  if (confirmed) {
@@ -69,7 +69,7 @@ it.each([true, false])('deduplicates across history resets with a confirmed nati
   expect(screen.queryByLabelText('Received messages')).toBeNull();
   expect(screen.queryByText(receipt.message)).toBeNull();
  } else {
-  expect(screen.getByText('Native turn accepted')).toBeVisible();
+  expect(screen.getByText('Turn status unknown')).toBeVisible();
   expect(screen.getByText(receipt.message)).toBeVisible();
  }
 
@@ -107,7 +107,7 @@ it('keeps the first page ACK while loading another page',async()=>{
  await screen.findByText('Newest input');
  const {fireEvent}=await import('@testing-library/react');fireEvent.click(screen.getByText('Load earlier received messages'));
  await screen.findByText('Older input');accepted=true;await act(async()=>listener?.({event:'office.delivery',payload:{recipientId:'target'}}));
- await screen.findByText('Native turn accepted');expect(screen.getByText('Newest input')).toBeVisible();
+ await screen.findByText('Turn status unknown');expect(screen.getByText('Newest input')).toBeVisible();
 });
 
 it.each(['queued', 'sending', 'uncertain'])('blocks switching for %s inbox input', async state => {
@@ -121,7 +121,7 @@ it.each(['queued', 'sending', 'uncertain'])('blocks switching for %s inbox input
 it('distinguishes native queued from an accepted turn without submitting input',async()=>{
  const call=vi.fn(async()=>({recipient:'target',messages:[{uid:'queued',message:'Waiting in Codex',state:'queued',result:{queueId:'native-q'}}]}));
  render(React.createElement(SessionInbox,{client:{call},threadId:'target',nativeClientIds:[]}));
- await screen.findByText('Queued in Codex · Waiting to start');expect(call).toHaveBeenCalledTimes(1);
+ await screen.findByText('Queued · Waiting to start');expect(call).toHaveBeenCalledTimes(1);
 });
 
 it('renders queued human inbox entries cleanly without colleague framing, reports ownership, and deduplicates immediately on canonical clientId',async()=>{
@@ -132,10 +132,10 @@ it('renders queued human inbox entries cleanly without colleague framing, report
  ]}));
  const view=render(React.createElement(SessionInbox,{client:{call},threadId:'target',nativeClientIds:[],onOwnedIds}));
  await screen.findByText('My queued prompt');
- expect(screen.getByText('Queued')).toBeVisible();
- expect(screen.getByText('Office-Head · Received in this conversation')).toBeVisible();
- expect(screen.getByText('Not yet submitted to the model')).toBeVisible();
- expect(screen.queryByText('You · Received in this conversation')).toBeNull();
+ expect(screen.queryByText(/Queued ·/)).toBeNull();
+ expect(screen.getByText('Office-Head · Conversation inbox')).toBeVisible();
+ expect(screen.getAllByText('Saved · Not dispatched')).toHaveLength(2);
+ expect(screen.queryByText('You · Conversation inbox')).toBeNull();
  expect(onOwnedIds).toHaveBeenLastCalledWith('target',['human-req','agent-batch']);
  view.rerender(React.createElement(SessionInbox,{client:{call},threadId:'target',nativeClientIds:['human-req'],onOwnedIds}));
  expect(screen.queryByText('My queued prompt')).toBeNull();

@@ -207,7 +207,10 @@ describe("compact model-facing Office information", () => {
     expect(stored.todo.delegations[0].replyContext).toMatchObject({ taskId: id, phaseId: phaseIds[0] });
     const expected = structuredClone(stored);
     delete expected.todo.replyContext;
-    for (const handoff of expected.todo.delegations) delete handoff.replyContext;
+    for (const handoff of expected.todo.delegations) {
+      delete handoff.replyContext;
+      handoff.stage = "manager_accepted";
+    }
     expect(history).toEqual(expected);
     expect(history.todo.delegations[0].report).toBe("Nested result verified");
     expect(history.todo.delegations[1].report).toBe("Behavior verified; artifact: result.json");
@@ -766,7 +769,7 @@ describe("R2-C compact todo_* MCP mutation receipts", () => {
       todo: {
         id: uuid(1), code: "T518", revision: 24, status: "running", progress: 4,
         phaseId: phases[4].id, handoffId: delegations[4].id, assigneeId: uuid(204),
-        delivery: { requestId: delegations[4].delivery.requestId, state: "sent" },
+        handoffStage: "assigned", delivery: { requestId: delegations[4].delivery.requestId, state: "sent", stage: "unknown" },
       },
       serverTime: raw.serverTime,
     });
@@ -776,7 +779,7 @@ describe("R2-C compact todo_* MCP mutation receipts", () => {
       todo: {
         id: uuid(1), code: "T518", revision: 24, status: "running", progress: 4,
         phaseId: phases[4].id, phaseStatus: "running", handoffId: delegations[4].id, handoffState: "working",
-        delivery: { requestId: delegations[4].delivery.requestId, state: "sent" },
+        handoffStage: "assigned", delivery: { requestId: delegations[4].delivery.requestId, state: "sent", stage: "unknown" },
       },
       serverTime: raw.serverTime,
     });
@@ -820,7 +823,7 @@ describe("R2-C compact todo_* MCP mutation receipts", () => {
     const fullGet = modelResult("todo_get", { id: uuid(1) }, raw);
     expect(fullGet.todo.phases).toHaveLength(6);
     expect(fullGet.todo.closedDelegations).toBe(4);
-    expect(fullGet.todo.delegations).toEqual([delegations[4]]);
+    expect(fullGet.todo.delegations).toEqual([{ ...delegations[4], stage: "assigned", delivery: { ...delegations[4].delivery, stage: "unknown" } }]);
   });
 
   it("prunes closed (accepted/recalled) delegations in todo_get by default, preserves active ones, supports includeHistory, and reduces size >=80%", async () => {
@@ -897,7 +900,8 @@ describe("R2-C compact todo_* MCP mutation receipts", () => {
     const full = modelResult("todo_get", { id: uuid(1), includeHistory: true }, raw10Phase);
 
     expect(pruned.todo).not.toHaveProperty("events");
-    expect(pruned.todo.delegations).toEqual([delegations[5]]);
+    const active = { ...delegations[5], stage: "assigned", delivery: { ...delegations[5].delivery, stage: "unknown" } };
+    expect(pruned.todo.delegations).toEqual([active]);
     expect(pruned.todo.closedDelegations).toBe(5);
     for (let i = 0; i < 5; i += 1) {
       expect(pruned.todo.phases[i]).toEqual({
@@ -919,13 +923,13 @@ describe("R2-C compact todo_* MCP mutation receipts", () => {
       expect(full.todo.delegations[i].report).toBe(`${delegations[i].report!.slice(0, 1000)}…`);
       expect(full.todo.delegations[i].reportTruncated).toBe(true);
     }
-    expect(full.todo.delegations[5]).toEqual(delegations[5]);
+    expect(full.todo.delegations[5]).toEqual(active);
 
     // Optional phaseId filter scopes to that single phase (full details) + its delegations.
     const singlePhase = modelResult("todo_get", { id: uuid(1), phaseId: phases[5].id }, raw10Phase);
     expect(singlePhase.todo.totalPhases).toBe(10);
     expect(singlePhase.todo.phases).toEqual([phases[5]]);
-    expect(singlePhase.todo.delegations).toEqual([delegations[5]]);
+    expect(singlePhase.todo.delegations).toEqual([active]);
     expect(singlePhase.todo).not.toHaveProperty("closedDelegations");
 
     // Measure before/after JSON byte size on the 10-phase task (5 accepted + 1 active delegation).
@@ -979,7 +983,10 @@ describe("R2-C compact todo_* MCP mutation receipts", () => {
     };
     const mixedPruned = modelResult("todo_get", { id: uuid(2) }, mixedRaw);
     expect(mixedPruned.todo.closedDelegations).toBe(1);
-    expect(mixedPruned.todo.delegations).toEqual([mixedRaw.todo.delegations[1]]);
+    const staged = mixedRaw.todo.delegations.map(d => ({
+      ...d, stage: d.state === "review" ? "submitted" : "recalled", delivery: { ...d.delivery, stage: "unknown" },
+    }));
+    expect(mixedPruned.todo.delegations).toEqual([staged[1]]);
 
     const forwarded: Array<{ method: string; params: Record<string, unknown> }> = [];
     const callMock = async (method: string, params: Record<string, unknown>) => {
@@ -995,8 +1002,8 @@ describe("R2-C compact todo_* MCP mutation receipts", () => {
     const parsedDefault = JSON.parse(defaultRes.content[0].text);
     expect(parsedDefault.todo.totalPhases).toBe(2);
     expect(parsedDefault.todo.phases).toEqual([phases[1]]);
-    expect(parsedDefault.todo.delegations).toEqual([mixedRaw.todo.delegations[1]]);
-    expect(JSON.parse(historyRes.content[0].text)).toEqual(mixedRaw);
+    expect(parsedDefault.todo.delegations).toEqual([staged[1]]);
+    expect(JSON.parse(historyRes.content[0].text)).toEqual({ ...mixedRaw, todo: { ...mixedRaw.todo, delegations: staged } });
   });
 
   it("M2: compacts todo_list, todo_organization, delivery_status, and trims todo_edit.restorePhase schema", () => {
@@ -1136,7 +1143,7 @@ describe("R2-C compact todo_* MCP mutation receipts", () => {
       waits: [{ recipient: "w-1", sourceUID: "s-1", gate: "readiness", reasons: ["active-turn"] }],
     });
     expect(compactDel.deliveries[0]).toEqual({
-      deliveryId: "del-1",
+      deliveryId: "del-1", stage: "turn_linked",
       recipient: "w-1",
       status: "sent",
       state: "sent",
@@ -1147,13 +1154,13 @@ describe("R2-C compact todo_* MCP mutation receipts", () => {
       result: { turnId: "tu-1" },
     });
     expect(compactDel.deliveries[1]).toEqual({
-      deliveryId: "del-2",
+      deliveryId: "del-2", stage: "uncertain",
       recipient: "w-2",
       status: "uncertain",
       error: "timeout",
       lastWait: { gate: "readiness", reasons: ["active-turn"] },
     });
-    expect(compactDel.batches[0]).toEqual({ batchId: "b-1", recipient: "w-1", status: "sent", deliveryIds: ["del-1"], result: { turnId: "tu-1" } });
+    expect(compactDel.batches[0]).toEqual({ stage: "turn_linked", batchId: "b-1", recipient: "w-1", status: "sent", deliveryIds: ["del-1"], result: { turnId: "tu-1" } });
     expect(Buffer.byteLength(JSON.stringify(compactDel))).toBeLessThan(Buffer.byteLength(JSON.stringify(rawDelivery)));
 
     // (2) todo_edit.restorePhase schema trimmed cleanly
