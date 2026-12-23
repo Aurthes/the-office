@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { deliveryLabel } from "@/lib/office/receiptLabels";
 import type { SessionClient } from "./SessionControls";
 import { SessionMarkdown } from "./SessionMarkdown";
+import { formatEscalationBadgeLabel, parseEscalationHeader } from "./escalationHeader";
 import { useUiText } from "@/lib/i18n/ui-language";
 
 type InboxEscalation = {
@@ -29,14 +30,6 @@ type InboxMessage = {
 type InboxPage = { settled?: { uid: string; state: string; batchId?: string; result?: { turnId?: string } }[]; recipient: string; messages: InboxMessage[]; nextCursor?: string | null };
 
 const DELIVERY_BATCH_ID_RE = /^delivery-[0-9a-f-]{36}$/;
-const ESCALATION_REASON_LABELS: Record<string, string> = {
-  decision: "Decision",
-  blocker: "Blocker",
-  risk: "Risk",
-  conflict: "Conflict",
-  scope: "Scope",
-};
-const ESCALATION_HEADER_RE = /^\*\*\[Escalation\s*·\s*(decision|blocker|risk|conflict|scope)\][^\n]*\*\*/i;
 
 function escalationReasonFor(message: InboxMessage): string | null {
   const fromContext = typeof message.context?.escalation?.reason === "string"
@@ -44,8 +37,7 @@ function escalationReasonFor(message: InboxMessage): string | null {
     : "";
   if (fromContext) return fromContext;
   if (message.sender?.source === "user") return null;
-  const match = typeof message.message === "string" ? ESCALATION_HEADER_RE.exec(message.message.trimStart()) : null;
-  return match?.[1] ? match[1].toLowerCase() : null;
+  return parseEscalationHeader(message.message)?.reason ?? null;
 }
 
 function dismissBatchIdFor(message: InboxMessage): string | null {
@@ -185,10 +177,8 @@ export function SessionInbox({ client, threadId, nativeClientIds, onOwnedIds, on
       const dismissing = Boolean(dismissBatchId && dismissingBatches.has(dismissBatchId));
       const detailError = typeof message.error === "string" && message.error.trim() ? message.error.trim() : null;
       const escalationReason = escalationReasonFor(message);
-      const escalationLabel = escalationReason
-        ? `${t("Escalation")} · ${ESCALATION_REASON_LABELS[escalationReason] ? t(ESCALATION_REASON_LABELS[escalationReason]) : escalationReason}`
-        : null;
-      return <article key={message.uid} data-inbox-uid={message.uid} data-inbox-escalation={escalationReason || undefined} className={`session-user-message${escalationReason ? " border-amber-400/60 bg-amber-950/30" : ""}`}>
+      const escalationLabel = escalationReason ? formatEscalationBadgeLabel(escalationReason, t) : null;
+      return <article key={message.uid} data-inbox-uid={message.uid} data-inbox-escalation={escalationReason || undefined} className={`session-user-message${escalationReason ? " rounded-xl border border-amber-400/60 bg-amber-950/30 p-2" : ""}`}>
         {(!human || escalationLabel) ? <div className="mb-1 flex flex-wrap items-center gap-2 text-xs text-white/65">
           {escalationLabel ? <span className="inline-flex items-center rounded border border-amber-400/60 bg-amber-500/20 px-1.5 py-0.5 font-medium text-amber-200" data-escalation-badge={escalationReason}>{escalationLabel}</span> : null}
           {!human ? <span>{message.sender?.name || t("Colleague")} · {t("Conversation inbox")}</span> : null}

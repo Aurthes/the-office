@@ -487,3 +487,35 @@ it("surfaces post-steer inProgress tools below post-steer interim text without m
   expect(await within(groups[1]).findByText("Running a script · build.py")).toBeVisible();
   expect(within(groups[1]).queryByText("pre-steer cmd")).toBeNull();
 });
+
+it("highlights persisted escalation messages in transcript with bilingual badges and ignores non-escalation messages", async () => {
+  const { setUiLanguage } = await import("@/lib/i18n/ui-language");
+  setUiLanguage("en");
+  const messages = [
+    { id: "esc-plain", role: "user" as const, content: "**[Escalation · blocker] From agent: Leo**\n\nSummary: CI blocked\n\nNeed credentials" },
+    { id: "esc-dept", role: "user" as const, content: "**[Escalation · decision] From agent: Tessa (Office)**\n\nSummary: Pick schema" },
+    { id: "normal-user", role: "user" as const, content: "Regular message without escalation header" },
+    { id: "assistant-quote", role: "assistant" as const, content: "**[Escalation · risk] From agent: Leo**\n\nQuoting header" },
+  ];
+  const view = render(React.createElement(SessionTranscript, { messages }));
+  const plainCard = view.container.querySelector('[data-message-id="esc-plain"]');
+  const deptCard = view.container.querySelector('[data-message-id="esc-dept"]');
+  const normalCard = view.container.querySelector('[data-message-id="normal-user"]');
+  const assistantCard = view.container.querySelector('[data-message-id="assistant-quote"]');
+
+  expect(plainCard).toHaveAttribute("data-escalation", "blocker");
+  expect(plainCard?.className).toContain("border-amber-400/50");
+  expect(within(plainCard as HTMLElement).getByText("Escalation · Blocker")).toBeVisible();
+
+  expect(deptCard).toHaveAttribute("data-escalation", "decision");
+  expect(within(deptCard as HTMLElement).getByText("Escalation · Decision")).toBeVisible();
+
+  expect(normalCard?.querySelector("[data-escalation-badge]")).toBeNull();
+  expect(assistantCard?.querySelector("[data-escalation-badge]")).toBeNull();
+
+  setUiLanguage("zh-CN");
+  view.rerender(React.createElement(SessionTranscript, { messages }));
+  expect(within(plainCard as HTMLElement).getByText("升级 · 阻塞")).toBeVisible();
+  expect(within(deptCard as HTMLElement).getByText("升级 · 决策")).toBeVisible();
+  setUiLanguage("en");
+});

@@ -130,3 +130,30 @@ it("selects the built-in Auditor title without changing the person or reporting 
   fireEvent.click(screen.getByRole("button", { name: "Save organization" }));
   await waitFor(() => expect(organization.savePosition).toHaveBeenCalledWith("worker", { title: "Auditor", reportsTo: ["head"] }));
 });
+
+it("disambiguates same-named people across departments in Reports to display and checkboxes", async () => {
+  const organization: OrganizationView = {
+    ceoAvatar: null,
+    focusPerson: vi.fn(),
+    savePosition: vi.fn(async () => {}),
+    people: [
+      { id: CEO_ID, name: "CEO", title: "CEO", department: "Company", departmentId: null, reportsTo: [] },
+      { id: "tessa-office", name: "Tessa", title: "Head", department: "Office", departmentId: "dept-office", reportsTo: [CEO_ID] },
+      { id: "tessa-research", name: "Tessa", title: "Coordinator", department: "Research", departmentId: "dept-research", reportsTo: [CEO_ID] },
+      { id: "worker", name: "Leo", title: "Worker", department: "Office", departmentId: "dept-office", reportsTo: ["tessa-office"] },
+    ],
+  };
+  render(createElement(OrganizationPanel, { organization, personId: "worker" }));
+  const managerButton = screen.getByRole("button", { name: "Focus on Tessa (Office)" });
+  expect(managerButton).toHaveTextContent("Tessa (Office)");
+  fireEvent.click(managerButton);
+  expect(organization.focusPerson).toHaveBeenCalledWith("tessa-office");
+
+  fireEvent.click(screen.getByRole("button", { name: "Edit organization" }));
+  expect(screen.getByRole("checkbox", { name: "Tessa · Head · Office" })).toBeChecked();
+  const researchCheckbox = screen.getByRole("checkbox", { name: "Tessa · Coordinator · Research" });
+  expect(researchCheckbox).not.toBeChecked();
+  fireEvent.click(researchCheckbox);
+  fireEvent.click(screen.getByRole("button", { name: "Save organization" }));
+  await waitFor(() => expect(organization.savePosition).toHaveBeenCalledWith("worker", { title: "Worker", reportsTo: ["tessa-office", "tessa-research"] }));
+});

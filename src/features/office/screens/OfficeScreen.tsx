@@ -867,8 +867,10 @@ export function OfficeScreen({
   }, [chatOpen, sessionView]);
   const [sessionSearch, setSessionSearch] = useState("");
   const [companyRoster, setCompanyRoster] = useState<CompanyRoster | null>(null);
+  const [organizationRefreshVersion, setOrganizationRefreshVersion] = useState(0);
+  const bumpOrganizationRefresh = useCallback(() => setOrganizationRefreshVersion(version => version + 1), []);
   const organizationNames = useMemo(() => new Map(state.agents.map(agent => [agent.agentId, agent.name || agent.agentId])), [state.agents]);
-  const organizationState = useOfficeOrganization({ roster: companyRoster, names: organizationNames, coordinator: settingsCoordinator, gatewayUrl, enabled: sessionView && status === "connected" });
+  const organizationState = useOfficeOrganization({ roster: companyRoster, names: organizationNames, coordinator: settingsCoordinator, gatewayUrl, enabled: sessionView && status === "connected", refreshVersion: organizationRefreshVersion });
   const agentInterfaces = useAgentInterfaces(settingsCoordinator, gatewayUrl, sessionView && status === "connected");
   const interfaceRoster = useMemo<InterfaceAgent[]>(() => (companyRoster?.members || []).flatMap(member => {
     const agent = state.agents.find(item => item.agentId === member.id);
@@ -2313,7 +2315,7 @@ export function OfficeScreen({
     prevAssistantPreviewRef.current = nextByAgentId;
   }, [agentsLoaded, state.agents]);
 
-  useCompanyRosterSync(client, sessionView && status === "connected" && agentsLoaded, loadAgents);
+  useCompanyRosterSync(client, sessionView && status === "connected" && agentsLoaded, loadAgents, bumpOrganizationRefresh);
 
   useEffect(() => {
     if (status !== "connected" || !agentsLoaded) return;

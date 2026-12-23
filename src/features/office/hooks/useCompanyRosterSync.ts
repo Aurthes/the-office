@@ -3,7 +3,7 @@ import { useEffect } from "react";
 import type { SessionClient } from "../components/SessionControls";
 
 export function useCompanyRosterSync(client: SessionClient, enabled: boolean,
-  load: (options: { silent: boolean }) => Promise<void>) {
+  load: (options: { silent: boolean }) => Promise<void>, onRosterUpdated?: () => void) {
   useEffect(() => {
     if (!enabled) return;
     let stopped = false, busy = false, dirty = false;
@@ -28,7 +28,12 @@ export function useCompanyRosterSync(client: SessionClient, enabled: boolean,
       finally { busy = false; }
     };
     const unsubscribe = client.onEvent?.(event => {
-      if (event.event === "roster.updated" || event.event === "office.runtime.changed") void refresh();
+      if (event.event === "roster.updated") {
+        onRosterUpdated?.();
+        void refresh();
+      } else if (event.event === "office.runtime.changed") {
+        void refresh();
+      }
     });
     const offGap = client.onGap?.(() => void refresh());
     const visible = () => { if (document.visibilityState === "visible") void refresh(); };
@@ -41,5 +46,5 @@ export function useCompanyRosterSync(client: SessionClient, enabled: boolean,
       window.removeEventListener("focus", visible);
       document.removeEventListener("visibilitychange", visible);
     };
-  }, [client, enabled, load]);
+  }, [client, enabled, load, onRosterUpdated]);
 }
