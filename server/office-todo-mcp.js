@@ -82,6 +82,7 @@ const definitions = [
   ["organization", "Read reporting lines.", ["actorId", "departmentId", "allDepartments"], ["actorId"]],
   ["recruit", "Heads: recruit direct report (templateId: omit=default, null=fresh; optional non-manager title).", ["actorId", "name", "reason", "requestId", "templateId", "title"], ["actorId", "name", "reason", "requestId"]],
   ["rename", "Heads/CEO: rename an Office agent.", ["actorId", "agentId", "name", "requestId"], ["actorId", "agentId", "name", "requestId"]],
+  ["set_title", "Heads/CEO: set non-manager title.", ["actorId", "agentId", "title", "requestId"], ["actorId", "agentId", "title", "requestId"]],
   ["delegate", "Assign an Office employee asynchronously. Include phaseId for phases.", ["id", "revision", "actorId", "assigneeId", "instructions", "acceptanceCriteria", "requestId", "phaseId"], ["id", "revision", "actorId", "assigneeId", "instructions", "requestId"]],
   ["submit", "Use phaseId. Include active handoffId or submit to acceptance manager.", ["id", "revision", "actorId", "report", "requestId", "phaseId", "handoffId"], ["id", "revision", "actorId", "report", "requestId"]],
   ["review", "Phase review requires phaseId + exact handoffId.", ["id", "revision", "actorId", "accept", "notes", "requestId", "phaseId", "handoffId"], ["id", "revision", "actorId", "accept", "notes", "requestId"]],
@@ -127,11 +128,13 @@ const DEFINITION_TOOL_NAMES = {
   organization: "org_get",
   recruit: "org_recruit",
   rename: "org_rename",
+  set_title: "org_set_title",
 };
 const CANONICAL_GATEWAY_METHODS = {
   org_get: "todo.organization",
   org_recruit: "todo.recruit",
   org_rename: "todo.rename",
+  org_set_title: "todo.set_title",
   company_tools: "todo.company_tools",
   department_assets: "todo.department_assets",
 };

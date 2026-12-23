@@ -65,6 +65,14 @@ The existing Office Tasks MCP connection exposes five additional tools, includin
 in resumed conversations:
 
 - `org_get` (legacy alias `todo_organization`): read the current employee's live reporting line.
+- `org_set_title` (leadership-only: CEO or department Head): update an existing
+  employee's non-manager position `title` (`actorId`, `agentId`, `title`,
+  `requestId`; 1–80 trimmed characters; `CEO` and `isDepartmentManager` titles
+  are rejected). CEO may update any non-CEO employee; a department Head may
+  update non-Head members in their own department or direct non-Head reports.
+  Workers and Coordinators are rejected. Existing `reportsTo` and
+  `delegationMode` are preserved, persisted through Studio `/api/studio` `PUT`
+  with read-back confirmation, and immediately reflected on the session stream.
 - `todo_delegate`: give the current assigned task to an existing direct report,
   with bounded scope/deliverables, the original user's restrictions and explicit
   acceptance criteria. The gateway checks the reporting graph again after its

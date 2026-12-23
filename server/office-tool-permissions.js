@@ -8,7 +8,7 @@ const reads = new Set([
   "session_progress", "delivery_status", "schedule_list", "session_refresh_status",
 ]);
 const bookkeeping = new Set([
-  "todo_create", "todo_edit", "org_rename", "todo_rename", "todo_start", "todo_pause",
+  "todo_create", "todo_edit", "org_rename", "todo_rename", "org_set_title", "todo_start", "todo_pause",
   "todo_complete", "todo_reopen", "todo_archive", "todo_restore", "session_refresh_checkpoint",
 ]);
 const workflow = new Set([

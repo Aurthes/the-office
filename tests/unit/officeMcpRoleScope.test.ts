@@ -114,10 +114,10 @@ describe("office-mcp-role-scope unit contract", () => {
     const workerTools = filterMcpToolsForRole(fullTools, { company: WORKER_COMPANY, actorId: WORKER_ID, env: {} });
     const disabledTools = filterMcpToolsForRole(fullTools, { company: WORKER_COMPANY, actorId: WORKER_ID, env: { OFFICE_MCP_ROLE_SCOPING: "0" } });
 
-    expect(fullTools).toHaveLength(32);
-    expect(headTools).toHaveLength(28);
+    expect(fullTools).toHaveLength(33);
+    expect(headTools).toHaveLength(29);
     expect(workerTools).toHaveLength(22);
-    expect(disabledTools).toHaveLength(32);
+    expect(disabledTools).toHaveLength(33);
 
     const headNames = new Set(headTools.map((t: { name: string }) => t.name));
     const workerNames = new Set(workerTools.map((t: { name: string }) => t.name));
@@ -133,7 +133,7 @@ describe("office-mcp-role-scope unit contract", () => {
     }
     // Both canonical and legacy leadership-only names are stripped for non-leadership actors.
     const syntheticLegacy = filterMcpToolsForRole(
-      [{ name: "org_recruit" }, { name: "todo_recruit" }, { name: "org_rename" }, { name: "todo_rename" }, { name: "org_get" }],
+      [{ name: "org_recruit" }, { name: "todo_recruit" }, { name: "org_rename" }, { name: "todo_rename" }, { name: "org_set_title" }, { name: "org_get" }],
       { company: WORKER_COMPANY, actorId: WORKER_ID },
     );
     expect(syntheticLegacy.map((t: { name: string }) => t.name)).toEqual(["org_get"]);
@@ -219,37 +219,38 @@ describe("office-mcp-http role-scoping integration", () => {
     expect(workerList.some((t: { name: string }) => t.name === "todo_create")).toBe(false);
     expect(workerList.some((t: { name: string }) => t.name === "session_refresh")).toBe(false);
 
-    // Head gets 28 tools
+    // Head gets 29 tools
     const headRes = await invokeMockHandler(handler, {
       headers: { authorization: "Bearer head-tok" },
       body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }),
     });
     expect(headRes.status).toBe(200);
     const headList = JSON.parse(headRes.body).result.tools;
-    expect(headList).toHaveLength(28);
+    expect(headList).toHaveLength(29);
     expect(headList.some((t: { name: string }) => t.name === "todo_create")).toBe(true);
     expect(headList.some((t: { name: string }) => t.name === "org_rename")).toBe(true);
+    expect(headList.some((t: { name: string }) => t.name === "org_set_title")).toBe(true);
     expect(headList.some((t: { name: string }) => t.name === "org_recruit")).toBe(true);
     expect(headList.some((t: { name: string }) => t.name === "todo_rename")).toBe(false);
     expect(headList.some((t: { name: string }) => t.name === "todo_recruit")).toBe(false);
     expect(headList.some((t: { name: string }) => t.name === "session_refresh")).toBe(false);
 
-    // Broken resolver fails safe to leadership (28 tools)
+    // Broken resolver fails safe to leadership (29 tools)
     const brokenRes = await invokeMockHandler(handler, {
       headers: { authorization: "Bearer broken-tok" },
       body: JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/list", params: {} }),
     });
     expect(brokenRes.status).toBe(200);
-    expect(JSON.parse(brokenRes.body).result.tools).toHaveLength(28);
+    expect(JSON.parse(brokenRes.body).result.tools).toHaveLength(29);
 
     // Meter recorded exact filtered counts (once per tools/list, no double recording)
     const catalogEvents = recorded.filter(e => e.kind === "catalog");
     expect(catalogEvents).toHaveLength(3);
     expect(catalogEvents[0].toolCount).toBe(22);
     expect(catalogEvents[0].bytes).toBe(Buffer.byteLength(JSON.stringify({ tools: workerList }), "utf8"));
-    expect(catalogEvents[1].toolCount).toBe(28);
+    expect(catalogEvents[1].toolCount).toBe(29);
     expect(catalogEvents[1].bytes).toBe(Buffer.byteLength(JSON.stringify({ tools: headList }), "utf8"));
-    expect(catalogEvents[2].toolCount).toBe(28);
+    expect(catalogEvents[2].toolCount).toBe(29);
 
     // tools/call is NEVER blocked by role scoping (backend permission enforcement remains authoritative)
     const callRes = await invokeMockHandler(handler, {
@@ -280,6 +281,6 @@ describe("office-mcp-http role-scoping integration", () => {
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
     });
     expect(res.status).toBe(200);
-    expect(JSON.parse(res.body).result.tools).toHaveLength(32);
+    expect(JSON.parse(res.body).result.tools).toHaveLength(33);
   });
 });

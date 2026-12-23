@@ -18,6 +18,7 @@ const LEADERSHIP_ONLY_MCP_TOOLS = new Set([
   "todo_recruit",
   "org_rename",
   "todo_rename",
+  "org_set_title",
   "todo_archive",
   "todo_reopen",
   "important_notify",

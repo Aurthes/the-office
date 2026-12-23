@@ -47,7 +47,7 @@ const { OfficeTodos, activeDelegation, handlingAgentId, isPhaseTask, isTaskMetad
 const { OfficeSchedules } = require("./office-schedules");
 const { CodexSessionComposer } = require("./codex-session-composer");
 const { CodexMessageSearch } = require("./codex-message-search");
-const { OfficeCompany, WORKFLOW, WORKER_WORKFLOW, COORDINATOR_WORKFLOW, TASK_WORKFLOW, buildWorkflowForRole } = require("./office-company");
+const { OfficeCompany, persistOrganizationPosition, WORKFLOW, WORKER_WORKFLOW, COORDINATOR_WORKFLOW, TASK_WORKFLOW, buildWorkflowForRole } = require("./office-company");
 const CODEX_SKILL_POINTER = "\nConsult office-collaboration only for unresolved handoffs, test budgets or job follow-up.";
 const nativeWorkerWorkflow = WORKER_WORKFLOW + CODEX_SKILL_POINTER;
 const nativeWorkflow = WORKFLOW + CODEX_SKILL_POINTER;
@@ -571,17 +571,10 @@ store.developerInstructions = (_row, companyContext) => buildCodexWorkflowForRol
   userDeveloperInstructions: native?.userDeveloperInstructions || "",
 });
 store.managerWorkflowDelta = (_row, companyContext) => codexManagerWorkflowDeltaForRole(companyContext);
-store.initializePosition = (session, title) => company.initializePosition(session, title, async (key, id, position) => {
-  // Use the existing settings owner/API, rather than adding a second file writer.
-  const response = await fetch(`http://127.0.0.1:${process.env.CLAW3D_STUDIO_PORT || 3033}/api/studio`, {
-    method: "PUT", signal: AbortSignal.timeout(10_000),
-    headers: { "Content-Type": "application/json", ...(process.env.CLAW3D_PROXY_TOKEN ? { "x-office-proxy-token": process.env.CLAW3D_PROXY_TOKEN } : {}) },
-    body: JSON.stringify({ office: { [key]: { organization: { [id]: position } } } }),
-  });
-  if (!response.ok) throw new Error("Could not save the recruitment position; no employee was created");
-  const saved = (await response.json()).settings?.office?.[key]?.organization?.[id];
-  if (saved?.title !== position.title || JSON.stringify(saved?.reportsTo) !== JSON.stringify(position.reportsTo)) throw new Error("Recruitment position was not confirmed; no employee was created");
-});
+store.initializePosition = (session, title) => company.initializePosition(session, title, (key, id, position) => persistOrganizationPosition(key, id, position, {
+  saveError: "Could not save the recruitment position; no employee was created",
+  confirmError: "Recruitment position was not confirmed; no employee was created",
+}));
 const notificationSecret = process.env.CLAW3D_PROXY_TOKEN || "";
 const notificationOrigins = new Set((process.env.CLAW3D_PUBLIC_ORIGINS || "").split(",").map(s => s.trim()));
 const notifications = new OfficeNotifications(directory, {
@@ -761,6 +754,14 @@ const methods = {
   "todo.rename": async p => {
     const result = await company.rename(p);
     stream.changed(result.agentId);
+    return result;
+  },
+  "todo.set_title": async p => {
+    const result = await company.setTitle(p, (key, id, position) => persistOrganizationPosition(key, id, position, {
+      saveError: "Could not save the position title",
+      confirmError: "Position title was not confirmed",
+    }));
+    organizationChanged();
     return result;
   },
   "todo.delegate": async p => {

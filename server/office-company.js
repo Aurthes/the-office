@@ -247,5 +247,84 @@ class OfficeCompany {
     return this.store.renameSession({ threadId: target.id, name: input.name, requestId: input.requestId })
       .then(result => ({ agentId: result.threadId, name: result.name }));
   }
+  setTitle(input, persist) {
+    if (typeof input?.agentId !== "string" || !input.agentId.trim()) throw new Error("Choose an existing Office agent");
+    if (typeof input?.title !== "string" || !input.title.trim() || input.title.trim().length > 80) {
+      throw new Error("Position title must contain 1–80 characters");
+    }
+    const title = input.title.trim();
+    if (/^ceo$/i.test(title) || isDepartmentManager({ title })) {
+      throw new Error("Cannot assign CEO or department manager title; use organization edits for leadership roles");
+    }
+    const people = this.organization();
+    const actor = people.find(row => row.id === input.actorId);
+    if (!actor) throw new Error("Choose an existing Office agent");
+    const target = people.find(row => row.id === input.agentId);
+    if (!target) throw new Error("Choose an existing Office agent");
+    const directory = organizationDepartments(this.store.projects(), people, this.descriptions);
+    const isCeo = actor.id === CEO_ID || /^ceo$/i.test(String(actor.title || "").trim());
+    const headedDepartments = isCoordinator(actor)
+      ? []
+      : directory.filter(department => department.heads.some(head => head.id === actor.id));
+    if (!isCeo && !headedDepartments.length) {
+      throw new Error("Only the CEO or a department Head can change position titles");
+    }
+    const targetIsCeo = target.id === CEO_ID || /^ceo$/i.test(String(target.title || "").trim());
+    if (targetIsCeo) {
+      throw new Error("Cannot change the CEO position title");
+    }
+    if (!isCeo) {
+      const targetIsHead = isDepartmentManager(target)
+        || directory.some(department => department.heads.some(head => head.id === target.id));
+      const inHeadedDepartment = headedDepartments.some(department =>
+        department.members.some(member => member.id === target.id),
+      );
+      const isDirectReport = Array.isArray(target.reportsTo) && target.reportsTo.includes(actor.id);
+      if (targetIsHead || (!inHeadedDepartment && !isDirectReport)) {
+        throw new Error("Department Heads can only set titles for non-Head members in their own department or direct non-Head reports");
+      }
+    }
+    if (typeof persist !== "function") {
+      throw new Error("Organization persistence is unavailable");
+    }
+    const position = {
+      title,
+      reportsTo: Array.isArray(target.reportsTo) ? [...target.reportsTo] : [],
+      ...(target.delegationMode !== undefined ? { delegationMode: target.delegationMode } : {}),
+    };
+    return this.store.once(
+      { action: "org.set_title", actorId: actor.id, agentId: target.id, title, requestId: input.requestId },
+      async () => {
+        await persist(this.key, target.id, position);
+        this.fingerprint = null;
+        return { agentId: target.id, title };
+      },
+    );
+  }
 }
-module.exports = { OfficeCompany, compactCompanyContext, WORKFLOW, WORKER_WORKFLOW, COORDINATOR_WORKFLOW, TASK_WORKFLOW, HOT_MCP_SIGNATURES, MANAGER_MCP_SIGNATURES, buildWorkflowForRole, isLeadershipRole, isCoordinatorRole };
+async function persistOrganizationPosition(key, id, position, {
+  fetchImpl = fetch,
+  studioPort = process.env.CLAW3D_STUDIO_PORT || 3033,
+  proxyToken = process.env.CLAW3D_PROXY_TOKEN,
+  saveError = "Could not save the organization position",
+  confirmError = "Organization position was not confirmed",
+} = {}) {
+  // Use the existing settings owner/API, rather than adding a second file writer.
+  const response = await fetchImpl(`http://127.0.0.1:${studioPort}/api/studio`, {
+    method: "PUT",
+    signal: AbortSignal.timeout(10_000),
+    headers: { "Content-Type": "application/json", ...(proxyToken ? { "x-office-proxy-token": proxyToken } : {}) },
+    body: JSON.stringify({ office: { [key]: { organization: { [id]: position } } } }),
+  });
+  if (!response.ok) throw new Error(saveError);
+  const saved = (await response.json())?.settings?.office?.[key]?.organization?.[id];
+  if (
+    saved?.title !== position.title
+    || JSON.stringify(saved?.reportsTo) !== JSON.stringify(position.reportsTo)
+    || (Object.hasOwn(position, "delegationMode") && saved?.delegationMode !== position.delegationMode)
+  ) {
+    throw new Error(confirmError);
+  }
+  return saved;
+}
+module.exports = { OfficeCompany, persistOrganizationPosition, compactCompanyContext, WORKFLOW, WORKER_WORKFLOW, COORDINATOR_WORKFLOW, TASK_WORKFLOW, HOT_MCP_SIGNATURES, MANAGER_MCP_SIGNATURES, buildWorkflowForRole, isLeadershipRole, isCoordinatorRole };

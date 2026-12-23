@@ -225,7 +225,7 @@ describe("Coordinator role structure, scoping, workflow, and recruit title", () 
       expect(coordNames.has(tool)).toBe(true);
       expect(workerNames.has(tool)).toBe(false);
     }
-    for (const tool of ["org_recruit", "org_rename", "todo_recruit", "todo_rename", "todo_archive", "important_notify"]) {
+    for (const tool of ["org_recruit", "org_rename", "org_set_title", "todo_recruit", "todo_rename", "todo_archive", "important_notify"]) {
       expect(LEADERSHIP_ONLY_MCP_TOOLS.has(tool)).toBe(true);
       expect(coordNames.has(tool)).toBe(false);
       expect(workerNames.has(tool)).toBe(false);
