@@ -32,11 +32,11 @@ function fixture({ provider, publish, queueUser }) {
       return { data: [{ model, supportedReasoningEfforts: models[0].efforts.map(reasoningEffort => ({ reasoningEffort })) }] };
     } },
     modelCatalog: () => ({ models }), quota: () => ({ provider }),
-    settingsChoices: () => ({ models }),
+    settingsChoices: () => ({ models, modelAvailable: true, defaults: { model, effort: "medium" } }),
     settingsUpdate(id, settings, guard) {
       guard();
       if (settings.model !== model) throw Error("unknown model");
-      log("settings", id);
+      log("settings", id, settings);
       return { updated: true };
     },
     canAuthenticateInput: async () => true, requireInputAccount() {},
@@ -139,9 +139,16 @@ async function run() {
     await wait(async () => (await entry("deepseek")).error, "startup error");
     assert.equal((await entry("codex")).ready, true);
     const failed = await entry("deepseek");
+    const preview = target => call("office.runtime.previewSwitch", target);
+    const bulk = (target, agent) => call("office.runtime.switchAgent", { ...target, ...agent });
+    const staleTarget = { provider: "deepseek", targetRevision: failed.revision };
+    await assert.rejects(preview(staleTarget), /unavailable/);
     await configure("deepseek", { retry: true });
     await wait(async () => (await status()).providers.every(p => p.ready), "retry");
     assert.notEqual((await entry("deepseek")).revision, failed.revision);
+    await assert.rejects(preview(staleTarget), /changed/);
+    const agy = { provider: "antigravity", targetRevision: (await entry("antigravity")).revision };
+    await assert.rejects(preview({ provider: "antigravity" }), /unavailable/);
     assert.deepEqual((await call("office.snapshot")).runtimeProviders.map(p => p.id), ids);
     assert.equal((await snapshot(legacy)).runtimeProvider, "codex");
     for (const provider of ids.slice(1)) await assert.rejects(choose(legacy, provider), /read-only/);
@@ -150,6 +157,7 @@ async function run() {
     const held = await Promise.all(chats.map((threadId, i) => send({ threadId }, "run" + i, "hold")));
     assert.deepEqual(held.map(row => row.turnId), ids.map((id, i) => id + "-run" + i));
     await assert.rejects(choose(chats[0], "antigravity"), /Finish/);
+    assert.equal((await bulk(agy, { threadId: chats[0], routeRevision: "0" })).status, "skipped");
     await configure("deepseek", { enabled: false });
     assert.deepEqual((await status()).draining, [{ id: "deepseek" }]);
     await assert.rejects(send({ threadId: chats[2] }, "no-steer"));
@@ -219,6 +227,8 @@ async function run() {
     await wait(async () => (await pendingIds()).length === 3, "three pending originals");
     await assert.rejects(call("session.settings.update", { ...await route(miles, "codex"), settings: { model: "bad" } }), /unknown model/);
     assert.deepEqual(await pendingIds(), ["first", "human", "second"]);
+    assert.equal((await bulk(await route(miles, "codex"), {})).reason, "Queued input");
+    assert.deepEqual(await pendingIds(), ["first", "human", "second"]);
     await choose(miles, "codex");
     const deliveries = () => writes().filter(([, k, id]) => k === "inbox" && id === miles);
     await wait(() => deliveries().length >= 3, "backlog migrated");
@@ -260,6 +270,28 @@ async function run() {
     assert.equal(row(a).runtimeHistory[0].runtimeProvider, "codex");
     assert.equal((await status()).providers.filter(p => p.ready).length, 3);
     assert.deepEqual(writes().filter(([, k]) => k === "close").map(([p]) => p), ["deepseek", "deepseek"]);
+    const cold = await create("cold", "codex"), other = await create("other", "deepseek");
+    const archived = await create("archived", "antigravity");
+    await call("session.archive", { threadId: archived, requestId: "archive" });
+    const plan = await preview(agy);
+    const item = id => plan.find(p => p.threadId === id);
+    assert(!item(archived));
+    assert.equal(plan.length, (await call("sessions.list")).sessions.length);
+    const start = writes().length;
+    for (const id of [cold, other]) {
+      assert.equal((await bulk(agy, item(id))).status, "switched");
+      assert.equal(row(id).inputProvider, "antigravity");
+      assert.equal((await bulk(agy, item(id))).status, "already");
+    }
+    assert.equal((await bulk(agy, item(legacy))).reason, "Read-only access unsupported");
+    const codex = { provider: "codex", targetRevision: (await entry("codex")).revision };
+    assert.equal((await bulk(codex, item(b))).reason, "Handoff pending");
+    assert.equal(row(b).runtimeHandoff.state, "unknown");
+    await assert.rejects(bulk(codex, item(other)), /Route changed/);
+    assert.deepEqual(writes().slice(start), [cold, other].map(id =>
+      ["antigravity", "settings", id, { model, effort: "medium" }]));
+    assert.equal((await status()).target.id, "deepseek");
+    console.log("PASS bulk routing, cold sessions, archive exclusion, guards, replay and persistence");
     console.log("PASS concurrent turns, drain/retry, per-provider defaults, stale input, capabilities, 429 backlog migration, queue/schedule ownership, rollback and replay");
   } finally {
     client.close();

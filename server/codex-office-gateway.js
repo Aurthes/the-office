@@ -713,6 +713,30 @@ function blockedNativeMethod(id,method) {
   if(claudeMethods.has(method) && claudeTools(id))return false;
   return runtime.capabilities(id).nativeConversationTools===false;
 }
+async function updateSessionSettings(p, bulkGuard) {
+  const { target, guard: check } = settingsRoute(p, true);
+  const guard = () => { check(); bulkGuard?.(); };
+  guard();
+  if (!target.adapter.settingsUpdate) throw unavailable("These settings");
+  const isBound = runtime.providerOf(p.threadId) === target.provider;
+  if (voice.active?.threadId === p.threadId) throw new Error("End the voice call before changing settings");
+  try {
+    const result = await runtime.updateSettings(p, target, guard);
+    if (!bulkGuard && delivery.pending(p.threadId).length) setImmediate(() => delivery.notify(p.threadId));
+    stream.changed(p.threadId);
+    return { ...result, ...sessionRoute(p.threadId) };
+  }
+  finally {
+    if (!bulkGuard && isBound && runtime.providerOf(p.threadId) === target.provider && target.provider === "codex" &&
+        store.get(p.threadId).settings?.accessMode === ":read-only") await terminal.stopSession(p.threadId);
+  }
+}
+
+const bulkSwitch = require("./office-bulk-backend").bulkBackend({
+  runtime, store, controls, voice, delivery, update: updateSessionSettings,
+  choices: p => methods["session.settings.choices"](p),
+});
+
 const methods = {
   "session.refresh.maintenance": p => maintenanceRefresh.request(p),
   "session.refresh.guided": p => guidedRefresh.request({ ...p, threadId: p.threadId || p.actorId }),
@@ -1034,23 +1058,9 @@ const methods = {
     guard();
     return { ...settings, provider: target.provider, ready: true };
   },
-  "session.settings.update": async p => {
-    const { target, guard } = settingsRoute(p, true);
-    guard();
-    if (!target.adapter.settingsUpdate) throw unavailable("These settings");
-    const isBound = runtime.providerOf(p.threadId) === target.provider;
-    if (voice.active?.threadId === p.threadId) throw new Error("End the voice call before changing settings");
-    try {
-      const result = await runtime.updateSettings(p, target, guard);
-      if (delivery.pending(p.threadId).length) setImmediate(() => delivery.notify(p.threadId));
-      stream.changed(p.threadId);
-      return { ...result, ...sessionRoute(p.threadId) };
-    }
-    finally {
-      if (isBound && runtime.providerOf(p.threadId) === target.provider && target.provider === "codex" &&
-          store.get(p.threadId).settings?.accessMode === ":read-only") await terminal.stopSession(p.threadId);
-    }
-  },
+  "session.settings.update": p => updateSessionSettings(p),
+  "office.runtime.previewSwitch": bulkSwitch.preview,
+  "office.runtime.switchAgent": bulkSwitch.apply,
   "session.voice.options": () => { requireCodex(); return voice.choices(); },
   "session.voice.previews": p => { requireCodex(); return voicePreviews.read(p); },
   "session.voice.start": async (p, ws) => { store.get(p.threadId); if (!(await account()).loggedIn) throw new Error("Sign in to Codex for Office before calling"); if (controls.state(p.threadId).editUncertain && !await controls.reconcileEdit(p.threadId)) throw new Error("A previous rewind is still unconfirmed. Wait before calling."); if (controls.state(p.threadId).editCommit) throw new Error("Wait for the edit to finish before calling"); const brief = p.notificationId === undefined ? undefined : notifications.detail(await browserIdentity(ws), p.notificationId);

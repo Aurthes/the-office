@@ -97,6 +97,7 @@ export function OfficeRuntimeSwitch({ client, disabled, onProviderChange, render
     const enabledProviders = status.providers.filter(item => item.enabled);
     const ready = enabledProviders.filter(item => item.ready);
     return <section className="space-y-3 text-xs" aria-label={t("Agent runtime")}>
+      {renderSettings && <BulkBackendSwitch client={client} providers={status.providers} disabled={disabled || pending} />}
       {status.providers.map(({ id, ready: available, enabled, revision, error: failure }) => {
         const draining = status.draining.some(item => item.id === id);
         const last = enabled && (available ? ready.length === 1 : enabledProviders.length === 1);
@@ -129,5 +130,90 @@ export function OfficeRuntimeSwitch({ client, disabled, onProviderChange, render
     </span>
     {error || status.error ? <span role="alert">{error?.message || status.error}</span> : null}
     <div key={status.target.id}>{renderSettings?.(status.target.id)}</div>
+  </section>;
+}
+
+type AgentRoute = { threadId: string; name: string; routeRevision: string };
+type SwitchResult = { status: "switched" | "already" | "skipped" | "failed"; reason?: string };
+const resultLabels = { switched: "Switched", already: "Already on target", skipped: "Skipped", failed: "Failed" } as const;
+const errorMessage = (error: unknown) => error instanceof Error ? error.message : String(error);
+
+function BulkBackendSwitch({ client, providers, disabled }: {
+  client: SessionClient; providers: RuntimeEntry[]; disabled: boolean;
+}) {
+  const t = useUiText();
+  const [provider, select] = useState<Provider>();
+  const [plan, setPlan] = useState<{ agents: AgentRoute[]; revision: string }>();
+  const [results, setResults] = useState<(SwitchResult & AgentRoute)[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const generation = useRef(0);
+  useEffect(() => () => { generation.current++; }, [client]);
+  const revision = providers.find(p => p.id === provider && p.enabled && p.ready)?.revision;
+  const confirm = provider && plan && plan.revision === revision;
+  const run = async () => {
+    if (!provider || !revision || busy || disabled) return;
+    const request = ++generation.current;
+    const target = { provider, targetRevision: revision };
+    setBusy(true);
+    setError(undefined);
+    setResults([]);
+    try {
+      if (!confirm) {
+        const agents = await client.call("office.runtime.previewSwitch", target) as AgentRoute[];
+        if (request === generation.current) setPlan({ agents, revision });
+        return;
+      }
+      for (const agent of plan.agents) {
+        if (request !== generation.current) return;
+        const { threadId, routeRevision } = agent;
+        let result: SwitchResult;
+        try {
+          result = await client.call("office.runtime.switchAgent", { ...target, threadId, routeRevision }) as SwitchResult;
+        } catch (cause) {
+          result = { status: "failed", reason: errorMessage(cause) };
+        }
+        if (request !== generation.current) return;
+        setResults(rows => [...rows, { ...agent, ...result }]);
+      }
+      setPlan(undefined);
+    } catch (cause) {
+      setError(errorMessage(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const button = "min-h-10 rounded border border-white/20 px-2 disabled:opacity-40";
+  return <section className="space-y-2 rounded-lg border border-cyan-200/30 p-3">
+    <label className="flex flex-wrap items-center gap-2">{t("Switch all agents to")}
+      <select className={button + " bg-black"} disabled={disabled || busy} value={provider ?? ""}
+        onChange={event => {
+          select(event.target.value as Provider);
+          setPlan(undefined); setResults([]); setError(undefined);
+        }}>
+        <option value="" disabled>{t("Choose backend")}</option>
+        {providers.map(p => <option key={p.id} value={p.id} disabled={!p.enabled || !p.ready || !p.revision}>
+          {runtimeLabels[p.id]}
+        </option>)}
+      </select>
+    </label>
+    <p>{t("Includes hidden chats. Uses role defaults and skips busy chats. Sends no messages. Keep this panel open until finished.")}</p>
+    {confirm && !busy && <p>{t("Switch eligible chats to {backend}? {count} chats will be checked.", { backend: runtimeLabels[provider], count: plan.agents.length })}</p>}
+    <div className="flex gap-2">
+      <button type="button" className={button} disabled={disabled || busy || !revision || (confirm && !plan.agents.length)}
+        onClick={run}>{t(confirm ? "Confirm switch" : error || results.length ? "Review again" : "Review switch")}</button>
+      {plan && !busy && <button type="button" className={button} onClick={() => setPlan(undefined)}>{t("Cancel")}</button>}
+    </div>
+    {error && <p role="alert">{t(error)}</p>}
+    {busy && <p role="status">{plan ? t("Checked {done} of {total}", { done: results.length, total: plan.agents.length }) : t("Loading options…")}</p>}
+    {results.length > 0 && <div aria-live="polite" className="max-h-60 overflow-auto">
+      {(Object.keys(resultLabels) as (keyof typeof resultLabels)[]).map(status => {
+        const rows = results.filter(row => row.status === status);
+        return <details key={status}>
+          <summary className="cursor-pointer py-1">{t(resultLabels[status])} ({rows.length})</summary>
+          <ul>{rows.map(row => <li className="break-words" key={row.threadId}>{row.name || row.threadId}{row.reason && " · " + t(row.reason)}</li>)}</ul>
+        </details>;
+      })}
+    </div>}
   </section>;
 }
