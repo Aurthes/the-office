@@ -237,9 +237,9 @@ class CodexOfficeStore {
   }
   sessionFolders(row) {
     if (row.projectId == null) return [this.directory(row.workspace)];
-    const roots = this.project(row.projectId).rootPaths;
-    if (!roots.includes(row.workspace)) throw new Error("This chat's working folder is no longer attached to its project");
-    return roots.map(root => this.directory(root));
+    const roots = this.project(row.projectId).rootPaths.map(root => this.directory(root));
+    if (!roots.includes(this.directory(row.workspace))) throw new Error("This chat's working folder is no longer attached to its project");
+    return roots;
   }
   createSession(input, { recruitment, provider = this.defaultRuntimeProvider, useTemplates = !usesLocalJournal(provider) } = {}) {
     // Manual Recruit and Head recruitment share this complete initializer.
@@ -254,7 +254,7 @@ class CodexOfficeStore {
       if (templateId != null && !template) throw new Error("Recruitment template is unavailable. Choose another template or Fresh defaults.");
       const settings = template ? await this.recruitmentSettings(template, workspace, true) : { model: null, effort: null, accessMode: ":workspace" };
       this.directory(workspace);
-      if (project && !this.project(project.id).rootPaths.includes(workspace)) throw new Error("Project folders changed. Reload before recruiting.");
+      if (project && !this.project(project.id).rootPaths.map(root => this.directory(root)).includes(workspace)) throw new Error("Project folders changed. Reload before recruiting.");
       const id = crypto.randomUUID();
       const session = { id, name, workspace, ...(provider ? { runtimeProvider: provider } : {}), projectId: project?.id ?? null, ...(recruitment ? { recruitment } : {}), updatedAt: Date.now(), status: "idle", settings: this.data.codexDefaults ? inheritModel(settings) : settings,
         avatarSeed: id, avatarProfile: { version: 1, seed: id, duck: createDuckAppearanceFromSeed(id) } };
@@ -357,7 +357,7 @@ class CodexOfficeStore {
       this.data.sessions.push(row); return { threadId: row.id };
     }));
   }
-  reassignSession(input) { const row = this.get(input.threadId), project = this.project(input.projectId); return this.mutation(row.id, () => this.once(input, () => { if (!project.rootPaths.includes(row.workspace)) throw new Error("Attach this chat's working folder to the destination project before moving it"); if (row.status === "running" || this.starting.has(row.id) || this.isBusy(row.id)) throw new Error("Stop this task and terminal before moving the chat"); row.projectId = project.id; return { threadId: row.id, projectId: project.id, project: project.name }; })); }
+  reassignSession(input) { const row = this.get(input.threadId), project = this.project(input.projectId); return this.mutation(row.id, () => this.once(input, () => { if (!project.rootPaths.map(root => this.directory(root)).includes(this.directory(row.workspace))) throw new Error("Attach this chat's working folder to the destination project before moving it"); if (row.status === "running" || this.starting.has(row.id) || this.isBusy(row.id)) throw new Error("Stop this task and terminal before moving the chat"); row.projectId = project.id; return { threadId: row.id, projectId: project.id, project: project.name }; })); }
   archiveSession(input) { return this.mutation(input.threadId, () => this.once(input, async () => { const row = this.get(input.threadId); if (row.status === "running") throw new Error("Stop this task before archiving"); if (row.codexThreadId && row.hasTurns) await this.client.call("thread/archive", { threadId: row.codexThreadId }); row.archived = true; return { threadId: row.id, archived: true }; })); }
   queueMode(id) {
     const row = this.get(id);
