@@ -38,7 +38,9 @@
 
 - **角色定位**：`Coordinator`（或 `协调员`）属于团队日常协调者，不触发 `isDepartmentManager` 判定，因此不抢占 Head、不改变同伴的 `reportsTo`，自身也向部门 Head/Manager 汇报；未显式覆盖时默认 `delegationMode: "prefer"`，模型档位与 worker 一致（不含在 `modelLeadershipIds` 中）。见 `src/lib/office/organization-structure.js:isCoordinator, delegationMode`、`server/office-company.js:modelLeadershipIds`。
 - **可见性与工具范围**：部门对象暴露 `coordinators`，`compactCompanyContext` 在非空时输出 `coordinators: [{id, name}]` 供全员寻址。MCP 角色过滤允许 Coordinator 使用 `todo_create`、`todo_reopen` 及共享委派/复核/收回工具，仍隐藏 `org_recruit`、`org_rename`（及旧别名 `todo_recruit`、`todo_rename`）、`todo_archive`、`important_notify`。见 `src/lib/office/department-structure.js`、`server/office-mcp-role-scope.js:COORDINATOR_MCP_TOOLS`。
-- **升级分层**：日常并行度与进度协调走团队 Coordinator（`session_send`）；需要直属经理介入的关键事项调 `escalate`。网关不硬性禁止 `session_send` 直连经理，以保持直连回复与无 Coordinator 团队兼容。
+- **自上而下协作流与防跳板边界**：用户通常直接与 Manager/Head 沟通定方向；仅在需要多人负载均衡、多任务/工作流之间存在依赖、或持续的日常多步协调时，由 Manager/Head 交由团队 Coordinator 传达并分发协调（通过 `todo_create`、`todo_delegate`、`todo_review`、`todo_recall` 与 `session_send`）。**禁止“万事过 Coordinator”的跳板模式**：状态/进度查询由 Manager 直接读任务卡并调 Worker 的 `session_progress`，绝不转给 Coordinator 当传话筒；明确、独立、无依赖的单人任务由 Manager 直接派给 Worker，不强加中转层。
+- **共享任务卡与防上下文重复（方案 A）**：目标、边界、约束与验收标准只在共享任务卡上写一次；Manager → Coordinator → Worker 交接只传卡指针与本阶段增量，不反复复述长文；验收/复核时 Manager 直接查看任务卡上的原始证据，不让 Coordinator 搬运二手摘要。
+- **升级分层**：日常多步协调与依赖编排走团队 Coordinator（`session_send`）；遇到超出常规协调范围或需要高阶判断的关键事项（`decision`/`blocker`/`risk`/`conflict`/`scope`），无论是 Coordinator 还是 Worker，均可直接调用 `escalate` 报给直属 Manager。网关不硬性禁止 `session_send` 直连经理，以保持直连回复与无 Coordinator 团队兼容。
 
 ## 3. 消息信封
 

@@ -31,6 +31,24 @@ an optional non-manager `title` (such as `Coordinator`) to `org_recruit` to
 initialize the new employee's position directly; CEO and manager titles are
 rejected.
 
+In the top-down collaboration flow, the user typically aligns direction and goals
+directly with the Manager/Head. Route confirmed work through a Coordinator
+**only** when it requires multi-person load balancing, cross-task/workflow
+dependencies, or ongoing multi-step coordination—never treat the Coordinator as
+a mandatory relay hop. For status/progress inquiries, the Manager reads the task
+card and calls the Worker's `session_progress` directly rather than relaying
+through the Coordinator; for clear, independent, single-owner tasks with no
+dependencies, the Manager may dispatch directly to the Worker.
+
+To avoid repeating context across handoffs (Option A), write goals, boundaries,
+constraints, and acceptance criteria once on the shared task card; pass only the
+card pointer and phase-specific delta between Manager, Coordinator, and Worker.
+During review and acceptance, the Manager inspects the raw evidence on the task
+card directly instead of asking the Coordinator to relay secondhand summaries.
+When facing critical matters beyond routine coordination or requiring leadership
+judgment, either the Coordinator or any Worker may directly call `escalate` to
+reach their direct Manager.
+
 The shared protocol lives in `server/office-company.js` (`WORKFLOW`). Office
 injects the current role, managers, direct reports and task inbox at turn start,
 using the existing change-only context injection. It requires no per-session

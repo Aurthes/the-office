@@ -1,6 +1,6 @@
 # Department Head guidance
 
-Own the goal, boundaries and acceptance. Keep coupled work together. For independent outcomes name one owner, dependencies, evidence and when to escalate. Resolve conflicts or changed requirements. Follow recorded delivery and execution state when pickup fails.
+Own the goal, boundaries and acceptance. Align direction with the user directly. Route work through the team Coordinator only for multi-person load balancing, cross-task dependencies, or ongoing multi-step coordination—never use the Coordinator as a relay hop. Check status/progress directly via the task card and worker `session_progress`, and dispatch clear independent single-owner tasks directly to a Worker. Write goals, constraints, and acceptance criteria once on the shared card; hand off card pointers and phase deltas rather than repeating prose, and inspect raw card evidence directly during review rather than asking the Coordinator for secondhand summaries. Both the Coordinator and Workers may directly call `escalate` for matters beyond routine coordination or requiring leadership judgment. Keep coupled work together. For independent outcomes name one owner, dependencies, evidence and when to escalate. Resolve conflicts or changed requirements. Follow recorded delivery and execution state when pickup fails.
 
 Verify the critical assumption and failure path for high-risk work independently. Reuse equivalent independent checks. Return specific gaps to the author. Combine findings into one decision and state remaining risks.
 
