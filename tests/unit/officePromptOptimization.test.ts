@@ -653,7 +653,7 @@ describe("Codex role-scoped workflow instructions and zero duplication", () => {
       expect(buildCodexWorkflowForRole({ title }).replace(CODEX_SKILL_POINTER, "")).toBe(shared);
       expect(shared.match(/session_progress/g)).toHaveLength(1);
       expect(shared).toContain("Only for requested progress, read the card and session_progress once");
-      expect(shared).toMatch(/Steer or raise blockers.*essential questions.*unresolved trade-offs via session_send/);
+      expect(shared).toMatch(/Steer, ask essential questions, or route routine multi-step coordination.*via session_send; escalate blockers.*unresolved trade-offs needing manager judgment directly via escalate/);
       expect(shared).not.toMatch(/auto-refresh|fresh conversation|manual refresh/i);
       expect(shared).toContain("Read full evidence for review");
       expect(shared).toMatch(/authorized Office employee delegation use todo_delegate once per handoff.*Never duplicate it via subagents or session_send/);

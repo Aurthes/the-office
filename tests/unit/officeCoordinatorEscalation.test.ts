@@ -516,9 +516,28 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
       const stored = readInboxMessages()["esc-valid-1"];
       if (stored) {
         expect(stored.recipient).toBe(headA);
-        expect(stored.message).toContain("**[Escalation · blocker] From agent: Maya**");
+        expect(stored.message).toContain("**[Escalation · blocker] From agent: Maya (office)**");
         expect(stored.message).toContain(`[${createdTask.code} · Release Gate](task://${createdTask.id})`);
         expect(stored.context.escalation).toEqual({
+          reason: "blocker",
+          summary: "Need approval for schema break",
+          taskId: createdTask.id,
+          phaseId: createdTask.phases[0].id,
+          managerId: headA,
+        });
+      }
+
+      // Verify task card recorded the escalation event.
+      const taskAfterEsc = (await client.call("todo.get", { id: createdTask.id })).todo;
+      expect(taskAfterEsc.events.some((ev: any) =>
+        String(ev.message || "").includes("Escalated (blocker) to Clara: Need approval for schema break"),
+      )).toBe(true);
+
+      // Verify delivery.incoming exposes context.escalation.
+      const incoming = await client.call("session.inbox", { threadId: headA });
+      const escIncoming = (incoming.messages || []).find((m: any) => m.uid === "esc-valid-1");
+      if (escIncoming) {
+        expect(escIncoming.context?.escalation).toEqual({
           reason: "blocker",
           summary: "Need approval for schema break",
           taskId: createdTask.id,

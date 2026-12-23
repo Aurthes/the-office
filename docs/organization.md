@@ -25,7 +25,7 @@ still reports to the department Head/Manager. Coordinators stay on the worker
 model tier (`modelLeadershipIds` excludes them), are exposed via
 `department.coordinators` and `compactCompanyContext` when non-empty, receive
 the Coordinator workflow delta, and can use `todo_create` and `todo_reopen`
-alongside shared handoff tools while `org_recruit`, `org_rename`,
+alongside shared handoff tools while `org_recruit`, `org_rename`, `org_set_title`,
 `todo_archive`, and `important_notify` remain leadership-only. Heads may pass
 an optional non-manager `title` (such as `Coordinator`) to `org_recruit` to
 initialize the new employee's position directly; CEO and manager titles are
@@ -61,7 +61,7 @@ explicit unavailable/self-work context; delegation fails rather than guessing.
 
 ## One task, real employee conversations, manager acceptance
 
-The existing Office Tasks MCP connection exposes five additional tools, including
+The existing Office Tasks MCP connection exposes six additional organization and handoff tools, including
 in resumed conversations:
 
 - `org_get` (legacy alias `todo_organization`): read the current employee's live reporting line.
@@ -73,21 +73,24 @@ in resumed conversations:
   Workers and Coordinators are rejected. Existing `reportsTo` and
   `delegationMode` are preserved, persisted through Studio `/api/studio` `PUT`
   with read-back confirmation, and immediately reflected on the session stream.
-- `todo_delegate`: give the current assigned task to an existing direct report,
+- `todo_delegate`: hand the current assigned task or phase to an existing active
+  employee (direct report or authorized peer handoff validated by `OfficeTodos`),
   with bounded scope/deliverables, the original user's restrictions and explicit
-  acceptance criteria. The gateway checks the reporting graph again after its
-  readiness read and sends through the normal session sender. It does not spawn
-  temporary employees, change sandbox/approval policies or interrupt a busy chat.
+  acceptance criteria. The gateway checks session readiness and sends through the
+  normal session sender. It does not spawn temporary employees, change
+  sandbox/approval policies or interrupt a busy chat.
 - `todo_submit`: record evidence and return the same task to the delegating
   manager for review. The final unfinished phase remains open.
 - `todo_review`: the delegating manager accepts with verification evidence or
   returns concrete correction feedback to the same worker. Acceptance itself
   does not close the goal. Nested handoffs return up the same chain before the
   final manager checks the last phase.
-- `escalate`: available to all employees with an active direct manager to raise
-  critical `decision`, `blocker`, `risk`, `conflict`, or `scope` items directly
-  to a reporting manager through the durable delivery queue (with `requestId`
-  idempotency, `context.escalation` metadata, and strict direct-manager routing).
+- `escalate`: available to all employees with an active direct manager (or an
+  explicit `managerId` matching the task's `ownerId` or phase `acceptanceManagerId`)
+  to raise critical `decision`, `blocker`, `risk`, `conflict`, or `scope` items
+  directly to a manager through the durable delivery queue (with `requestId`
+  idempotency, `context.escalation` metadata, task card event logging, and
+  best-effort Coordinator FYI when the phase was delegated by a Coordinator).
 
 `todo_recall` lets the delegating manager take an unsuccessful handoff back,
 without treating it as accepted. Inspect the worker first; active work must be

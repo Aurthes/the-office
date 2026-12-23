@@ -48,19 +48,19 @@ function organizationDepartments(projects, people, descriptions = {}) {
   }
   for (const department of departments.values()) {
     const members = new Set(department.members.map(p => p.id));
-    const managers = department.members.filter(p => isDepartmentManager(p) || referenced.has(p.id));
+    const managers = department.members.filter(p => !isCoordinator(p) && (isDepartmentManager(p) || referenced.has(p.id)));
     const candidates = new Set(managers.map(p => p.id));
     const hasDepartmentManager = (person, seen = new Set()) => person.reportsTo.some(id => {
       if (seen.has(id) || id === CEO_ID) return false;
       seen.add(id);
       return candidates.has(id) || (byId.has(id) && members.has(id) && hasDepartmentManager(byId.get(id), seen));
     });
-    department.heads = managers.filter(p => !hasDepartmentManager(p));
+    department.heads = managers.filter(p => !hasDepartmentManager(p) && !isCoordinator(p));
     // One manager may own several departments. Derive external managers from
     // existing reporting edges only; the CEO is not a replacement department Head.
     if (!department.heads.length) {
       const external = new Set();
-      for (const person of department.members) for (const id of person.reportsTo) if (id !== CEO_ID && !members.has(id) && byId.has(id)) external.add(id);
+      for (const person of department.members) for (const id of person.reportsTo) if (id !== CEO_ID && !members.has(id) && byId.has(id) && !isCoordinator(byId.get(id))) external.add(id);
       department.heads = [...external].map(id => byId.get(id));
     }
     department.coordinators = department.members.filter(isCoordinator);

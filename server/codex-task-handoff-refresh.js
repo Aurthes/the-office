@@ -31,6 +31,7 @@ function alreadyHandled(task, id, currentHandoff) {
 }
 
 const DEFAULT_MAX_TASK_REFRESH_ATTEMPTS = 3;
+const DEFAULT_MAX_TRANSIENT_RETRIES = 10;
 const DEFAULT_RETRY_DELAY_MS = 100;
 
 function isTransientBoundaryCancel(result) {
@@ -87,9 +88,11 @@ function headPendingWorkerDelegation(todos, id, row = null, maxAttempts = DEFAUL
   return pending[0];
 }
 
-function createTaskHandoffRefresh({ store, todos, refresh, delivery, waiting = () => {}, maxAttempts = DEFAULT_MAX_TASK_REFRESH_ATTEMPTS, retryDelayMs = DEFAULT_RETRY_DELAY_MS }) {
+function createTaskHandoffRefresh({ store, todos, refresh, delivery, waiting = () => {}, maxAttempts = DEFAULT_MAX_TASK_REFRESH_ATTEMPTS, maxTransientRetries = DEFAULT_MAX_TRANSIENT_RETRIES, retryDelayMs = DEFAULT_RETRY_DELAY_MS }) {
   const boundedMaxAttempts = Number.isInteger(maxAttempts) && maxAttempts >= 1 ? maxAttempts : DEFAULT_MAX_TASK_REFRESH_ATTEMPTS;
+  const boundedMaxTransientRetries = Number.isInteger(maxTransientRetries) && maxTransientRetries >= 1 ? maxTransientRetries : DEFAULT_MAX_TRANSIENT_RETRIES;
   const retryTimers = new Map();
+  const transientRetries = new Map();
   let closed = false;
 
   const clearRetryTimer = id => {
@@ -143,6 +146,7 @@ function createTaskHandoffRefresh({ store, todos, refresh, delivery, waiting = (
       closed = true;
       for (const timer of retryTimers.values()) clearTimeout(timer);
       retryTimers.clear();
+      transientRetries.clear();
     },
     async delivery(id, source, _message, current) {
       // CRITICAL invariant: ordinary human chat messages (no taskId) and
@@ -239,18 +243,27 @@ function createTaskHandoffRefresh({ store, todos, refresh, delivery, waiting = (
           return proceed;
         }
 
+        const transientKey = `${id}:${source.id}`;
         if (blockers.length) {
           if (onlyTransientBlockers(blockers)) {
+            const count = (transientRetries.get(transientKey) || 0) + 1;
+            transientRetries.set(transientKey, count);
             const deferred = { status: "deferred", reasons: blockers };
             waiting(id, source, deferred);
+            if (count <= boundedMaxTransientRetries) {
+              scheduleRetry(id);
+              scheduledRetry = true;
+            }
             return false;
           }
+          transientRetries.delete(transientKey);
           // Non-transient blocker (e.g. other active task responsibility, voice
           // call, backend not ready, pending user input): skip refresh so
           // delivery proceeds in the current conversation without stranding.
           proceed = true;
           return true;
         }
+        transientRetries.delete(transientKey);
 
         const result = await refresh.refresh({
           threadId: id,
@@ -280,4 +293,4 @@ function createTaskHandoffRefresh({ store, todos, refresh, delivery, waiting = (
   };
 }
 
-module.exports = { createTaskHandoffRefresh, alreadyHandled, isTransientBoundaryCancel, DEFAULT_MAX_TASK_REFRESH_ATTEMPTS };
+module.exports = { createTaskHandoffRefresh, alreadyHandled, isTransientBoundaryCancel, DEFAULT_MAX_TASK_REFRESH_ATTEMPTS, DEFAULT_MAX_TRANSIENT_RETRIES };

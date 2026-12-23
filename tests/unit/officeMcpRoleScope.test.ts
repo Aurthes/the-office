@@ -76,11 +76,13 @@ async function invokeMockHandler(
 }
 
 describe("office-mcp-role-scope unit contract", () => {
-  it("detects leadership contexts accurately and fails safe to true on missing/invalid/unavailable context", () => {
+  it("detects leadership contexts accurately, aligns isDepartmentManager, excludes Coordinator, and fails closed on missing/invalid/unavailable context", () => {
     expect(isLeadershipCompanyContext(WORKER_COMPANY, WORKER_ID)).toBe(false);
     expect(isLeadershipCompanyContext(HEAD_COMPANY, HEAD_ID)).toBe(true);
     expect(isLeadershipCompanyContext({ agentId: CEO_ID, title: "Worker", canRecruit: false, directReports: [] }, CEO_ID)).toBe(true);
     expect(isLeadershipCompanyContext({ agentId: WORKER_ID, title: "CEO", canRecruit: false, directReports: [] }, WORKER_ID)).toBe(true);
+    expect(isLeadershipCompanyContext({ agentId: WORKER_ID, title: "Manager", canRecruit: false, directReports: [] }, WORKER_ID)).toBe(true);
+    expect(isLeadershipCompanyContext({ agentId: WORKER_ID, title: "经理", canRecruit: false, directReports: [] }, WORKER_ID)).toBe(true);
     expect(isLeadershipCompanyContext({ agentId: WORKER_ID, title: "Worker", canRecruit: true, directReports: [] }, WORKER_ID)).toBe(true);
     expect(isLeadershipCompanyContext({ agentId: WORKER_ID, title: "Worker", canRecruit: false, directReports: [{ id: "sub-1" }] }, WORKER_ID)).toBe(true);
     expect(
@@ -90,11 +92,15 @@ describe("office-mcp-role-scope unit contract", () => {
       ),
     ).toBe(true);
 
-    // Fail-safe cases: never lock anyone out when company context is missing/invalid/unavailable
-    expect(isLeadershipCompanyContext(null, WORKER_ID)).toBe(true);
-    expect(isLeadershipCompanyContext(undefined, WORKER_ID)).toBe(true);
-    expect(isLeadershipCompanyContext("invalid", WORKER_ID)).toBe(true);
-    expect(isLeadershipCompanyContext({ agentId: WORKER_ID, title: "Worker", unavailable: true }, WORKER_ID)).toBe(true);
+    // Coordinator is always excluded from leadership even with directReports/canRecruit.
+    expect(isLeadershipCompanyContext({ agentId: WORKER_ID, title: "Coordinator", canRecruit: true, directReports: [{ id: "sub-1" }] }, WORKER_ID)).toBe(false);
+    expect(isLeadershipCompanyContext({ agentId: WORKER_ID, title: "协调员", canRecruit: true, directReports: [{ id: "sub-1" }] }, WORKER_ID)).toBe(false);
+
+    // Fail-closed cases: missing/invalid/unavailable company context is NOT treated as leadership.
+    expect(isLeadershipCompanyContext(null, WORKER_ID)).toBe(false);
+    expect(isLeadershipCompanyContext(undefined, WORKER_ID)).toBe(false);
+    expect(isLeadershipCompanyContext("invalid", WORKER_ID)).toBe(false);
+    expect(isLeadershipCompanyContext({ agentId: WORKER_ID, title: "Worker", unavailable: true }, WORKER_ID)).toBe(false);
   });
 
   it("supports OFFICE_MCP_ROLE_SCOPING opt-out values and defaults to enabled", () => {
@@ -178,14 +184,14 @@ describe("office-mcp-role-scope unit contract", () => {
 });
 
 describe("office-mcp-http role-scoping integration", () => {
-  it("scopes tools/list by actor bearer token, records accurate catalog meter bytes, fails safe on resolver error, and never blocks tools/call", async () => {
+  it("scopes tools/list by actor bearer token, records accurate catalog meter bytes, fails closed on resolver error, and blocks hidden tools on tools/call", async () => {
     const tokens = new Map([
       ["worker-tok", WORKER_ID],
       ["head-tok", HEAD_ID],
       ["broken-tok", "99999999-9999-4999-8999-999999999999"],
     ]);
     const dispatch = vi.fn(async (_actor: string, _cred: string, method: string) => {
-      if (method === "todo.create") return { todo: { id: "t-1", code: "T1", title: "Allowed at HTTP layer" } };
+      if (method === "todo.create") return { todo: { id: "t-1", code: "T1", title: "Allowed for Head" } };
       return { ok: true };
     });
     const recorded: Array<Record<string, unknown>> = [];
@@ -235,13 +241,13 @@ describe("office-mcp-http role-scoping integration", () => {
     expect(headList.some((t: { name: string }) => t.name === "todo_recruit")).toBe(false);
     expect(headList.some((t: { name: string }) => t.name === "session_refresh")).toBe(false);
 
-    // Broken resolver fails safe to leadership (29 tools)
+    // Broken resolver fails closed to non-leadership (22 tools)
     const brokenRes = await invokeMockHandler(handler, {
       headers: { authorization: "Bearer broken-tok" },
       body: JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/list", params: {} }),
     });
     expect(brokenRes.status).toBe(200);
-    expect(JSON.parse(brokenRes.body).result.tools).toHaveLength(29);
+    expect(JSON.parse(brokenRes.body).result.tools).toHaveLength(22);
 
     // Meter recorded exact filtered counts (once per tools/list, no double recording)
     const catalogEvents = recorded.filter(e => e.kind === "catalog");
@@ -250,25 +256,65 @@ describe("office-mcp-http role-scoping integration", () => {
     expect(catalogEvents[0].bytes).toBe(Buffer.byteLength(JSON.stringify({ tools: workerList }), "utf8"));
     expect(catalogEvents[1].toolCount).toBe(29);
     expect(catalogEvents[1].bytes).toBe(Buffer.byteLength(JSON.stringify({ tools: headList }), "utf8"));
-    expect(catalogEvents[2].toolCount).toBe(29);
+    expect(catalogEvents[2].toolCount).toBe(22);
 
-    // tools/call is NEVER blocked by role scoping (backend permission enforcement remains authoritative)
-    const callRes = await invokeMockHandler(handler, {
+    // tools/call enforces the same role filter: Worker cannot call leadership-only or UI-only tools.
+    const blockedWorkerCall = await invokeMockHandler(handler, {
       headers: { authorization: "Bearer worker-tok" },
       body: JSON.stringify({
         jsonrpc: "2.0",
         id: 4,
         method: "tools/call",
-        params: { name: "todo_create", arguments: { title: "Direct user request", requestId: "req-1" } },
+        params: { name: "todo_create", arguments: { title: "Unauthorized", requestId: "req-1" } },
       }),
     });
-    expect(callRes.status).toBe(200);
-    expect(JSON.parse(callRes.body).result.isError).toBeUndefined();
-    expect(dispatch).toHaveBeenCalledWith(WORKER_ID, "worker-tok", "todo.create", {
-      executionMode: "phases",
-      title: "Direct user request",
-      requestId: "req-1",
+    expect(blockedWorkerCall.status).toBe(200);
+    expect(JSON.parse(blockedWorkerCall.body).result.isError).toBe(true);
+    expect(JSON.parse(blockedWorkerCall.body).result.content[0].text).toMatch(/not permitted/i);
+    expect(dispatch).not.toHaveBeenCalled();
+
+    // Legacy alias is also blocked for Worker.
+    const blockedAliasCall = await invokeMockHandler(handler, {
+      headers: { authorization: "Bearer worker-tok" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 5,
+        method: "tools/call",
+        params: { name: "todo_recruit", arguments: { name: "X", reason: "nope", requestId: "req-2" } },
+      }),
     });
+    expect(JSON.parse(blockedAliasCall.body).result.isError).toBe(true);
+    expect(dispatch).not.toHaveBeenCalled();
+
+    // Head IS allowed to call todo_create.
+    const headCall = await invokeMockHandler(handler, {
+      headers: { authorization: "Bearer head-tok" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 6,
+        method: "tools/call",
+        params: { name: "todo_create", arguments: { title: "Allowed for Head", requestId: "req-3" } },
+      }),
+    });
+    expect(headCall.status).toBe(200);
+    expect(JSON.parse(headCall.body).result.isError).toBeUndefined();
+    expect(dispatch).toHaveBeenCalledWith(HEAD_ID, "head-tok", "todo.create", {
+      executionMode: "phases",
+      title: "Allowed for Head",
+      requestId: "req-3",
+    });
+
+    // Head is still blocked from UI-only tools like session_refresh.
+    const blockedUiCall = await invokeMockHandler(handler, {
+      headers: { authorization: "Bearer head-tok" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 7,
+        method: "tools/call",
+        params: { name: "session_refresh", arguments: { threadId: WORKER_ID } },
+      }),
+    });
+    expect(JSON.parse(blockedUiCall.body).result.isError).toBe(true);
   });
 
   it("keeps full tools/list backward-compatible when resolveCompany is omitted", async () => {

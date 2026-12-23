@@ -187,6 +187,7 @@ class OfficeDelivery {
       taskId: row.taskId, phaseId: row.phaseId, handoffId: row.handoffId,
       batchId: row.sender?.source === "user" ? row.id : row.batchId,
       ...(row.batchId ? { deliveryBatchId: row.batchId } : {}),
+      ...(row.context?.escalation ? { context: { escalation: row.context.escalation } } : {}),
       lastWait: this.waitFor(recipient, row.id), error: row.error })),
       nextCursor: start + page.length < rows.length ? page.at(-1)?.id : null };
   }

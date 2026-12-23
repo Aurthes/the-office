@@ -1,6 +1,6 @@
 "use strict";
 
-const { isCoordinator } = require("../src/lib/office/organization-structure");
+const { isCoordinator, isDepartmentManager } = require("../src/lib/office/organization-structure");
 
 const CEO_ID = "00000000-0000-4000-8000-000000000001";
 
@@ -38,11 +38,18 @@ function roleScopeEnabled(env = process.env) {
 }
 
 function isLeadershipCompanyContext(company, actorId) {
-  // Fail-safe: if company context is missing, invalid, or marked unavailable,
-  // treat the actor as leadership so no employee is ever locked out.
-  if (!company || typeof company !== "object" || company.unavailable === true) return true;
+  // Fail-closed: if company context is missing, invalid, or marked unavailable,
+  // do not grant leadership tools.
+  if (!company || typeof company !== "object" || company.unavailable === true) return false;
+  if (isCoordinator(company)) return false;
   const id = actorId || company.agentId || null;
-  if (id === CEO_ID || company.title === "CEO" || company.title === "Head") return true;
+  if (
+    id === CEO_ID
+    || /^ceo$/i.test(String(company.title || "").trim())
+    || isDepartmentManager({ title: company.title })
+  ) {
+    return true;
+  }
   if (company.canRecruit === true) return true;
   if (Array.isArray(company.directReports) && company.directReports.length > 0) return true;
   if (
