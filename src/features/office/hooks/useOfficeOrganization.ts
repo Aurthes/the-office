@@ -42,7 +42,12 @@ export function useOfficeOrganization({ roster, names, coordinator, gatewayUrl, 
         const organization = reconcileOrganization(saved, roster);
         const savedAvatar = resolveAgentAvatarProfile(settings, gatewayUrl, CEO_ID);
         const avatar = savedAvatar || createDefaultAgentAvatarProfile(CEO_ID);
-        const patch = organizationPatch(saved, organization), changed = Object.keys(patch).length > 0;
+        // Auto-reconcile only fills in or updates positions present in the current roster;
+        // never emit null deletions when the client roster lags behind server-side recruitment.
+        const patch = Object.fromEntries(
+          Object.entries(organizationPatch(saved, organization)).filter((entry): entry is [string, OfficePosition] => entry[1] !== null),
+        );
+        const changed = Object.keys(patch).length > 0;
         if (changed || !savedAvatar) await coordinator.applyPatchNow({
           ...(changed ? { office: { [gatewayUrl]: { organization: patch } } } : {}),
           ...(!savedAvatar ? { avatars: { [gatewayUrl]: { [CEO_ID]: avatar } } } : {}),

@@ -52,11 +52,71 @@ it("removes an archived manager's layer and persists it without repeatedly rewri
   await waitFor(() => expect(hook.result.current.ceoAvatar).not.toBeNull());
   hook.rerender({ ...f.props, roster: { projects: [], members: [{ id: "firefighter", projectId: null }] } });
   await waitFor(() => expect(hook.result.current.people.find(person => person.id === "firefighter")).toMatchObject({ title: "Worker", reportsTo: [CEO_ID] }));
-  expect(f.updateSettings.mock.calls.at(-1)?.[0].office?.gateway?.organization?.ranger).toBeNull();
+  expect(f.updateSettings.mock.calls.at(-1)?.[0].office?.gateway?.organization).toEqual({ firefighter: { title: "Worker", reportsTo: [CEO_ID] } });
   const writes = f.updateSettings.mock.calls.length;
   await act(async () => window.dispatchEvent(new Event("focus")));
   expect(f.updateSettings).toHaveBeenCalledTimes(writes);
   hook.unmount(); f.coordinator.dispose();
+});
+it("does not delete a newly recruited Coordinator when client roster lags behind saved settings", async () => {
+  const departmentRoster = { projects: [{ id: "office", name: "Office" }], members: [{ id: "head", projectId: "office" }, { id: "worker", projectId: "office" }] };
+  let settings = mergeStudioSettings(defaultStudioSettings(), {
+    office: {
+      gateway: {
+        organization: {
+          [CEO_ID]: { title: "CEO", reportsTo: [] },
+          head: { title: "Head", reportsTo: [CEO_ID] },
+          worker: { title: "Worker", reportsTo: ["head"] },
+        },
+      },
+    },
+  });
+  const updateSettings = vi.fn(async (patch: StudioSettingsPatch) => { settings = mergeStudioSettings(settings, patch); return { settings: sanitizeStudioSettings(settings) }; });
+  const fetchSettings = vi.fn(async () => ({ settings: sanitizeStudioSettings(settings) }));
+  const coordinator = new StudioSettingsCoordinator({ updateSettings, fetchSettings });
+  const names = new Map([["head", "Clara"], ["worker", "Leo"], ["worker-2", "Maya"], ["coord", "Quinn"]]);
+  const baseProps = { roster: departmentRoster, names, coordinator, gatewayUrl: "gateway", enabled: true };
+  const hook = renderHook(props => useOfficeOrganization(props), { initialProps: baseProps });
+  await waitFor(() => expect(hook.result.current.ceoAvatar).not.toBeNull());
+
+  // Simulate server-side initializePosition persisting a newly recruited Coordinator
+  // before the browser receives the updated roster containing that member.
+  settings = mergeStudioSettings(settings, {
+    office: { gateway: { organization: { coord: { title: "Coordinator", reportsTo: ["head"] } } } },
+  });
+
+  // Trigger auto-reconcile from a lagging roster update (another member changed, coord not yet in roster).
+  const laggingRoster = {
+    projects: departmentRoster.projects,
+    members: [...departmentRoster.members, { id: "worker-2", projectId: "office" }],
+  };
+  hook.rerender({ ...baseProps, roster: laggingRoster });
+  await waitFor(() => expect(hook.result.current.people.find(person => person.id === "worker-2")).toMatchObject({ title: "Worker", reportsTo: ["head"] }));
+  await act(async () => window.dispatchEvent(new Event("focus")));
+
+  for (const [patch] of updateSettings.mock.calls) {
+    const orgPatch = patch.office?.gateway?.organization;
+    if (!orgPatch) continue;
+    expect(Object.values(orgPatch)).not.toContain(null);
+    expect(orgPatch).not.toHaveProperty("coord");
+  }
+  expect(settings.office?.gateway?.organization?.coord).toEqual({ title: "Coordinator", reportsTo: ["head"] });
+
+  // Next frame: the newly recruited Coordinator arrives in roster and must keep title "Coordinator".
+  const writesBeforeArrival = updateSettings.mock.calls.length;
+  const fullRoster = {
+    projects: departmentRoster.projects,
+    members: [...laggingRoster.members, { id: "coord", projectId: "office", recruitedBy: "head" }],
+  };
+  hook.rerender({ ...baseProps, roster: fullRoster });
+  await waitFor(() => expect(hook.result.current.people.find(person => person.id === "coord")).toMatchObject({ title: "Coordinator", reportsTo: ["head"] }));
+  expect(updateSettings).toHaveBeenCalledTimes(writesBeforeArrival);
+  expect(settings.office?.gateway?.organization?.coord).toEqual({ title: "Coordinator", reportsTo: ["head"] });
+
+  // Explicit editing via savePosition continues to work normally.
+  await act(() => hook.result.current.savePosition("coord", { title: "Coordinator", reportsTo: ["head", CEO_ID] }));
+  expect(hook.result.current.people.find(person => person.id === "coord")).toMatchObject({ title: "Coordinator", reportsTo: ["head", CEO_ID] });
+  hook.unmount(); coordinator.dispose();
 });
 it("persists a restored Manager and its new reports together, then retains them after remount", async () => {
   const f = fixture(), hook = renderHook(props => useOfficeOrganization(props), { initialProps: f.props });
@@ -66,7 +126,7 @@ it("persists a restored Manager and its new reports together, then retains them 
   await waitFor(() => expect(hook.result.current.people.find(person => person.id === "new-manager")?.reportsTo).toEqual([CEO_ID]));
   await act(() => hook.result.current.savePosition("new-manager", { title: "Manager", reportsTo: [CEO_ID] }));
   const patch = f.updateSettings.mock.calls.at(-1)![0].office!.gateway!.organization!;
-  expect(patch).toEqual({ "new-manager": { title: "Manager", reportsTo: [CEO_ID] }, firefighter: { title: "Worker", reportsTo: ["new-manager"] } });
+  expect(patch).toEqual({ ranger: null, "new-manager": { title: "Manager", reportsTo: [CEO_ID] }, firefighter: { title: "Worker", reportsTo: ["new-manager"] } });
   hook.unmount(); const next = renderHook(() => useOfficeOrganization({ ...f.props, roster: flatRoster }));
   await waitFor(() => expect(next.result.current.people.find(person => person.id === "firefighter")?.reportsTo).toEqual(["new-manager"]));
   const writes = f.updateSettings.mock.calls.length;
