@@ -467,3 +467,108 @@ it("edits priority alone with a minimal CAS metadata request, shows a badge and 
   fireEvent.click(screen.getByRole("button", { name: "Save to-do" }));
   await waitFor(() => expect(f.call).toHaveBeenCalledWith("todo.edit", expect.objectContaining({ id: "todo", revision: 4, priority: null })));
 });
+
+it("renders parent/child links in detail and card badges, navigates via click, and omits empty states", async () => {
+  const parent: OfficeTodo = {
+    id: "parent-1", code: "T1479", revision: 2, title: "Coordinate launch", documentation: "", departmentId: "alpha", departmentName: "Alpha",
+    assigneeId: "alice", assigneeName: "Alice", assigneeAvailable: true, status: "running", archived: false, progress: 0,
+    phases: [{ id: "p1", title: "Coordinate", elapsedMs: 0, startedAt: null, completedAt: null }], events: [],
+    childTasks: [
+      { id: "child-1", code: "T1480", title: "Backend API", status: "done" },
+      { id: "child-2", code: "T1481", title: "Frontend UI", status: "running" },
+    ],
+  };
+  const child1: OfficeTodo = {
+    ...parent, id: "child-1", code: "T1480", title: "Backend API", status: "done",
+    parentTaskId: "parent-1", parentTask: { id: "parent-1", code: "T1479", title: "Coordinate launch", status: "running" },
+    childTasks: undefined,
+  };
+  const child2: OfficeTodo = {
+    ...parent, id: "child-2", code: "T1481", title: "Frontend UI", status: "running",
+    parentTaskId: "parent-1", parentTask: { id: "parent-1", code: "T1479", title: "Coordinate launch", status: "running" },
+    childTasks: [],
+  };
+  const standalone: OfficeTodo = {
+    ...parent, id: "solo-1", code: "T1482", title: "Standalone task", status: "queued",
+    parentTaskId: null, parentTask: null, childTasks: [],
+  };
+  const byId = new Map<string, OfficeTodo>([[parent.id, parent], [child1.id, child1], [child2.id, child2], [standalone.id, standalone]]);
+  // Only parent, child1, and standalone are in todo.list; child2 must be fetched via todo.get
+  const call = vi.fn<(method: string, params: unknown) => Promise<unknown>>(async (method, params) => {
+    if (method === "todo.list") return { todos: [parent, child1, standalone], total: 3, departments: [{ id: "alpha", name: "Alpha", total: 3, running: 1, unassigned: 0 }], agents: [{ id: "alice", name: "Alice", projectId: "alpha" }], serverTime: Date.now() };
+    const id = (params as { id: string }).id;
+    return { todo: byId.get(id), serverTime: Date.now() };
+  });
+  const client = { call, onEvent: vi.fn(() => () => {}) } as unknown as Pick<GatewayClient, "call" | "onEvent">;
+  render(createElement(TaskBoard, { open: true, onClose: vi.fn(), onOpenSession: vi.fn(), connected: true, client }));
+
+  await screen.findByRole("dialog", { name: "Task board" });
+  const cards = await screen.findAllByTestId("todo-card");
+  expect(cards).toHaveLength(3);
+  // Parent card has sub count badge, no parent badge
+  expect(within(cards[0]).getByText("2 sub")).toBeInTheDocument();
+  expect(cards[0].querySelectorAll(".todo-relation-badge")).toHaveLength(1);
+  // Child card has parent code badge, no sub count badge
+  expect(within(cards[1]).getByText("↳ T1479")).toBeInTheDocument();
+  expect(cards[1].querySelectorAll(".todo-relation-badge")).toHaveLength(1);
+  // Standalone card renders no relation wrapper/badges at all
+  expect(cards[2].querySelector(".todo-relations")).toBeNull();
+
+  // Open parent detail -> shows Child tasks section, no Parent task button
+  fireEvent.click(within(cards[0]).getByRole("button", { name: /Coordinate launch/ }));
+  expect(await screen.findByRole("heading", { name: "T1479 · Coordinate launch" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /Parent task/ })).toBeNull();
+  const childRegion = screen.getByRole("region", { name: "Child tasks" });
+  expect(within(childRegion).getByRole("button", { name: /T1480.*Backend API.*Completed/ })).toBeInTheDocument();
+  const child2Btn = within(childRegion).getByRole("button", { name: /T1481.*Frontend UI.*Active/ });
+
+  // Click child2 (not in todo.list) -> loads via todo.get and shows Parent task button, no Child tasks section
+  fireEvent.click(child2Btn);
+  await waitFor(() => expect(call).toHaveBeenCalledWith("todo.get", { id: "child-2" }));
+  expect(await screen.findByRole("heading", { name: "T1481 · Frontend UI" })).toBeInTheDocument();
+  expect(screen.queryByRole("region", { name: "Child tasks" })).toBeNull();
+  const parentBtn = screen.getByRole("button", { name: /Parent task.*T1479.*Coordinate launch.*Active/ });
+
+  // Click parent button -> navigates back to parent detail
+  fireEvent.click(parentBtn);
+  await waitFor(() => expect(call).toHaveBeenCalledWith("todo.get", { id: "parent-1" }));
+  expect(await screen.findByRole("heading", { name: "T1479 · Coordinate launch" })).toBeInTheDocument();
+
+  // Return to list and open standalone -> neither Parent task nor Child tasks rendered
+  fireEvent.click(screen.getByRole("button", { name: "Task list" }));
+  const listCards = await screen.findAllByTestId("todo-card");
+  fireEvent.click(within(listCards[2]).getByRole("button", { name: /Standalone task/ }));
+  expect(await screen.findByRole("heading", { name: "T1482 · Standalone task" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /Parent task/ })).toBeNull();
+  expect(screen.queryByRole("region", { name: "Child tasks" })).toBeNull();
+});
+
+it("falls back to parentTaskId when parentTask metadata is absent and renders localized zh-CN labels", async () => {
+  setUiLanguage("zh-CN");
+  const parent: OfficeTodo = {
+    id: "uuid-parent-99", code: "T1499", revision: 1, title: "父卡标题", documentation: "", departmentId: "alpha", departmentName: "Alpha",
+    assigneeId: "alice", assigneeName: "Alice", assigneeAvailable: true, status: "queued", archived: false, progress: 0,
+    phases: [{ id: "p1", title: "Plan", elapsedMs: 0, startedAt: null, completedAt: null }], events: [],
+    childTasks: [{ id: "child-x", code: "T1500", title: "子卡标题", status: "paused" }],
+  };
+  const child: OfficeTodo = {
+    ...parent, id: "child-x", code: "T1500", title: "子卡标题", status: "paused",
+    parentTaskId: "uuid-parent-99", parentTask: null, childTasks: undefined,
+  };
+  const call = vi.fn<(method: string, params: unknown) => Promise<unknown>>(async (method, params) => {
+    if (method === "todo.list") return { todos: [parent, child], total: 2, departments: [{ id: "alpha", name: "Alpha", total: 2, running: 0, unassigned: 0 }], agents: [], serverTime: Date.now() };
+    return { todo: (params as { id: string }).id === "uuid-parent-99" ? parent : child, serverTime: Date.now() };
+  });
+  const client = { call, onEvent: vi.fn(() => () => {}) } as unknown as Pick<GatewayClient, "call" | "onEvent">;
+  render(createElement(TaskBoard, { open: true, taskId: "child-x", onClose: vi.fn(), onOpenSession: vi.fn(), connected: true, client }));
+
+  const fallbackParentBtn = await screen.findByRole("button", { name: /父任务.*uuid-parent-99/ });
+  fireEvent.click(fallbackParentBtn);
+  await waitFor(() => expect(call).toHaveBeenCalledWith("todo.get", { id: "uuid-parent-99" }));
+  expect(await screen.findByRole("heading", { name: "T1499 · 父卡标题" })).toBeInTheDocument();
+  expect(screen.getByRole("region", { name: "子任务" })).toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole("button", { name: /任务列表|Task list/ }));
+  const cards = await screen.findAllByTestId("todo-card");
+  expect(within(cards[0]).getByText("1 个子任务")).toBeInTheDocument();
+});

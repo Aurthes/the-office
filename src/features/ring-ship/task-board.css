@@ -66,3 +66,16 @@
 .todo-markdown .katex-display { max-width: 100%; overflow-x: auto; margin: 8px 0; }
 
 .todo-priority{white-space:nowrap;font-size:11px;color:#bce7df;border:1px solid #a4c6c52c;border-radius:4px;padding:2px 5px}
+
+/* Lightweight parent/child task links */
+.todo-relations { display: flex; flex-wrap: wrap; gap: 6px; margin: -4px 0 8px; }
+.todo-relation-badge { display: inline-flex; align-items: center; gap: 4px; font-size: 10px; line-height: 1.4; padding: 2px 6px; border-radius: 4px; border: 1px solid #a4c6c52c; background: #0d202d99; color: #9dc5cb; white-space: nowrap; }
+.todo-parent-link { margin: 8px 0 4px; }
+.todo-dialog .todo-link-item { min-height: 30px; padding: 5px 10px; gap: 8px; justify-content: flex-start; text-align: left; border-color: #a4c6c52c; background: #14283288; color: #d5ebe8; font-size: 12px; }
+.todo-dialog .todo-link-item:hover { border-color: #7bcdb154; background: #1a3542; }
+.todo-dialog .todo-parent-button { max-width: 100%; }
+.todo-link-label { font-size: 11px; color: #8faeb8; white-space: nowrap; flex-shrink: 0; }
+.todo-link-title { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.todo-child-tasks { margin-top: 16px; }
+.todo-child-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.todo-dialog .todo-child-list .todo-link-item { width: 100%; }
