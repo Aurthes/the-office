@@ -5,7 +5,10 @@ const { ceo: CEO_ID, legacyCeo: LEGACY_CEO_ID } = require("./identities.json");
 const OPEN_DEPARTMENT_ID = "open-workspace";
 
 /** @param {import("./organization").OfficePosition} [position] */
-const isDepartmentManager = (position) => /^(head|manager|主管|经理|部门经理)$/i.test(position?.title.trim() || "");
+const isDepartmentManager = (position) => /^(head|manager|主管|经理|部门经理)$/i.test(position?.title?.trim() || "");
+
+/** @param {import("./organization").OfficePosition} [position] */
+const isCoordinator = (position) => /^(coordinator|协调员)$/i.test(position?.title?.trim() || "");
 
 /** @param {unknown} value @returns {import("./organization").OfficeOrganization} */
 function normalizeOrganization(value) {
@@ -99,6 +102,6 @@ function reconcileOrganization(current, roster, preferredHeads = {}) {
 
 /** @param {string} id @param {import("./organization").OfficePosition} position @param {boolean} hasReports @returns {import("./organization").DelegationMode} */
 function delegationMode(id, position, hasReports) {
-  return position.delegationMode || (id === CEO_ID ? "prefer" : hasReports || isDepartmentManager(position) ? "auto" : "self");
+  return position.delegationMode || (id === CEO_ID || isCoordinator(position) ? "prefer" : hasReports || isDepartmentManager(position) ? "auto" : "self");
 }
-module.exports = { isDepartmentManager, normalizeOrganization, assertReportingStructure, mergeOrganization, reconcileOrganization, delegationMode };
+module.exports = { isDepartmentManager, isCoordinator, normalizeOrganization, assertReportingStructure, mergeOrganization, reconcileOrganization, delegationMode };

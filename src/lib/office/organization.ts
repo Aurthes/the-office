@@ -15,7 +15,7 @@ export type OrganizationPerson = OfficePosition & { id: string; name: string; de
 export type DepartmentResourcePage = "toolbox" | "library";
 export type OrganizationView = { companyTools?: CompanyTools; saveCompanyTool?: (assetId:string, entry:DepartmentAsset)=>Promise<void>; openDepartmentResource?: (id: string, page: DepartmentResourcePage) => void; departmentAssetsState?: { scope: string; ready: boolean; error: string }; departmentAssets?: DepartmentAssets; saveDepartmentAsset?: (departmentId: string, assetId: string, entry: DepartmentAsset) => Promise<void>; departments?: OrganizationDepartment[]; openDepartment?: (id?: string) => void; saveDepartmentDescription?: (id: string, description: string) => Promise<void>; focusPerson?: (id: string) => void; focusRequest?: { id: string; request: number } | null; people: OrganizationPerson[]; ceoAvatar: AgentAvatarProfile | null; savePosition: (id: string, position: OfficePosition) => Promise<void> };
 
-export { isDepartmentManager, normalizeOrganization, assertReportingStructure, mergeOrganization, reconcileOrganization, delegationMode } from "./organization-structure";
+export { isDepartmentManager, isCoordinator, normalizeOrganization, assertReportingStructure, mergeOrganization, reconcileOrganization, delegationMode } from "./organization-structure";
 
 export function updateOrganizationPosition(current: OfficeOrganization, roster: CompanyRoster, id: string, position: OfficePosition): OfficeOrganization {
   const ids = new Set([CEO_ID, ...roster.members.map(member => member.id)]);

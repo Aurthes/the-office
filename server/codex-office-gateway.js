@@ -42,15 +42,17 @@ const { OfficeTokenUsage, userUsage } = require("./office-token-usage");
 const { consumeOpenAiResetCredit } = require("./ai-center-openai");
 const { questionReplyMessage } = require("./codex-session-questions");
 const { checkAddress, actorError } = require("./office-address");
+const { validateEscalationInput, resolveEscalationManager, formatEscalationMessage, escalationError } = require("./office-escalation");
 const { OfficeTodos, activeDelegation, handlingAgentId, isPhaseTask, isTaskMetadataEdit } = require("./office-todos");
 const { OfficeSchedules } = require("./office-schedules");
 const { CodexSessionComposer } = require("./codex-session-composer");
 const { CodexMessageSearch } = require("./codex-message-search");
-const { OfficeCompany, WORKFLOW, WORKER_WORKFLOW, TASK_WORKFLOW, buildWorkflowForRole } = require("./office-company");
+const { OfficeCompany, WORKFLOW, WORKER_WORKFLOW, COORDINATOR_WORKFLOW, TASK_WORKFLOW, buildWorkflowForRole } = require("./office-company");
 const CODEX_SKILL_POINTER = "\nConsult office-collaboration only for unresolved handoffs, test budgets or job follow-up.";
 const nativeWorkerWorkflow = WORKER_WORKFLOW + CODEX_SKILL_POINTER;
 const nativeWorkflow = WORKFLOW + CODEX_SKILL_POINTER;
 const CODEX_MANAGER_WORKFLOW_DELTA = WORKFLOW.slice(WORKER_WORKFLOW.length).trim();
+const CODEX_COORDINATOR_WORKFLOW_DELTA = COORDINATOR_WORKFLOW.trim();
 
 function buildCodexWorkflowForRole(company, { includeTaskWorkflow = true, userDeveloperInstructions = "" } = {}) {
   const roleWorkflow = buildWorkflowForRole(company, { includeTaskWorkflow: false });
@@ -59,7 +61,10 @@ function buildCodexWorkflowForRole(company, { includeTaskWorkflow = true, userDe
 }
 
 function codexManagerWorkflowDeltaForRole(company) {
-  return buildWorkflowForRole(company, { includeTaskWorkflow: false }) === WORKFLOW ? CODEX_MANAGER_WORKFLOW_DELTA : "";
+  const roleWorkflow = buildWorkflowForRole(company, { includeTaskWorkflow: false });
+  if (roleWorkflow === WORKFLOW) return CODEX_MANAGER_WORKFLOW_DELTA;
+  if (roleWorkflow === `${WORKER_WORKFLOW}${COORDINATOR_WORKFLOW}`) return CODEX_COORDINATOR_WORKFLOW_DELTA;
+  return "";
 }
 const { OfficeDelegation, taskNotification, directMessage } = require("./office-delegation");
 const { OfficeReplyContext, taskReplyContext, sourceOf } = require("./office-reply-context");
@@ -1033,6 +1038,68 @@ const methods = {
       throw Object.assign(unavailable("This input or its attachments"), { nativeDispatchPrevented: true });
     return userSessionSend(p, directMessage(store, p));
   },
+  "session.escalate": async p => {
+    const input = validateEscalationInput(p);
+    const { sender, recipient } = resolveEscalationManager(store, company, p.actorId, input.managerId);
+    if (recipient.id === sender.id) throw escalationError("OFFICE_ESCALATION_NOT_DIRECT_MANAGER", "Cannot escalate to yourself.");
+    requireCapability(recipient.id, "queue");
+    let task = null;
+    if (input.taskId) {
+      try { task = todos.raw(input.taskId); } catch { task = null; }
+    }
+    const message = formatEscalationMessage({
+      sender: { source: "agent", id: sender.id, name: sender.name },
+      reason: input.reason,
+      summary: input.summary,
+      details: input.details,
+      task,
+      phaseId: input.phaseId,
+    });
+    idlePreclean?.cancel(recipient.id);
+    const scope = todos.context(sender.id);
+    const senderTurn = runtime.state(sender.id).activeTurnId;
+    const source = replyContext.current(sender.id) || (senderTurn && replyContext.forTask(sender.id, senderTurn));
+    const context = {
+      ...(source || {}),
+      ...(scope.todoId ? {
+        origin: { taskId: scope.todoId, phaseId: scope.runningPhaseId, handoffId: scope.handoffId, role: scope.activityRole },
+      } : {}),
+      escalation: {
+        reason: input.reason,
+        summary: input.summary,
+        ...(input.taskId ? { taskId: input.taskId } : {}),
+        ...(input.phaseId ? { phaseId: input.phaseId } : {}),
+        managerId: recipient.id,
+      },
+    };
+    delete context.deliveries;
+    const originalMessage = JSON.stringify({
+      escalation: true,
+      reason: input.reason,
+      summary: input.summary,
+      details: input.details,
+      taskId: input.taskId || null,
+      phaseId: input.phaseId || null,
+      managerId: recipient.id,
+    });
+    const receipt = delivery.enqueue({
+      requestId: p.requestId,
+      urgency: p.urgency,
+      urgentReason: p.urgentReason,
+      recipient: recipient.id,
+      message,
+      originalMessage,
+      sender: { source: "agent", id: sender.id, name: sender.name },
+      context,
+    });
+    return {
+      ...receipt,
+      recipientId: recipient.id,
+      recipientName: recipient.name,
+      reason: input.reason,
+      escalation: true,
+    };
+  },
   "session.edit.prepare": p => { store.get(p.threadId); return controls.prepareEdit(p.threadId); },
   "session.edit.commit": async p => {
     store.get(p.threadId);
@@ -1135,7 +1202,7 @@ const officeMcpHttp = createOfficeMcpHttpHandler({
     if (!Object.hasOwn(methods, method)) throw new Error("This feature is not available in Office");
     const actor = mcpActors.get(credential)?.id;
     const input = rawParams || {};
-    if (actor && ["session.send", "session.progress"].includes(method) && input.actorId !== undefined && input.actorId !== actor)
+    if (actor && ["session.send", "session.progress", "session.escalate"].includes(method) && input.actorId !== undefined && input.actorId !== actor)
       throw actorError("This request is outside the active Office tool scope");
     if (!actor || !gatewayMethods.has(method) || (input.actorId !== undefined && input.actorId !== actor) ||
       !runtime.state(actor).activeTurnId || runtime.state(actor).stopped) {
@@ -1221,7 +1288,7 @@ wss.on("connection", (ws, req) => {
         let params = frame.params || {};
         if (ws.officeTaskCredential) {
           const actor = mcpActors.get(ws.officeTaskCredential)?.id;
-          if (actor && ["session.send", "session.progress"].includes(frame.method) && params.actorId !== undefined && params.actorId !== actor)
+          if (actor && ["session.send", "session.progress", "session.escalate"].includes(frame.method) && params.actorId !== undefined && params.actorId !== actor)
             throw actorError("This request is outside the active Office tool scope");
           if (!actor || !gatewayMethods.has(frame.method) || (params.actorId !== undefined && params.actorId !== actor) ||
             !runtime.state(actor).activeTurnId || runtime.state(actor).stopped) throw new Error("This request is outside the active Office tool scope");
@@ -1244,7 +1311,7 @@ wss.on("connection", (ws, req) => {
       const unsent = frame.method === "session.send" && !Object.hasOwn(frame.params || {}, "actorId") &&
         error.nativeDispatchPrevented === true;
       const conflict = error.code === "TODO_REVISION_CONFLICT" && error.current;
-      const code = conflict || error.code?.startsWith?.("OFFICE_ADDRESS_") ? error.code : unsent ? "SESSION_SEND_NOT_DISPATCHED" :
+      const code = conflict || error.code?.startsWith?.("OFFICE_ADDRESS_") || error.code?.startsWith?.("OFFICE_ESCALATION_") ? error.code : unsent ? "SESSION_SEND_NOT_DISPATCHED" :
         ["SESSION_REFRESHING", "SESSION_REFRESH_CANCELLED", "SESSION_REFRESH_INVALID", "SESSION_VERSION_CHANGED", "RUNTIME_FEATURE_UNAVAILABLE", "AI_USAGE_TARGET_CHANGED", "INVALID_PARAMS", "USER_SEND_CONFLICT", "USER_INPUT_UNCONFIRMED", "USER_SEND_NOT_SAVED"].includes(error.code) ? error.code : "UNAVAILABLE";
       send({ type: "res", id: frame.id, ok: false, error: { code, message: error.message, ...(conflict ? { current: conflict } : {}) } });
     }

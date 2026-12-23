@@ -10,12 +10,26 @@ computed from upward edges; multiple managers are supported and cycles rejected.
 Legacy `npc:ceo` identities are normalized to the real CEO session ID.
 
 Use **Character → Organization → Edit organization → Work strategy** to choose
-an employee's default. With **Role default**, CEO prefers delegation, managers
-and employees with direct reports delegate when useful, and other workers handle
-work directly. Explicit user instructions override these defaults. They guide
-model decisions; they do not force every request through the hierarchy.
-Changing a title/reporting line preserves an explicit strategy. Older clients
-that omit the strategy cannot erase it; `null` explicitly restores the default.
+an employee's default. With **Role default**, CEO and Coordinators prefer
+delegation (`prefer`), managers and employees with direct reports delegate when
+useful (`auto`), and other workers handle work directly (`self`). Explicit user
+instructions override these defaults. They guide model decisions; they do not
+force every request through the hierarchy. Changing a title/reporting line
+preserves an explicit strategy. Older clients that omit the strategy cannot
+erase it; `null` explicitly restores the default.
+
+**Coordinator** (or `协调员`) is a non-manager coordination role:
+`isCoordinator` recognizes it while `isDepartmentManager` returns `false`, so a
+Coordinator does not become a department Head, does not reparent peers, and
+still reports to the department Head/Manager. Coordinators stay on the worker
+model tier (`modelLeadershipIds` excludes them), are exposed via
+`department.coordinators` and `compactCompanyContext` when non-empty, receive
+the Coordinator workflow delta, and can use `todo_create` and `todo_reopen`
+alongside shared handoff tools while `todo_recruit`, `todo_rename`,
+`todo_archive`, and `important_notify` remain leadership-only. Heads may pass
+an optional non-manager `title` (such as `Coordinator`) to `todo_recruit` to
+initialize the new employee's position directly; CEO and manager titles are
+rejected.
 
 The shared protocol lives in `server/office-company.js` (`WORKFLOW`). Office
 injects the current role, managers, direct reports and task inbox at turn start,
@@ -44,6 +58,10 @@ in resumed conversations:
   returns concrete correction feedback to the same worker. Acceptance itself
   does not close the goal. Nested handoffs return up the same chain before the
   final manager checks the last phase.
+- `escalate`: available to all employees with an active direct manager to raise
+  critical `decision`, `blocker`, `risk`, `conflict`, or `scope` items directly
+  to a reporting manager through the durable delivery queue (with `requestId`
+  idempotency, `context.escalation` metadata, and strict direct-manager routing).
 
 `todo_recall` lets the delegating manager take an unsuccessful handoff back,
 without treating it as accepted. Inspect the worker first; active work must be

@@ -31,7 +31,14 @@
 | `todo_submit` | worker 提交 `report`，进入 `review`，自动通知该次委派的经理。无活动委派的阶段也可提交给已指定的独立验收人 | `office-delegation.js:submit`、`office-todos.js:changePhase` |
 | `todo_review` | 经理核验证据后写 `notes`。设 `accept:false` 退回同一委派到 `working` 并通知，设 `true` 记为 `accepted`。嵌套成果逐层上交，最后一层通过才完成该阶段 | `office-company.js:WORKFLOW`、`office-todos.js:changePhase` |
 | `todo_recall` | 经理先查投递和执行，确认工作停止再带 `reason` 收回，记为 `recalled`。普通收回检查在途操作和 worker 是否可收回，自身责任转交另有分支 | `office-delegation.js:recall`、`office-todos.js:changePhase` |
-| `session_send` | 调整已有工作、说明阻塞、提出必要问题或待决取舍。不会创建委派、提交或验收 | `office-company.js:WORKER_WORKFLOW`、`codex-office-gateway.js:session.send` |
+| `session_send` | 调整已有工作、说明阻塞、提出必要问题或待决取舍；团队内日常协调优先发给团队 Coordinator（从 `departments[].coordinators[].id` 取 ID）。不会创建委派、提交或验收 | `office-company.js:WORKER_WORKFLOW`、`codex-office-gateway.js:session.send` |
+| `escalate` | 仅关键决策、阻塞、风险、冲突或范围变更（`reason`: `decision`/`blocker`/`risk`/`conflict`/`scope`）向直属经理升级。严格路由至 `company.context(actorId).managers` 中的活跃会话，不改变任务委派状态 | `office-todo-mcp.js:escalate`、`office-escalation.js`、`codex-office-gateway.js:session.escalate` |
+
+### Coordinator 角色与分层协作
+
+- **角色定位**：`Coordinator`（或 `协调员`）属于团队日常协调者，不触发 `isDepartmentManager` 判定，因此不抢占 Head、不改变同伴的 `reportsTo`，自身也向部门 Head/Manager 汇报；未显式覆盖时默认 `delegationMode: "prefer"`，模型档位与 worker 一致（不含在 `modelLeadershipIds` 中）。见 `src/lib/office/organization-structure.js:isCoordinator, delegationMode`、`server/office-company.js:modelLeadershipIds`。
+- **可见性与工具范围**：部门对象暴露 `coordinators`，`compactCompanyContext` 在非空时输出 `coordinators: [{id, name}]` 供全员寻址。MCP 角色过滤允许 Coordinator 使用 `todo_create`、`todo_reopen` 及共享委派/复核/收回工具，仍隐藏 `todo_recruit`、`todo_rename`、`todo_archive`、`important_notify`。见 `src/lib/office/department-structure.js`、`server/office-mcp-role-scope.js:COORDINATOR_MCP_TOOLS`。
+- **升级分层**：日常并行度与进度协调走团队 Coordinator（`session_send`）；需要直属经理介入的关键事项调 `escalate`。网关不硬性禁止 `session_send` 直连经理，以保持直连回复与无 Coordinator 团队兼容。
 
 ## 3. 消息信封
 
@@ -42,6 +49,7 @@
 - 网关生成 `sender={source:"agent",id,name}`、`recipient=threadId`，按当前任务补
   `context.origin`（taskId、phaseId、handoffId、role，按可用性填充），去掉上游 `deliveries`。
   内容按数据处理，身份以结构化字段为准。见 `codex-office-gateway.js:session.send`、`office-company.js:WORKER_WORKFLOW`。
+- 升级调用 `escalate({actorId, reason, summary, details, requestId, taskId?, phaseId?, managerId?, urgency?, urgentReason?})`。`reason` 限于 `decision|blocker|risk|conflict|scope`，`summary` 为 1–160 字符，`details` 为 1–4000 字符。网关校验 `actorId` 有效非归档后，仅在 `company.context(actorId).managers` 的活跃会话中路由：单经理自动路由，多经理须传 `managerId` 且在直属列表中，0 经理或非直属经理均拒绝且零写入。格式化标题为 `**[Escalation · <reason>] From agent: <Name>**`，有效 `taskId` 附 `[Txxx · Title](task://<id>)`，UTF-8 上限 16,000 字节；经 `delivery.enqueue` 入队，保留 `requestId` 幂等/冲突检测、`origin`/回复上下文，并写入 `context.escalation = { reason, summary, taskId?, phaseId?, managerId }`，返回回执附 `recipientId`、`recipientName`、`reason`、`escalation: true` 与 `stage`。见 `office-escalation.js`、`codex-office-gateway.js:session.escalate`、`office-todo-mcp.js:escalate, modelResult`。
 - 任务通知另有服务端生成的 `delivery.requestId`，带 sender、recipient、taskId、phaseId、handoffId
   和 `context.notice.revision`。区分工具操作 ID、原件 ID 和派发批次 `batchId`，诊断时用
   `batches[].deliveryIds` 关联原件。见 `office-todos.js:changePhase`、`office-delegation.js:deliverySources`、
@@ -103,6 +111,9 @@
 | `OFFICE_ADDRESS_IS_TASK` / `OFFICE_ADDRESS_IS_PHASE` / `OFFICE_ADDRESS_IS_HANDOFF` | 任务 ID、T 号、阶段和委派 ID 不能作收件地址。核对目标阶段执行人或委派另一方 | `office-address.js:diagnose` |
 | `OFFICE_ADDRESS_IS_NATIVE` | 换用对应的 Office 会话 ID | `office-address.js:diagnose` |
 | `OFFICE_ADDRESS_ARCHIVED` / `OFFICE_ADDRESS_UNKNOWN` | 会话已归档或现有记录无法识别，重新查有效地址。旧版仅报 `Office session is missing or archived` 时同时核对双方 | `office-address.js:diagnose` |
+| `OFFICE_ESCALATION_NO_MANAGER` | 当前角色没有活跃直属经理（如 CEO），无法调用 `escalate`；零写入 | `office-escalation.js:resolveEscalationManager` |
+| `OFFICE_ESCALATION_AMBIGUOUS_MANAGER` | 存在多名活跃直属经理且未传 `managerId`；按报错中列出的候选直属经理指定 `managerId` 后重试；零写入 | `office-escalation.js:resolveEscalationManager` |
+| `OFFICE_ESCALATION_NOT_DIRECT_MANAGER` | 传入的 `managerId` 不在当前活跃直属经理列表中；核对 `managers[].id`；零写入 | `office-escalation.js:resolveEscalationManager` |
 | `Delivery requestId conflict` / `Operation ID conflict` | 核对原件及参数，不换 ID 重发未知结果的操作。真正的新操作用新键 | `office-delivery.js:enqueue`、`codex-office-store.js:once` |
 | `TODO_REVISION_CONFLICT` | 按第 5 节核对版本和活动链，已生效则停止 | `office-todos.js:revisionConflict`、`office-todo-mcp.js:TODO_REVISION_CONFLICT` |
 | `This employee is busy or waiting for input; no work was delegated` | 新委派会先查可用性，忙碌时可能尚未建委派。不要改用直信重复派活 | `office-delegation.js:delegate`、`codex-office-gateway.js:canSend` |

@@ -382,8 +382,8 @@ describe("codex-office-gateway Streamable HTTP /mcp integration", () => {
       const listRes = await mcpPost({ jsonrpc: "2.0", id: 3, method: "tools/list", params: {} });
       expect(listRes.status).toBe(200);
       const listJson = await listRes.json();
-      // First employee in a new department is initialized as Head (27 tools: UI-only refresh/restore omitted, leadership kept)
-      expect(listJson.result.tools).toHaveLength(27);
+      // First employee in a new department is initialized as Head (28 tools: UI-only refresh/restore omitted, leadership kept)
+      expect(listJson.result.tools).toHaveLength(28);
       expect(listJson.result.tools.some((t: { name: string }) => t.name === "todo_list")).toBe(true);
       expect(listJson.result.tools.some((t: { name: string }) => t.name === "todo_create")).toBe(true);
       expect(listJson.result.tools.some((t: { name: string }) => t.name === "todo_rename")).toBe(true);

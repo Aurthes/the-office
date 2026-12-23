@@ -80,7 +80,7 @@ const properties = {
 };
 const definitions = [
   ["organization", "Read reporting lines.", ["actorId", "departmentId", "allDepartments"], ["actorId"]],
-  ["recruit", "Heads: recruit direct report (templateId: omit=default, null=fresh).", ["actorId", "name", "reason", "requestId", "templateId"], ["actorId", "name", "reason", "requestId"]],
+  ["recruit", "Heads: recruit direct report (templateId: omit=default, null=fresh; optional non-manager title).", ["actorId", "name", "reason", "requestId", "templateId", "title"], ["actorId", "name", "reason", "requestId"]],
   ["rename", "Heads/CEO: rename an Office agent.", ["actorId", "agentId", "name", "requestId"], ["actorId", "agentId", "name", "requestId"]],
   ["delegate", "Assign an Office employee asynchronously. Include phaseId for phases.", ["id", "revision", "actorId", "assigneeId", "instructions", "acceptanceCriteria", "requestId", "phaseId"], ["id", "revision", "actorId", "assigneeId", "instructions", "requestId"]],
   ["submit", "Use phaseId. Include active handoffId or submit to acceptance manager.", ["id", "revision", "actorId", "report", "requestId", "phaseId", "handoffId"], ["id", "revision", "actorId", "report", "requestId"]],
@@ -124,6 +124,18 @@ tools.push({ name: "session_progress", description: "Read recent public updates 
 tools.push({ name: "session_send", description: "Steer existing work or resolve missing input. Shared token does not authenticate an individual.", annotations: { readOnlyHint: false }, inputSchema: { type: "object", properties: {
   urgency: properties.urgency, urgentReason: properties.urgentReason, actorId: properties.actorId, threadId: recipientId, message: { type: "string", description: "Message text. Do not resend assignments or reports." }, requestId: { type: "string" },
 }, required: ["actorId", "threadId", "message", "requestId"] } });
+tools.push({ name: "escalate", description: "Escalate a critical decision, blocker, risk, conflict or scope change to your direct manager.", annotations: { readOnlyHint: false }, inputSchema: { type: "object", properties: {
+  actorId: properties.actorId,
+  reason: { type: "string", enum: ["decision", "blocker", "risk", "conflict", "scope"] },
+  summary: { type: "string", minLength: 1, maxLength: 160 },
+  details: { type: "string", minLength: 1, maxLength: 4000 },
+  requestId: properties.requestId,
+  taskId: { type: "string" },
+  phaseId: properties.phaseId,
+  managerId: { type: "string", description: "Required when you have multiple direct managers." },
+  urgency: properties.urgency,
+  urgentReason: properties.urgentReason,
+}, required: ["actorId", "reason", "summary", "details", "requestId"] } });
 tools.push({ name: "delivery_status", description: "Read outgoing receipts, backlog & uncertain sends.", annotations: { readOnlyHint: true }, inputSchema: { type: "object", properties: { actorId: properties.actorId, threadId: recipientId }, required: ["actorId"] } });
 tools.push({ name: "important_notify", description: "Heads: notify owner of result/decision/block (reuse eventId).", annotations: { readOnlyHint: false }, inputSchema: { type: "object", properties: {
   actorId: properties.actorId, eventId: { type: "string" }, title: { type: "string" }, brief: { type: "string" }, reason: { type: "string", enum: ["result", "decision", "block"] }, taskId: { type: "string" },
@@ -548,7 +560,7 @@ function modelResult(name, args, result) {
     }
     return context;
   }
-  if (name === "session_send" && result?.deliveryState) return { ...result, stage: deliveryStage(result) };
+  if ((name === "session_send" || name === "escalate") && result?.deliveryState) return { ...result, stage: deliveryStage(result) };
   if (name === "delivery_status" && result && typeof result === "object") {
     return compactDeliveryStatus(result);
   }
@@ -637,6 +649,7 @@ function modelResult(name, args, result) {
 }
 function gatewayMethod(name) {
   if (name === "session_progress") return "session.progress";
+  if (name === "escalate") return "session.escalate";
   return name === "library_access" ? "library.access" : name === "important_notify" ? "office.notify" : name.startsWith("schedule_") ? `schedule.${name.slice(9)}` : name === "delivery_status" ? "session.delivery" : name === "session_send" ? "session.send" : name.startsWith("session_refresh") ? ({ session_refresh: "session.refresh", session_refresh_from: "session.refresh.from", session_refresh_status: "session.refresh.status", session_refresh_checkpoint: "session.refresh.checkpoint" })[name] : `todo.${name.slice(5)}`;
 }
 const gatewayMethods = new Set(tools.map(tool => gatewayMethod(tool.name)));
@@ -686,7 +699,7 @@ async function handle(frame, { call = gateway, verify = call === gateway ? verif
       if (tool.name === "todo_get") { delete params.phaseId; delete params.brief; }
       if (tool.name === "todo_create") params.executionMode ||= "phases";
       if (tool.name.startsWith("schedule_") && (typeof params.actorId !== "string" || !params.actorId.trim())) throw new Error("Your Office actorId is required");
-      if (tool.name === "session_send" && (typeof params.actorId !== "string" || !params.actorId.trim()))
+      if ((tool.name === "session_send" || tool.name === "escalate") && (typeof params.actorId !== "string" || !params.actorId.trim()))
         throw new Error("Your Office actorId is required [OFFICE_ADDRESS_INVALID_ACTOR] Use your own Office agentId.");
       if (tool.name === "schedule_list") {
         if (params.threadId === undefined) params.threadId = params.actorId;

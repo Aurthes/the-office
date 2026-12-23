@@ -565,8 +565,8 @@ describe("compact Gemini-compatible MCP schemas and backend filtering", () => {
     const agyTools = toolsForBackend("antigravity");
     const allBytes = Buffer.byteLength(JSON.stringify({ tools }));
     const agyBytes = Buffer.byteLength(JSON.stringify({ tools: agyTools }));
-    expect(tools).toHaveLength(32);
-    expect(agyTools).toHaveLength(31);
+    expect(tools).toHaveLength(33);
+    expect(agyTools).toHaveLength(32);
     expect(allBytes).toBeLessThanOrEqual(20_000);
     expect(agyBytes).toBeLessThanOrEqual(19_500);
     const agyDiskBytes = agyTools.reduce(
@@ -615,19 +615,19 @@ describe("compact Gemini-compatible MCP schemas and backend filtering", () => {
     const hidden = ["session_refresh_from"];
     const exposedRefresh = ["session_refresh", "session_refresh_status", "session_refresh_checkpoint"];
     expect(toolsForBackend(undefined).map((t: { name: string }) => t.name)).toEqual(tools.map((t: { name: string }) => t.name));
-    expect(toolsForBackend("codex")).toHaveLength(32);
+    expect(toolsForBackend("codex")).toHaveLength(33);
     const agyNames = toolsForBackend("antigravity").map((t: { name: string }) => t.name);
-    expect(agyNames).toHaveLength(31);
+    expect(agyNames).toHaveLength(32);
     for (const name of hidden) expect(agyNames).not.toContain(name);
     for (const name of exposedRefresh) expect(agyNames).toContain(name);
 
     const listedAgy = await handle({ method: "tools/list" }, { backend: "antigravity", verify: null });
-    expect(listedAgy.tools).toHaveLength(31);
+    expect(listedAgy.tools).toHaveLength(32);
     for (const name of hidden) {
       await expect(handle({ id: 1, method: "tools/call", params: { name, arguments: { actorId: "alice" } } }, { backend: "antigravity", call: async () => ({}) })).rejects.toThrow("Unknown Office task tool");
     }
     const listedCodex = await handle({ method: "tools/list" }, { backend: "codex", verify: null });
-    expect(listedCodex.tools).toHaveLength(32);
+    expect(listedCodex.tools).toHaveLength(33);
 
     // Verify OFFICE_MCP_BACKEND=antigravity over actual stdio MCP process.
     const f = await fixture(() => {});
@@ -642,7 +642,7 @@ describe("compact Gemini-compatible MCP schemas and backend filtering", () => {
     const response = new Promise<{ result?: { tools?: Array<{ name: string }> } }>(resolve => pending.set(1, resolve));
     child.stdin.write(JSON.stringify({ id: 1, method: "tools/list", params: {} }) + "\n");
     const listed = (await response).result?.tools || [];
-    expect(listed).toHaveLength(31);
+    expect(listed).toHaveLength(32);
     for (const name of hidden) expect(listed.some(t => t.name === name)).toBe(false);
     for (const name of exposedRefresh) expect(listed.some(t => t.name === name)).toBe(true);
     expect(Buffer.byteLength(JSON.stringify({ tools: listed }))).toBeLessThanOrEqual(24_000);

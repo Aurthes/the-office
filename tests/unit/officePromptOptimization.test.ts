@@ -937,6 +937,7 @@ describe("inline hot MCP tool signatures (M1)", () => {
       "todo_get",
 
       "session_send",
+      "escalate",
     ]);
     expect(manager.map(s => s.toolName)).toEqual([
       "todo_create",

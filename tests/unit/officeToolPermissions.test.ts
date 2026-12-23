@@ -27,7 +27,7 @@ const autoAllowedTools = [
   "session_progress", "delivery_status", "schedule_list", "session_refresh_status",
   "todo_create", "todo_edit", "todo_rename", "todo_start", "todo_pause",
   "todo_complete", "todo_reopen", "todo_archive", "todo_restore", "session_refresh_checkpoint",
-  "todo_delegate", "todo_submit", "todo_review", "todo_recall", "session_send", "important_notify",
+  "todo_delegate", "todo_submit", "todo_review", "todo_recall", "session_send", "escalate", "important_notify",
   "schedule_create", "schedule_update", "schedule_delete", "session_refresh", "session_refresh_from",
 ];
 

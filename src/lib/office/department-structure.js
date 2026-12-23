@@ -1,7 +1,7 @@
 "use strict";
 /* eslint-disable @typescript-eslint/no-require-imports */
 const { ceo: CEO_ID } = require("./identities.json");
-const { isDepartmentManager } = require("./organization-structure");
+const { isDepartmentManager, isCoordinator } = require("./organization-structure");
 const OPEN_DEPARTMENT_ID = "open-workspace";
 const MAX_DEPARTMENT_DESCRIPTION = 4000;
 const safeKey = id => typeof id === "string" && !!id.trim() && id.length <= 160 && !["__proto__", "constructor", "prototype"].includes(id);
@@ -37,8 +37,8 @@ function mergeDepartmentDescriptions(current, patch) {
  */
 function organizationDepartments(projects, people, descriptions = {}) {
   const text = normalizeDepartmentDescriptions(descriptions);
-  const departments = new Map(projects.filter(p => safeKey(p.id)).map(p => [p.id, { id: p.id, name: p.name, description: Object.hasOwn(text, p.id) ? text[p.id] : "", heads: [], members: [] }]));
-  if (!departments.has(OPEN_DEPARTMENT_ID)) departments.set(OPEN_DEPARTMENT_ID, { id: OPEN_DEPARTMENT_ID, name: "Open Workspace", description: text[OPEN_DEPARTMENT_ID] || "", heads: [], members: [] });
+  const departments = new Map(projects.filter(p => safeKey(p.id)).map(p => [p.id, { id: p.id, name: p.name, description: Object.hasOwn(text, p.id) ? text[p.id] : "", heads: [], coordinators: [], members: [] }]));
+  if (!departments.has(OPEN_DEPARTMENT_ID)) departments.set(OPEN_DEPARTMENT_ID, { id: OPEN_DEPARTMENT_ID, name: "Open Workspace", description: text[OPEN_DEPARTMENT_ID] || "", heads: [], coordinators: [], members: [] });
   const byId = new Map(people.map(p => [p.id, p]));
   const referenced = new Set(people.flatMap(p => p.reportsTo));
   for (const person of people) {
@@ -63,6 +63,7 @@ function organizationDepartments(projects, people, descriptions = {}) {
       for (const person of department.members) for (const id of person.reportsTo) if (id !== CEO_ID && !members.has(id) && byId.has(id)) external.add(id);
       department.heads = [...external].map(id => byId.get(id));
     }
+    department.coordinators = department.members.filter(isCoordinator);
   }
   return [...departments.values()];
 }

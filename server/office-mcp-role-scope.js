@@ -1,5 +1,7 @@
 "use strict";
 
+const { isCoordinator } = require("../src/lib/office/organization-structure");
+
 const CEO_ID = "00000000-0000-4000-8000-000000000001";
 
 const UI_ONLY_MCP_TOOLS = new Set([
@@ -17,6 +19,11 @@ const LEADERSHIP_ONLY_MCP_TOOLS = new Set([
   "todo_archive",
   "todo_reopen",
   "important_notify",
+]);
+
+const COORDINATOR_MCP_TOOLS = new Set([
+  "todo_create",
+  "todo_reopen",
 ]);
 
 const DISABLED_VALUES = new Set(["0", "false", "off", "none"]);
@@ -49,13 +56,36 @@ function isLeadershipCompanyContext(company, actorId) {
   return false;
 }
 
+function isCoordinatorCompanyContext(company, actorId) {
+  if (!company || typeof company !== "object" || company.unavailable === true) return false;
+  if (isLeadershipCompanyContext(company, actorId)) return false;
+  if (isCoordinator(company)) return true;
+  const id = actorId || company.agentId || null;
+  if (
+    id &&
+    Array.isArray(company.departments) &&
+    company.departments.some(
+      dept =>
+        Array.isArray(dept?.coordinators) &&
+        dept.coordinators.some(coord => (typeof coord === "string" ? coord : coord?.id) === id),
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function filterMcpToolsForRole(tools, { company, actorId, env = process.env } = {}) {
   if (!Array.isArray(tools) || !roleScopeEnabled(env)) return tools;
   const leadership = isLeadershipCompanyContext(company, actorId);
+  const coordinator = !leadership && isCoordinatorCompanyContext(company, actorId);
   return tools.filter(tool => {
     const name = tool?.name;
     if (UI_ONLY_MCP_TOOLS.has(name)) return false;
-    if (!leadership && LEADERSHIP_ONLY_MCP_TOOLS.has(name)) return false;
+    if (!leadership && LEADERSHIP_ONLY_MCP_TOOLS.has(name)) {
+      if (coordinator && COORDINATOR_MCP_TOOLS.has(name)) return true;
+      return false;
+    }
     return true;
   });
 }
@@ -63,7 +93,9 @@ function filterMcpToolsForRole(tools, { company, actorId, env = process.env } = 
 module.exports = {
   UI_ONLY_MCP_TOOLS,
   LEADERSHIP_ONLY_MCP_TOOLS,
+  COORDINATOR_MCP_TOOLS,
   isLeadershipCompanyContext,
+  isCoordinatorCompanyContext,
   roleScopeEnabled,
   filterMcpToolsForRole,
 };

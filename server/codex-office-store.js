@@ -11,6 +11,7 @@ const { clipText } = require("./codex-session-items");
 const { pendingAfterItem } = require("./codex-session-questions");
 const { OFFICE_CHAT_TOOLS } = require("./codex-session-composer");
 const { ceo: CEO_ID } = require("../src/lib/office/identities.json");
+const { isDepartmentManager } = require("../src/lib/office/organization-structure");
 const { version: conversationVersion, conversation, forTurn, versionChanged } = require("./codex-conversations");
 const { createDuckAppearanceFromSeed } = require("../src/lib/avatars/duck-appearance");
 const { normalizeAutoCompactOverride, normalizeStoredAutoCompactOverride } = require("./antigravity-acp-client");
@@ -257,9 +258,14 @@ class CodexOfficeStore {
       const id = crypto.randomUUID();
       const session = { id, name, workspace, ...(provider ? { runtimeProvider: provider } : {}), projectId: project?.id ?? null, ...(recruitment ? { recruitment } : {}), updatedAt: Date.now(), status: "idle", settings: this.data.codexDefaults ? inheritModel(settings) : settings,
         avatarSeed: id, avatarProfile: { version: 1, seed: id, duck: createDuckAppearanceFromSeed(id) } };
-      if (template?.title !== undefined) {
+      const positionTitle = input.title !== undefined ? input.title : template?.title;
+      if (positionTitle !== undefined) {
+        const validatedTitle = this.recruitmentTitle(positionTitle);
+        if (recruitment && (/^ceo$/i.test(validatedTitle) || isDepartmentManager({ title: validatedTitle }))) {
+          throw new Error("Cannot recruit a CEO or department manager directly; use organization edits for leadership roles");
+        }
         if (!this.initializePosition) throw new Error("Recruitment positions are unavailable; no employee was created");
-        await this.initializePosition(session, this.recruitmentTitle(template.title));
+        await this.initializePosition(session, validatedTitle);
       }
       this.data.sessions.push(session); return { threadId: session.id };
     });

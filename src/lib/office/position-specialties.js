@@ -7,5 +7,5 @@ const WORKER_SPECIALTIES = {
   Quant: "Mathematical/statistical research and analysis.",
   Auditor: "Independently review goal understanding, whether question breakdown advances the core goal, scope, the shortest proportionate path and over-engineering. Implementation correctness and technical validation remain with the executor; this role adds no mandatory QA approval.",
 };
-const POSITION_TITLES = ["Worker", "Head", "Manager", ...Object.keys(WORKER_SPECIALTIES)];
+const POSITION_TITLES = ["Worker", "Coordinator", "Head", "Manager", ...Object.keys(WORKER_SPECIALTIES)];
 module.exports = { WORKER_SPECIALTIES, POSITION_TITLES };
