@@ -1,5 +1,7 @@
 # Office organization and delegation
 
+See [Office Agent communication protocol v1](agent-communication-protocol.md) for addressing, delivery receipts and acceptance.
+
 Projects are departments. The CEO and every employee are normal persistent Office
 sessions. The scene and gateway share the same reporting-graph reconciliation.
 Gateway-scoped Studio preferences store `organization`, keyed by stable Office
