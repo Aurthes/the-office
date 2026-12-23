@@ -4,7 +4,7 @@ import { ChevronDown, ChevronRight, Link2, Users, X } from "lucide-react";
 import { CharacterPortrait } from "./CharacterPortrait";
 import { getAgentActivity } from "@/features/retro-office/core/agentActivity";
 import { OrganizationPanel } from "@/features/ring-ship/OrganizationPanel";
-import { CEO_ID, OPEN_DEPARTMENT_ID, type OrganizationView } from "@/lib/office/organization";
+import { CEO_ID, OPEN_DEPARTMENT_ID, isDepartmentManager, type OrganizationPerson, type OrganizationView } from "@/lib/office/organization";
 import { departmentButtonLabel } from "@/lib/office/departments";
 import { useUiText } from "@/lib/i18n/ui-language";
 import { AgentActivityIndicator } from "./AgentActivityIndicator";
@@ -47,6 +47,20 @@ function AssignedTaskMenu({ name, tasks, onOpenTask }: { name: string; tasks: Cu
   </>;
 }
 
+type CollapseMode = "default" | "expanded" | "collapsed";
+type CollapseState = { mode: CollapseMode; overrides: Map<string, boolean> };
+
+const isDefaultCollapsed = (person: OrganizationPerson) =>
+  person.id !== CEO_ID && isDepartmentManager(person);
+
+const isNodeCollapsed = (state: CollapseState, person: OrganizationPerson) => {
+  const override = state.overrides.get(person.id);
+  if (override !== undefined) return override;
+  if (state.mode === "expanded") return false;
+  if (state.mode === "collapsed") return true;
+  return isDefaultCollapsed(person);
+};
+
 export function AgentDirectory({ agents, organization, view, onViewChange, search, onSearchChange, selectedId, onOpenChat, onOpenTask, taskError, focusRequest, client, onOpenMessage, onDismiss }: {
   agents: DirectoryAgent[]; organization: OrganizationView; view: AgentDirectoryView; onViewChange: (view: AgentDirectoryView) => void;
   search: string; onSearchChange: (search: string) => void; selectedId: string | null;
@@ -56,7 +70,7 @@ export function AgentDirectory({ agents, organization, view, onViewChange, searc
   client?: SessionClient; onOpenMessage?: (target: MessageSearchTarget) => void;
 }) {
   const t = useUiText(), container = useRef<HTMLElement>(null);
-  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
+  const [collapseState, setCollapseState] = useState<CollapseState>(() => ({ mode: "default", overrides: new Map() }));
   const [inspected, setInspected] = useState(CEO_ID);
   const [searchMessages, setSearchMessages] = useState(false);
   const forest = useMemo(() => reportingForest(organization.people, agents), [organization.people, agents]);
@@ -77,7 +91,16 @@ export function AgentDirectory({ agents, organization, view, onViewChange, searc
     include(focusRequest.id);
     const frame = requestAnimationFrame(() => {
       setInspected(focusRequest.id);
-      setCollapsed(previous => new Set([...previous].filter(id => !ancestors.has(id))));
+      setCollapseState(previous => {
+        let changed = false;
+        const overrides = new Map(previous.overrides);
+        for (const id of ancestors) {
+          const person = organization.people.find(item => item.id === id);
+          const collapsed = person ? isNodeCollapsed(previous, person) : (overrides.get(id) ?? previous.mode === "collapsed");
+          if (collapsed) { overrides.set(id, false); changed = true; }
+        }
+        return changed ? { ...previous, overrides } : previous;
+      });
     });
     return () => cancelAnimationFrame(frame);
   }, [focusRequest, organization.people, view]);
@@ -88,7 +111,7 @@ export function AgentDirectory({ agents, organization, view, onViewChange, searc
       card?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
     });
     return () => cancelAnimationFrame(frame);
-  }, [collapsed, focusRequest, view]);
+  }, [collapseState, focusRequest, view]);
   const card = (agent: DirectoryAgent, subtitle: string, departmentLink = false) => {
     const tasks = agent.tasks || [];
     const title = organization.people.find(person => person.id === agent.id)?.title || "Worker";
@@ -106,10 +129,10 @@ export function AgentDirectory({ agents, organization, view, onViewChange, searc
     const { person, reference, children } = node;
     if (query && !visible.has(person.id)) return null;
     const agent = byId.get(person.id) || { id: person.id, name: person.name, color: "#e1cb9f", avatarProfile: person.id === CEO_ID ? organization.ceoAvatar : null, projectId: person.departmentId, projectName: person.department, updatedAt: null, activity: getAgentActivity({ status: "idle" }) };
-    const expanded = !!query || !collapsed.has(person.id);
+    const expanded = !!query || !isNodeCollapsed(collapseState, person);
     return <li key={person.id} data-ceo={person.id === CEO_ID || undefined}>
       <div className="directory-branch-row">
-        {children.length ? <button type="button" className="directory-branch-toggle" aria-label={t("Toggle reports for {name}", { name: person.name })} aria-expanded={expanded} onClick={() => setCollapsed(previous => { const next = new Set(previous); if (next.has(person.id)) next.delete(person.id); else next.add(person.id); return next; })}>{expanded ? <ChevronDown size={15} /> : <ChevronRight size={15} />}</button> : <span className="directory-branch-spacer">{reference ? <Link2 size={13} aria-label={t("Also reports here")} /> : null}</span>}
+        {children.length ? <button type="button" className="directory-branch-toggle" aria-label={t("Toggle reports for {name}", { name: person.name })} aria-expanded={expanded} onClick={() => setCollapseState(previous => { const overrides = new Map(previous.overrides); overrides.set(person.id, !isNodeCollapsed(previous, person)); return { ...previous, overrides }; })}>{expanded ? <ChevronDown size={15} /> : <ChevronRight size={15} />}</button> : <span className="directory-branch-spacer">{reference ? <Link2 size={13} aria-label={t("Also reports here")} /> : null}</span>}
         {card(agent, `${["Worker", "Coordinator", "Head", "CEO"].includes(person.title) ? t(person.title) : person.title} · ${person.departmentId ? person.department : person.id === CEO_ID ? t("Company") : t("Open Workspace")}`, true)}
       </div>
       {children.length && expanded ? <ul>{children.map(branch)}</ul> : null}
@@ -129,7 +152,7 @@ export function AgentDirectory({ agents, organization, view, onViewChange, searc
     </div>
     {taskError ? <p className="directory-notice" role="status">{t(taskError)}</p> : null}
     {searchMessages && client && onOpenMessage ? <MessageSearchResults client={client} query={search} onOpenMessage={onOpenMessage} /> : view === "organization" ? <>
-      <div className="directory-tree-tools"><button type="button" onClick={() => setCollapsed(new Set())}>{t("Expand all")}</button><button type="button" onClick={() => setCollapsed(new Set(organization.people.map(person => person.id)))}>{t("Collapse all")}</button></div>
+      <div className="directory-tree-tools"><button type="button" onClick={() => setCollapseState({ mode: "expanded", overrides: new Map() })}>{t("Expand all")}</button><button type="button" onClick={() => setCollapseState({ mode: "collapsed", overrides: new Map() })}>{t("Collapse all")}</button></div>
       <div className="directory-scroll"><ul className="directory-tree" aria-label={t("Reporting lines")}>{forest.map(branch)}</ul>{query && !visible.size ? <p className="directory-empty">{t("No matching agents.")}</p> : null}
         <details className="directory-position" key={inspected}><summary>{t("Organization details")} · {organization.people.find(person => person.id === inspected)?.name}</summary><OrganizationPanel key={inspected} organization={organization} personId={inspected} /></details>
       </div>

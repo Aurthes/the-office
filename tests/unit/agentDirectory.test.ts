@@ -1,5 +1,5 @@
 import { createElement } from "react";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AgentDirectory } from "@/features/office/components/AgentDirectory";
 import { getAgentActivity } from "@/features/retro-office/core/agentActivity";
@@ -336,4 +336,153 @@ it.each(["project", "activity", "organization"] as const)("keeps review and actu
   phases[1].status = "running"; rerender(createElement(AgentDirectory, { ...props, agents: project() }));
   expect(screen.getAllByRole("button", { name: "Tasks for Worker 3: 3" })[0]).toHaveAttribute("aria-expanded", "true");
   expect(within(screen.getByRole("group", { name: "Tasks for Worker 3" })).getByRole("button", { name: /scope-1/ })).toHaveTextContent("Running");
+});
+
+it("defaults Reporting lines to CEO expanded and Head/Manager nodes collapsed, including after async org loads", () => {
+  const ceoOnly: OrganizationView = {
+    ceoAvatar: null,
+    savePosition: vi.fn(),
+    people: [
+      { id: CEO_ID, name: "CEO", title: "CEO", department: "Company", departmentId: null, reportsTo: [] },
+    ],
+  };
+  const loadedPeople = [
+    { id: CEO_ID, name: "CEO", title: "CEO", department: "Company", departmentId: null, reportsTo: [] },
+    { id: "head-a", name: "Clara", title: "Head", department: "Office", departmentId: "office", reportsTo: [CEO_ID] },
+    { id: "worker-a", name: "Maya", title: "Worker", department: "Office", departmentId: "office", reportsTo: ["head-a"] },
+    { id: "mgr-b", name: "Liam", title: "Manager", department: "Infra", departmentId: "infra", reportsTo: [CEO_ID] },
+    { id: "worker-b", name: "Noah", title: "Worker", department: "Infra", departmentId: "infra", reportsTo: ["mgr-b"] },
+    { id: "direct", name: "Advisor", title: "Worker", department: "Company", departmentId: null, reportsTo: [CEO_ID] },
+  ];
+  const baseProps = {
+    agents: [] as DirectoryAgent[],
+    view: "organization" as const,
+    search: "",
+    onSearchChange: vi.fn(),
+    selectedId: null,
+    onViewChange: vi.fn(),
+    onOpenChat: vi.fn(),
+    onOpenTask: vi.fn(),
+  };
+
+  const { rerender } = render(createElement(AgentDirectory, { ...baseProps, organization: ceoOnly }));
+  const tree = screen.getByRole("list", { name: "Reporting lines" });
+  expect(within(tree).getByRole("button", { name: "Open session: CEO" })).toBeTruthy();
+
+  // Async arrival of Heads, Managers, and their reports: CEO stays expanded, Heads/Managers default collapsed.
+  rerender(createElement(AgentDirectory, { ...baseProps, organization: { ...ceoOnly, people: loadedPeople } }));
+  expect(within(tree).getByRole("button", { name: "Toggle reports for CEO" })).toHaveAttribute("aria-expanded", "true");
+  expect(within(tree).getByRole("button", { name: "Open session: Clara" })).toBeTruthy();
+  expect(within(tree).getByRole("button", { name: "Open session: Liam" })).toBeTruthy();
+  expect(within(tree).getByRole("button", { name: "Open session: Advisor" })).toBeTruthy();
+  expect(within(tree).getByRole("button", { name: "Toggle reports for Clara" })).toHaveAttribute("aria-expanded", "false");
+  expect(within(tree).getByRole("button", { name: "Toggle reports for Liam" })).toHaveAttribute("aria-expanded", "false");
+  expect(within(tree).queryByRole("button", { name: "Open session: Maya" })).toBeNull();
+  expect(within(tree).queryByRole("button", { name: "Open session: Noah" })).toBeNull();
+
+  // Per-node toggle persists across subsequent org refreshes while newly arrived Heads still default collapsed.
+  fireEvent.click(within(tree).getByRole("button", { name: "Toggle reports for Clara" }));
+  expect(within(tree).getByRole("button", { name: "Open session: Maya" })).toBeTruthy();
+  const withSecondHead = [
+    ...loadedPeople,
+    { id: "head-c", name: "Sora", title: "Head", department: "Research", departmentId: "research", reportsTo: [CEO_ID] },
+    { id: "worker-c", name: "Iris", title: "Worker", department: "Research", departmentId: "research", reportsTo: ["head-c"] },
+  ];
+  rerender(createElement(AgentDirectory, { ...baseProps, organization: { ...ceoOnly, people: withSecondHead } }));
+  expect(within(tree).getByRole("button", { name: "Toggle reports for Clara" })).toHaveAttribute("aria-expanded", "true");
+  expect(within(tree).getByRole("button", { name: "Open session: Maya" })).toBeTruthy();
+  expect(within(tree).getByRole("button", { name: "Toggle reports for Sora" })).toHaveAttribute("aria-expanded", "false");
+  expect(within(tree).queryByRole("button", { name: "Open session: Iris" })).toBeNull();
+});
+
+it("handles Expand all, Collapse all, search auto-expand/restore, and newly arriving Heads cleanly", () => {
+  const initialPeople = [
+    { id: CEO_ID, name: "CEO", title: "CEO", department: "Company", departmentId: null, reportsTo: [] },
+    { id: "head-a", name: "Clara", title: "Head", department: "Office", departmentId: "office", reportsTo: [CEO_ID] },
+    { id: "worker-a", name: "Maya", title: "Worker", department: "Office", departmentId: "office", reportsTo: ["head-a"] },
+  ];
+  const org: OrganizationView = { ceoAvatar: null, savePosition: vi.fn(), people: initialPeople };
+  const baseProps = {
+    agents: [] as DirectoryAgent[],
+    organization: org,
+    view: "organization" as const,
+    search: "",
+    onSearchChange: vi.fn(),
+    selectedId: null,
+    onViewChange: vi.fn(),
+    onOpenChat: vi.fn(),
+    onOpenTask: vi.fn(),
+  };
+
+  const { rerender } = render(createElement(AgentDirectory, baseProps));
+  const tree = screen.getByRole("list", { name: "Reporting lines" });
+  expect(within(tree).queryByRole("button", { name: "Open session: Maya" })).toBeNull();
+
+  // Search expands matching ancestor path; clearing search restores default Head collapse.
+  rerender(createElement(AgentDirectory, { ...baseProps, search: "Maya" }));
+  expect(within(tree).getByRole("button", { name: "Open session: Clara" })).toBeTruthy();
+  expect(within(tree).getByRole("button", { name: "Open session: Maya" })).toBeTruthy();
+  rerender(createElement(AgentDirectory, { ...baseProps, search: "" }));
+  expect(within(tree).queryByRole("button", { name: "Open session: Maya" })).toBeNull();
+
+  // Expand all expands existing and newly arriving Heads.
+  fireEvent.click(screen.getByRole("button", { name: "Expand all" }));
+  expect(within(tree).getByRole("button", { name: "Open session: Maya" })).toBeTruthy();
+  const expandedPeople = [
+    ...initialPeople,
+    { id: "head-b", name: "Sora", title: "Head", department: "Research", departmentId: "research", reportsTo: [CEO_ID] },
+    { id: "worker-b", name: "Iris", title: "Worker", department: "Research", departmentId: "research", reportsTo: ["head-b"] },
+  ];
+  rerender(createElement(AgentDirectory, { ...baseProps, organization: { ...org, people: expandedPeople } }));
+  expect(within(tree).getByRole("button", { name: "Open session: Iris" })).toBeTruthy();
+
+  // Collapse all collapses all nodes including CEO.
+  fireEvent.click(screen.getByRole("button", { name: "Collapse all" }));
+  expect(within(tree).getByRole("button", { name: "Toggle reports for CEO" })).toHaveAttribute("aria-expanded", "false");
+  expect(within(tree).queryByRole("button", { name: "Open session: Clara" })).toBeNull();
+  expect(within(tree).queryByRole("button", { name: "Open session: Maya" })).toBeNull();
+  expect(within(tree).queryByRole("button", { name: "Open session: Sora" })).toBeNull();
+});
+
+it("expands default-collapsed Head ancestors on focusRequest and scrolls the focused person into view", async () => {
+  const scrollIntoView = vi.fn();
+  const originalScrollIntoView = Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView = scrollIntoView;
+  try {
+    const org: OrganizationView = {
+      ceoAvatar: null,
+      savePosition: vi.fn(),
+      people: [
+        { id: CEO_ID, name: "CEO", title: "CEO", department: "Company", departmentId: null, reportsTo: [] },
+        { id: "head-a", name: "Clara", title: "Head", department: "Office", departmentId: "office", reportsTo: [CEO_ID] },
+        { id: "worker-a", name: "Maya", title: "Worker", department: "Office", departmentId: "office", reportsTo: ["head-a"] },
+      ],
+    };
+    const baseProps = {
+      agents: [] as DirectoryAgent[],
+      organization: org,
+      view: "organization" as const,
+      search: "",
+      onSearchChange: vi.fn(),
+      selectedId: null,
+      onViewChange: vi.fn(),
+      onOpenChat: vi.fn(),
+      onOpenTask: vi.fn(),
+    };
+
+    const { rerender } = render(createElement(AgentDirectory, baseProps));
+    const tree = screen.getByRole("list", { name: "Reporting lines" });
+    expect(within(tree).queryByRole("button", { name: "Open session: Maya" })).toBeNull();
+
+    await act(async () => {
+      rerender(createElement(AgentDirectory, { ...baseProps, focusRequest: { id: "worker-a", request: 1 } }));
+    });
+    await waitFor(() => {
+      expect(within(tree).getByRole("button", { name: "Open session: Maya" })).toBeTruthy();
+      expect(scrollIntoView).toHaveBeenCalled();
+    });
+    expect(within(tree).getByRole("button", { name: "Toggle reports for Clara" })).toHaveAttribute("aria-expanded", "true");
+  } finally {
+    Element.prototype.scrollIntoView = originalScrollIntoView;
+  }
 });

@@ -49,6 +49,8 @@ it("localizes Coordinator in AgentDirectory and OrganizationPanel and exposes Co
   ));
 
   const tree = screen.getByRole("list", { name: "Reporting lines" });
+  expect(tree).not.toHaveTextContent("Coordinator · Office");
+  fireEvent.click(within(tree).getByRole("button", { name: "Toggle reports for Clara" }));
   expect(tree).toHaveTextContent("Coordinator · Office");
   const orgPanel = screen.getAllByRole("region", { name: "Organization" }).at(-1)!;
   expect(within(orgPanel).getByText("Coordinator", { selector: "dd" })).toBeInTheDocument();
