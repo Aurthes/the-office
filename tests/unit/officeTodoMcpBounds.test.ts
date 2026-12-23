@@ -15,7 +15,7 @@ describe("office-todo-mcp todo_get payload bounds", () => {
         revision: 3,
         title: "Boundary task",
         status: "running",
-        documentation: "d".repeat(2000),
+        documentation: "d".repeat(3500),
         phases: [
           { id: uuid(10), title: "Active", status: "running", notes: "n".repeat(2000) },
         ],
@@ -36,7 +36,7 @@ describe("office-todo-mcp todo_get payload bounds", () => {
     const defaultSnapshot = structuredClone(exactDefault);
     const defaultOut = modelResult("todo_get", { id: uuid(1) }, exactDefault);
 
-    expect(defaultOut.todo.documentation).toBe("d".repeat(2000));
+    expect(defaultOut.todo.documentation).toBe("d".repeat(3500));
     expect(defaultOut.todo).not.toHaveProperty("documentationTruncated");
     expect(defaultOut.todo).not.toHaveProperty("documentationChars");
     expect(defaultOut.todo).not.toHaveProperty("events");
@@ -56,7 +56,7 @@ describe("office-todo-mcp todo_get payload bounds", () => {
         revision: 4,
         title: "History boundary task",
         status: "running",
-        documentation: "d".repeat(3000),
+        documentation: "d".repeat(3500),
         phases: [
           { id: uuid(11), title: "Done", status: "done", notes: "n".repeat(1000) },
           { id: uuid(12), title: "Active", status: "running", notes: "m".repeat(1000) },
@@ -138,7 +138,7 @@ describe("office-todo-mcp todo_get payload bounds", () => {
     const out = modelResult("todo_get", { id: uuid(3) }, raw);
 
     expect(out.todo).not.toHaveProperty("events");
-    expect(out.todo.documentation).toBe(`${"D".repeat(2000)}…`);
+    expect(out.todo.documentation).toBe(`${"D".repeat(3500)}…`);
     expect(out.todo.documentationTruncated).toBe(true);
     expect(out.todo.documentationChars).toBe(9500);
 
@@ -172,14 +172,17 @@ describe("office-todo-mcp todo_get payload bounds", () => {
     expect(out.todo.delegations[1].report).toBe(`${"R".repeat(2000)}…`);
     expect(out.todo.delegations[1].reportTruncated).toBe(true);
 
-    // targetPhaseId also clips the targeted phase notes.
+    // targetPhaseId clips the targeted phase notes and retains up to 4 recent closed delegations with full reports.
     const targeted = modelResult("todo_get", { id: uuid(3), phaseId: uuid(101) }, raw);
     expect(targeted.todo.totalPhases).toBe(3);
     expect(targeted.todo.phases).toHaveLength(1);
     expect(targeted.todo.phases[0].notes).toBe(`${"X".repeat(2000)}…`);
     expect(targeted.todo.phases[0].notesTruncated).toBe(true);
-    expect(targeted.todo.closedDelegations).toBe(1);
-    expect(targeted.todo.delegations).toEqual([]);
+    expect(targeted.todo).not.toHaveProperty("closedDelegations");
+    expect(targeted.todo.delegations).toHaveLength(1);
+    expect(targeted.todo.delegations[0].id).toBe(uuid(201));
+    expect(targeted.todo.delegations[0].report).toBe(`${"B".repeat(4000)}…`);
+    expect(targeted.todo.delegations[0].reportTruncated).toBe(true);
 
     // Source object must never be mutated.
     expect(raw).toEqual(snapshot);
@@ -217,7 +220,7 @@ describe("office-todo-mcp todo_get payload bounds", () => {
 
     const out = modelResult("todo_get", { id: uuid(4), includeHistory: true }, raw);
 
-    expect(out.todo.documentation).toBe(`${"H".repeat(3000)}…`);
+    expect(out.todo.documentation).toBe(`${"H".repeat(3500)}…`);
     expect(out.todo.documentationTruncated).toBe(true);
     expect(out.todo.documentationChars).toBe(5000);
 
@@ -351,7 +354,7 @@ describe("office-todo-mcp todo_get payload bounds", () => {
 
     const historyOut = modelResult("todo_get", { id: uuid(999), includeHistory: true }, legacyRaw);
     const historyBytes = Buffer.byteLength(JSON.stringify(historyOut));
-    expect(historyOut.todo.documentation.length).toBe(3001);
+    expect(historyOut.todo.documentation.length).toBe(3501);
     expect(historyOut.todo.documentationTruncated).toBe(true);
     expect(historyOut.todo.documentationChars).toBe(32_768);
     expect(historyOut.todo.events).toHaveLength(15);
@@ -373,7 +376,7 @@ describe("office-todo-mcp todo_get payload bounds", () => {
     const defaultOut = modelResult("todo_get", { id: uuid(999) }, legacyRaw);
     const defaultBytes = Buffer.byteLength(JSON.stringify(defaultOut));
     expect(defaultOut.todo).not.toHaveProperty("events");
-    expect(defaultOut.todo.documentation.length).toBe(2001);
+    expect(defaultOut.todo.documentation.length).toBe(3501);
     expect(defaultOut.todo.documentationTruncated).toBe(true);
     expect(defaultOut.todo.documentationChars).toBe(32_768);
     expect(defaultOut.todo.closedDelegations).toBe(69);
@@ -396,4 +399,40 @@ it("reads phase status and current authority without loading reports or changing
   expect(JSON.stringify(result)).not.toMatch(/long|details|report|Other|old/);
   expect(modelResult("todo_get",{id:"t"},{todo})).toEqual(normal);
   expect(modelResult("todo_get",{id:"t",brief:true,includeHistory:true},{todo}).todo.documentation).toBe("long docs");
+});
+
+it("retains up to 4 recent closed delegations with full reports on explicit phaseId read, exposes 3500-char docs, and mentions coordinators in recipientId", async () => {
+  const { handle } = createRequire(import.meta.url)("../../server/office-todo-mcp.js");
+  const catalog = await handle({ method: "tools/list" }, { verify: null });
+  const sendSchema = catalog.tools.find((t: { name: string }) => t.name === "session_send").inputSchema.properties.threadId.description;
+  expect(sendSchema).toContain("departments[].coordinators[].id");
+
+  const todo = {
+    id: uuid(70),
+    title: "Option A review visibility",
+    revision: 5,
+    executionMode: "phases",
+    documentation: "x".repeat(3500),
+    phases: [{ id: uuid(71), title: "P1", status: "review" }],
+    delegations: [
+      ...Array.from({ length: 6 }, (_, i) => ({
+        id: uuid(80 + i), phaseId: uuid(71), state: "accepted", report: `closed-report-${i}-` + "r".repeat(3000),
+      })),
+      { id: uuid(90), phaseId: uuid(71), state: "review", report: "active-report-" + "a".repeat(3000) },
+    ],
+  };
+
+  const scoped = modelResult("todo_get", { id: uuid(70), phaseId: uuid(71) }, { todo });
+  expect(scoped.todo.documentation.length).toBe(3500);
+  expect(scoped.todo).not.toHaveProperty("documentationTruncated");
+  // Keeps 4 most recent closed (82..85) + 1 active (90) = 5; omits 2 older closed (80, 81)
+  expect(scoped.todo.closedDelegations).toBe(2);
+  expect(scoped.todo.delegations.map((d: { id: string }) => d.id)).toEqual([uuid(82), uuid(83), uuid(84), uuid(85), uuid(90)]);
+  expect(scoped.todo.delegations[0].report).toContain("closed-report-2-");
+  expect(scoped.todo.delegations[0]).not.toHaveProperty("reportTruncated");
+
+  // Without phaseId, all 6 closed delegations stay collapsed
+  const full = modelResult("todo_get", { id: uuid(70) }, { todo });
+  expect(full.todo.closedDelegations).toBe(6);
+  expect(full.todo.delegations.map((d: { id: string }) => d.id)).toEqual([uuid(90)]);
 });
