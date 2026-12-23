@@ -177,4 +177,40 @@ describe("studio settings route", () => {
     await put({ agentInterfaces: { [b]: "arbitrary-code" } }); expect((await (await GET()).json()).settings.office[key].agentInterfaces).toEqual({});
   });
 
+  it("ignores null organization deletions from stale clients so newly recruited Coordinators are preserved", async () => {
+    tempDir = makeTempDir("studio-org-null-guard");
+    process.env.OPENCLAW_STATE_DIR = tempDir;
+    const key = "ws://localhost:18790";
+    const put = (patch: object) =>
+      PUT(new Request("http://localhost/api/studio", { method: "PUT", body: JSON.stringify(patch) }));
+
+    expect((await put({
+      office: {
+        [key]: {
+          organization: {
+            head: { title: "Head", reportsTo: ["ceo"] },
+            rowan: { title: "Coordinator", reportsTo: ["head"] },
+            worker: { title: "Worker", reportsTo: ["head"] },
+          },
+        },
+      },
+    })).status).toBe(200);
+
+    // Stale browser tab sends null deletion for newly recruited Coordinator alongside another update.
+    expect((await put({
+      office: {
+        [key]: {
+          organization: {
+            rowan: null,
+            worker: { title: "Senior Engineer", reportsTo: ["head"] },
+          },
+        },
+      },
+    })).status).toBe(200);
+
+    const body = await (await GET()).json();
+    expect(body.settings.office[key].organization.rowan).toEqual({ title: "Coordinator", reportsTo: ["head"] });
+    expect(body.settings.office[key].organization.worker).toEqual({ title: "Senior Engineer", reportsTo: ["head"] });
+  });
+
 });

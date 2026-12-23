@@ -16,6 +16,22 @@ export const runtime = "nodejs";
 const isPatch = (value: unknown): value is StudioSettingsPatch =>
   Boolean(value && typeof value === "object");
 
+const stripOrganizationNullDeletions = (patch: StudioSettingsPatch): StudioSettingsPatch => {
+  if (!patch.office || typeof patch.office !== "object") return patch;
+  let changed = false;
+  const office: NonNullable<StudioSettingsPatch["office"]> = { ...patch.office };
+  for (const [gatewayKey, pref] of Object.entries(office)) {
+    if (!pref || typeof pref !== "object" || !pref.organization || typeof pref.organization !== "object") continue;
+    const entries = Object.entries(pref.organization);
+    const filtered = entries.filter(([, value]) => value !== null);
+    if (filtered.length !== entries.length) {
+      changed = true;
+      office[gatewayKey] = { ...pref, organization: Object.fromEntries(filtered) };
+    }
+  }
+  return changed ? { ...patch, office } : patch;
+};
+
 export async function GET() {
   try {
     const settings = loadStudioSettings();
@@ -47,7 +63,7 @@ export async function PUT(request: Request) {
     if (!isPatch(body)) {
       return NextResponse.json({ error: "Invalid settings payload." }, { status: 400 });
     }
-    const settings = applyStudioSettingsPatch(body);
+    const settings = applyStudioSettingsPatch(stripOrganizationNullDeletions(body));
     return NextResponse.json(
       {
         settings: sanitizeStudioSettings(settings),
