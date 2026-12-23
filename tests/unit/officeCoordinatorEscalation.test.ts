@@ -186,7 +186,11 @@ describe("Coordinator role structure, scoping, workflow, and recruit title", () 
     expect(coordWf).not.toBe(WORKFLOW);
     expect(coordWf).not.toBe(WORKER_WORKFLOW);
     expect(coordWf).toContain("todo_create");
+    expect(coordWf).toContain("parentTaskId");
+    expect(coordWf).toContain("todo_submit");
     expect(coordWf).toContain("escalate");
+    expect(WORKFLOW).toContain("parentTaskId");
+    expect(WORKFLOW).toContain("never todo_delegate every worker yourself and then side-channel session_send the Coordinator");
 
     const codexCoordWf = buildCodexWorkflowForRole({ title: "Coordinator", canRecruit: false, directReports: [] });
     expect(codexCoordWf).toBe(`${WORKER_WORKFLOW}${COORDINATOR_WORKFLOW}${CODEX_SKILL_POINTER}\n${TASK_WORKFLOW}`);

@@ -1070,4 +1070,70 @@ describe("T1476 Phase 1: Option A single-card closure, multi-phase startDelivere
     expect(bobList[0].id).toBe(createdIds.at(-1));
     expect(bobList[19].id).toBe(createdIds[2]);
   });
+
+  it("validates and resolves optional parentTaskId on create and exposes parentTask/childTasks in view, get, and list", () => {
+    const f = fixture();
+    const parent = f.create({
+      executionMode: "phases", actorId: "alice", title: "Parent Goal",
+      phases: [{ title: "Coordinate" }],
+    });
+
+    // Tasks without parentTaskId persist neither parentTaskId nor empty childTasks
+    expect(parent).not.toHaveProperty("parentTaskId");
+    expect(parent).not.toHaveProperty("parentTask");
+    expect(parent).not.toHaveProperty("childTasks");
+    expect(Object.hasOwn(f.todos.raw(parent.id), "parentTaskId")).toBe(false);
+
+    // Invalid parentTaskId values are rejected before persisting
+    expect(() => f.create({ actorId: "alice", title: "Empty parent", parentTaskId: "" })).toThrow(/non-empty/);
+    expect(() => f.create({ actorId: "alice", title: "Blank parent", parentTaskId: "   " })).toThrow(/non-empty/);
+    expect(() => f.create({ actorId: "alice", title: "Numeric parent", parentTaskId: 123 })).toThrow(/non-empty/);
+    expect(() => f.create({ actorId: "alice", title: "Missing UUID", parentTaskId: "00000000-0000-4000-8000-000000000999" })).toThrow(/Parent task not found/);
+    expect(() => f.create({ actorId: "alice", title: "Missing code", parentTaskId: "T99999" })).toThrow(/Parent task not found/);
+    expect(() => f.todos.resolveParentTaskId(parent.id, parent.id)).toThrow(/cannot reference itself/i);
+
+    // Create child 1 via canonical UUID (with surrounding whitespace)
+    f.advance(10);
+    const child1 = f.create({
+      executionMode: "phases", actorId: "bob", title: "Child One",
+      parentTaskId: `  ${parent.id}  `,
+      phases: [{ title: "Impl A" }],
+    });
+    expect(child1.parentTaskId).toBe(parent.id);
+    expect(child1.parentTask).toEqual({ id: parent.id, code: parent.code, title: "Parent Goal", status: "queued" });
+    expect(child1).not.toHaveProperty("childTasks");
+    expect(f.todos.raw(child1.id).parentTaskId).toBe(parent.id);
+
+    // Create child 2 via case-insensitive Txxx code -> normalized to canonical UUID
+    f.advance(10);
+    const child2 = f.create({
+      executionMode: "phases", actorId: "bob", title: "Child Two",
+      parentTaskId: ` ${parent.code.toLowerCase()} `,
+      phases: [{ title: "Impl B" }],
+    });
+    expect(child2.parentTaskId).toBe(parent.id);
+    expect(child2.parentTask).toEqual({ id: parent.id, code: parent.code, title: "Parent Goal", status: "queued" });
+    expect(f.todos.raw(child2.id).parentTaskId).toBe(parent.id);
+
+    // Parent get() and list() expose stably ordered childTasks (by createdAt/code)
+    const parentGot = f.todos.get({ id: parent.id }).todo;
+    expect(parentGot.childTasks).toEqual([
+      { id: child1.id, code: child1.code, title: "Child One", status: "queued" },
+      { id: child2.id, code: child2.code, title: "Child Two", status: "queued" },
+    ]);
+
+    const listed = f.todos.list({}).todos;
+    const listedParent = listed.find((t: { id: string }) => t.id === parent.id);
+    const listedChild1 = listed.find((t: { id: string }) => t.id === child1.id);
+    expect(listedParent.childTasks).toEqual(parentGot.childTasks);
+    expect(listedChild1.parentTaskId).toBe(parent.id);
+    expect(listedChild1.parentTask).toEqual({ id: parent.id, code: parent.code, title: "Parent Goal", status: "queued" });
+    expect(listedChild1).not.toHaveProperty("childTasks");
+
+    // todo_edit does not alter parentTaskId or break state transitions
+    const editedChild1 = f.change(child1.id, "edit", { actorId: "bob", title: "Child One Updated" });
+    expect(editedChild1.parentTaskId).toBe(parent.id);
+    expect(editedChild1.parentTask).toEqual({ id: parent.id, code: parent.code, title: "Parent Goal", status: "queued" });
+    expect(f.todos.get({ id: parent.id }).todo.childTasks[0].title).toBe("Child One Updated");
+  });
 });

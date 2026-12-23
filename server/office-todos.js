@@ -17,6 +17,11 @@ const reviewEventSummary = value => value.length > TASK_FIELD_LIMITS.reviewEvent
   : value;
 const UUID_JSON_RE = /^[a-f0-9-]{36}\.json$/;
 const taskCodeNumber = code => typeof code === "string" && /^T[1-9]\d*$/.test(code) && Number.isSafeInteger(Number(code.slice(1))) ? Number(code.slice(1)) : 0;
+const taskLinkSummary = row => ({ id: row.id, code: row.code, title: row.title, status: row.status });
+const compareChildTasks = (a, b) => (a.createdAt || 0) - (b.createdAt || 0)
+  || taskCodeNumber(a.code) - taskCodeNumber(b.code)
+  || String(a.code || "").localeCompare(String(b.code || ""))
+  || String(a.id || "").localeCompare(String(b.id || ""));
 const parseMaxHotArchived = value => {
   if (value === undefined || value === null || value === "") return null;
   if (typeof value === "number") return Number.isInteger(value) && value >= 0 ? value : null;
@@ -222,6 +227,40 @@ class OfficeTodos {
     const row = this.rows.get(id) || (/^T[1-9]\d*$/.test(code) && [...this.rows.values()].find(row => row.code === code));
     if (!row) throw new Error("To-do is missing"); return row;
   }
+  readColdRow(id) {
+    if (typeof id !== "string" || !UUID_JSON_RE.test(`${id}.json`)) return null;
+    const file = path.join(this.coldDirectory, `${id}.json`);
+    try {
+      if (!fs.existsSync(file)) return null;
+      return JSON.parse(fs.readFileSync(file, "utf8"));
+    } catch {
+      return null;
+    }
+  }
+  lookupRow(id) {
+    if (typeof id !== "string" || !id) return null;
+    return this.rows.get(id) || this.readColdRow(id);
+  }
+  resolveParentTaskId(value, selfId = null) {
+    if (value === undefined || value === null) return null;
+    if (typeof value !== "string" || !value.trim()) throw new Error("parentTaskId must be a non-empty task ID or code");
+    const trimmed = value.trim();
+    const upper = trimmed.toUpperCase();
+    let parent = this.rows.get(trimmed)
+      || (/^T[1-9]\d*$/.test(upper) ? [...this.rows.values()].find(row => row.code === upper) : null)
+      || this.readColdRow(trimmed);
+    if (!parent && /^T[1-9]\d*$/.test(upper) && fs.existsSync(this.coldDirectory)) {
+      for (const file of fs.readdirSync(this.coldDirectory).filter(file => UUID_JSON_RE.test(file))) {
+        try {
+          const cold = JSON.parse(fs.readFileSync(path.join(this.coldDirectory, file), "utf8"));
+          if (cold?.code === upper) { parent = cold; break; }
+        } catch { /* ignore unreadable cold entry */ }
+      }
+    }
+    if (!parent) throw new Error(`Parent task not found: ${trimmed}`);
+    if (selfId && parent.id === selfId) throw new Error("Parent task cannot reference itself");
+    return parent.id;
+  }
   stopClock(row, now = this.now(), phaseId) { for (const phase of row.phases) if ((!phaseId || phase.id === phaseId) && phase.startedAt != null) { phase.elapsedMs = duration(phase, now); phase.startedAt = null; } }
   run(row) {
     this.stopClock(row); const phase = row.phases.find(p => p.completedAt == null);
@@ -348,14 +387,22 @@ class OfficeTodos {
     return scope?.row.id === row.id && (scope.phase?.id || null) === (phase?.id || null)
       ? { agentId: activity.agentId, turnId: activity.turnId, role: activity.role } : null;
   }
-  view(row, full = false, { projects = this.projects(), agents = this.agents() } = {}) {
+  view(row, full = false, { projects = this.projects(), agents = this.agents(), childrenByParent } = {}) {
     const department = projects.find(p => p.id === row.departmentId), agent = agents.find(a => a.id === row.assigneeId);
     const ownerId = taskOwnerId(row), owner = agents.find(a => a.id === ownerId);
     const handlerId = handlingAgentId(row), handler = agents.find(a => a.id === handlerId), entry = activeDelegation(row);
     const { events, documentation, ...rest } = row;
     delete rest.requestId; delete rest.requestHash;
+    const parentTaskId = typeof row.parentTaskId === "string" && row.parentTaskId.trim() && row.parentTaskId !== row.id ? row.parentTaskId.trim() : null;
+    if (!parentTaskId) delete rest.parentTaskId;
+    else rest.parentTaskId = parentTaskId;
+    const parentRow = parentTaskId ? this.lookupRow(parentTaskId) : null;
+    const childRows = childrenByParent
+      ? (childrenByParent.get(row.id) || [])
+      : [...this.rows.values()].filter(other => other.parentTaskId === row.id && other.id !== row.id).sort(compareChildTasks);
+    const childTasks = childRows.map(taskLinkSummary);
     if (!full && rest.delegations) rest.delegations = rest.delegations.map(({ id, phaseId, managerId, workerId, state }) => ({ id, ...(phaseId ? { phaseId } : {}), managerId, workerId, state }));
-    return { ...rest, priority: row.priority ?? null, execution: isPhaseTask(row) ? null : this.runningExecution(row), completedAt: completionTime(row), departmentName: department?.name || row.departmentName, assigneeName: agent?.name || row.assigneeName,
+    return { ...rest, ...(parentRow ? { parentTask: taskLinkSummary(parentRow) } : {}), ...(childTasks.length ? { childTasks } : {}), priority: row.priority ?? null, execution: isPhaseTask(row) ? null : this.runningExecution(row), completedAt: completionTime(row), departmentName: department?.name || row.departmentName, assigneeName: agent?.name || row.assigneeName,
       ...(ownerId !== undefined ? { ownerId } : {}), ownerName: owner?.name || row.ownerName || (ownerId ?? null), ownerAvailable: !!owner,
       handlingAgentId: handlerId, handlingAgentName: handler?.name || handlerId, handlingAgentAvailable: !!handler,
       reviewerId: entry?.state === "review" ? entry.managerId : null,
@@ -373,7 +420,16 @@ class OfficeTodos {
       agents: agents.map(({ id, name, projectId, status }) => ({ id, name, projectId, status })) };
   }
   list(input = {}) {
-    const sources = { projects: this.projects(), agents: this.agents() };
+    const childrenByParent = new Map();
+    for (const row of this.rows.values()) {
+      if (typeof row.parentTaskId === "string" && row.parentTaskId && row.parentTaskId !== row.id) {
+        let bucket = childrenByParent.get(row.parentTaskId);
+        if (!bucket) { bucket = []; childrenByParent.set(row.parentTaskId, bucket); }
+        bucket.push(row);
+      }
+    }
+    for (const bucket of childrenByParent.values()) bucket.sort(compareChildTasks);
+    const sources = { projects: this.projects(), agents: this.agents(), childrenByParent };
     const catalog = this.catalog(sources), all = [...this.rows.values()], live = all.filter(row => !row.archived && row.status !== "done");
     const departments = catalog.departments.map(dept => ({ ...dept, total: live.filter(r => r.departmentId === dept.id).length,
       running: live.filter(r => r.departmentId === dept.id && r.status === "running").length, unassigned: live.filter(r => r.departmentId === dept.id && (isPhaseTask(r) ? r.phases.some(p => p.completedAt == null && !p.assigneeId) : !r.assigneeId)).length }));
@@ -400,6 +456,8 @@ class OfficeTodos {
     const priority = priorityValue(input.priority);
     const title = text(input.title, "To-do title", 200);
     const documentation = text(input.documentation || "", "Documentation", MAX_DOCUMENTATION_LENGTH, true);
+    const id = uuid();
+    const parentTaskId = this.resolveParentTaskId(input.parentTaskId, id);
     const references = this.references({ ...input, ownerId: input.ownerId === undefined ? actor.id || null : input.ownerId });
     if (Array.isArray(input.phases) && input.phases.some(p => p && typeof p === "object" && Object.hasOwn(p, "id"))) throw new Error("New phases must omit id");
     const phases = this.plan(input.phases, [], input.executionMode === "phases");
@@ -411,7 +469,7 @@ class OfficeTodos {
       phases[0].assigneeId = actor.id;
       phases[0].assigneeName = actor.name;
     }
-    const row = { ...(input.executionMode ? { executionMode: input.executionMode } : {}), version: 1, id: uuid(), revision: 1, priority, title, documentation, ...references, phases,
+    const row = { ...(input.executionMode ? { executionMode: input.executionMode } : {}), ...(parentTaskId ? { parentTaskId } : {}), version: 1, id, revision: 1, priority, title, documentation, ...references, phases,
       status: "queued", archived: false, completedAt: null, acceptanceManagerId: null, createdAt: this.now(), updatedAt: this.now(), events: [], requestId, requestHash: hash, sourceThreadId: input.sourceThreadId || null };
     if (isPhaseTask(row)) this.assignmentReviewers(row, [], input.phases);
     // Validate availability before allocating a code or persisting a task.

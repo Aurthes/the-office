@@ -35,6 +35,7 @@ const properties = {
   },
   allDepartments: { type: "boolean" },
   priority: { type: "integer", nullable: true, minimum: 1, maximum: 999 },
+  parentTaskId: { type: "string" },
   watcherIds: { type: "array", items: { type: "string" } },
   departmentId: nullableString(),
   assigneeId: nullableString(),
@@ -80,7 +81,7 @@ const properties = {
 };
 const definitions = [
   ["organization", "Read reporting lines.", ["actorId", "departmentId", "allDepartments"], ["actorId"]],
-  ["recruit", "Heads: recruit direct report (templateId: omit=default, null=fresh; optional non-manager title).", ["actorId", "name", "reason", "requestId", "templateId", "title"], ["actorId", "name", "reason", "requestId"]],
+  ["recruit", "Heads: recruit direct report (templateId: omit/null; optional non-manager title).", ["actorId", "name", "reason", "requestId", "templateId", "title"], ["actorId", "name", "reason", "requestId"]],
   ["rename", "Heads/CEO: rename an Office agent.", ["actorId", "agentId", "name", "requestId"], ["actorId", "agentId", "name", "requestId"]],
   ["set_title", "Heads/CEO: set non-manager title.", ["actorId", "agentId", "title", "requestId"], ["actorId", "agentId", "title", "requestId"]],
   ["delegate", "Assign an Office employee asynchronously. Include phaseId for phases.", ["id", "revision", "actorId", "assigneeId", "instructions", "acceptanceCriteria", "requestId", "phaseId"], ["id", "revision", "actorId", "assigneeId", "instructions", "requestId"]],
@@ -89,11 +90,11 @@ const definitions = [
   ["recall", "Only after work stops. Phases need phaseId + exact handoffId.", ["id", "revision", "actorId", "reason", "requestId", "phaseId", "handoffId"], ["id", "revision", "actorId", "reason", "requestId"]],
   ["list", "List tasks and counts.", ["departmentId", "assigneeId", "ownerId", "status", "query", "offset", "limit", "includeRoster"], []],
   ["get", "brief for state. phaseId without brief for full reports.", ["id", "phaseId", "includeHistory", "brief"], ["id"]],
-  ["create", "Create phases. startFirst starts your own.", ["actorId", "title", "documentation", "departmentId", "assigneeId", "ownerId", "watcherIds", "priority", "phases", "requestId", "executionMode", "startFirst"], ["actorId", "title", "phases", "requestId"]],
+  ["create", "Create phases. startFirst starts your own.", ["actorId", "title", "documentation", "departmentId", "assigneeId", "ownerId", "watcherIds", "priority", "parentTaskId", "phases", "requestId", "executionMode", "startFirst"], ["actorId", "title", "phases", "requestId"]],
   ["edit", "Edit plan, owners or docs.", ["id", "revision", "actorId", "title", "documentation", "departmentId", "assigneeId", "ownerId", "watcherIds", "priority", "phases", "appendPhases", "removedPhaseIds", "phasePatch", "restorePhase", "executionMode", "phaseId", "status"], ["id", "revision", "actorId"]],
   ["start", "Start/resume timer silently.", ["id", "revision", "actorId", "phaseId"], ["id", "revision", "actorId"]],
   ["pause", "Pause phase timer.", ["id", "revision", "actorId", "reason", "phaseId", "needsUserDecision"], ["id", "revision", "actorId"]],
-  ["complete", "Complete verified phase. Notes replace phase notes in phase mode only.", ["id", "revision", "actorId", "phaseId", "notes"], ["id", "revision", "actorId", "phaseId"]],
+  ["complete", "Complete verified phase. Notes replace phase notes (phase mode).", ["id", "revision", "actorId", "phaseId", "notes"], ["id", "revision", "actorId", "phaseId"]],
   ["reopen", "Reopen phase with time.", ["id", "revision", "actorId", "phaseId"], ["id", "revision", "actorId", "phaseId"]],
   ["archive", "Archive a task.", ["id", "revision", "actorId"], ["id", "revision", "actorId"]],
   ["restore", "Restore a task.", ["id", "revision", "actorId"], ["id", "revision", "actorId"]],
@@ -149,7 +150,7 @@ tools.push({ name: "session_progress", description: "Read recent public updates 
 tools.push({ name: "session_send", description: "Steer existing work or resolve missing input. Shared token does not authenticate an individual.", annotations: { readOnlyHint: false }, inputSchema: { type: "object", properties: {
   urgency: properties.urgency, urgentReason: properties.urgentReason, actorId: properties.actorId, threadId: recipientId, message: { type: "string", description: "Message text. Do not resend assignments or reports." }, requestId: { type: "string" },
 }, required: ["actorId", "threadId", "message", "requestId"] } });
-tools.push({ name: "escalate", description: "Escalate a critical decision, blocker, risk, conflict or scope change to your direct manager.", annotations: { readOnlyHint: false }, inputSchema: { type: "object", properties: {
+tools.push({ name: "escalate", description: "Escalate decision/blocker/risk/conflict/scope to direct manager.", annotations: { readOnlyHint: false }, inputSchema: { type: "object", properties: {
   actorId: properties.actorId,
   reason: { type: "string", enum: ["decision", "blocker", "risk", "conflict", "scope"] },
   summary: { type: "string", minLength: 1, maxLength: 160 },
@@ -157,7 +158,7 @@ tools.push({ name: "escalate", description: "Escalate a critical decision, block
   requestId: properties.requestId,
   taskId: { type: "string" },
   phaseId: properties.phaseId,
-  managerId: { type: "string", description: "Required when you have multiple direct managers." },
+  managerId: { type: "string", description: "Required if multiple direct managers." },
   urgency: properties.urgency,
   urgentReason: properties.urgentReason,
 }, required: ["actorId", "reason", "summary", "details", "requestId"] } });
@@ -379,6 +380,8 @@ function compactTodoMutation(name, args = {}, todo) {
     for (const key of ["priority", "ownerId", "watcherIds"]) {
       if (args[key] !== undefined && Object.hasOwn(todo, key)) compact[key] = todo[key];
     }
+    if (todo.parentTaskId) compact.parentTaskId = todo.parentTaskId;
+    if (todo.parentTask) compact.parentTask = todo.parentTask;
     if (Array.isArray(todo.phases)) compact.phases = todo.phases.map(compactPhase);
     return compact;
   }
@@ -444,6 +447,9 @@ function compactTodoListRow(todo) {
     status: todo.status,
     revision: todo.revision,
     ...(todo.priority != null ? { priority: todo.priority } : {}),
+    ...(todo.parentTaskId ? { parentTaskId: todo.parentTaskId } : {}),
+    ...(todo.parentTask ? { parentTask: todo.parentTask } : {}),
+    ...(Array.isArray(todo.childTasks) && todo.childTasks.length ? { childTasks: todo.childTasks } : {}),
     ...(todo.ownerId ? { ownerId: todo.ownerId } : {}),
     ...(todo.assigneeId ? { assigneeId: todo.assigneeId } : {}),
     ...(todo.handlingAgentId && todo.handlingAgentId !== todo.assigneeId ? { handlingAgentId: todo.handlingAgentId } : {}),

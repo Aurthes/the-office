@@ -32,22 +32,29 @@ initialize the new employee's position directly; CEO and manager titles are
 rejected.
 
 In the top-down collaboration flow, the user typically aligns direction and goals
-directly with the Manager/Head. Route confirmed work through a Coordinator
-**only** when it requires multi-person load balancing, cross-task/workflow
-dependencies, or ongoing multi-step coordination—never treat the Coordinator as
-a mandatory relay hop. For status/progress inquiries, the Manager reads the task
-card and calls the Worker's `session_progress` directly rather than relaying
-through the Coordinator; for clear, independent, single-owner tasks with no
-dependencies, the Manager may dispatch directly to the Worker.
+directly with the Manager/Head:
+
+- **Clear, independent, single-owner tasks**: the Manager/Head dispatches
+  directly to the Worker via `todo_delegate` (no Coordinator hop) and checks
+  status/progress directly via the task card and Worker `session_progress`.
+- **Multi-person, multi-step, or dependent work (hierarchical card handoff)**:
+  the Manager/Head creates **one** coordination milestone phase on the parent
+  card and delegates it via `todo_delegate` to the Coordinator. The Coordinator
+  creates execution child cards via `todo_create(..., parentTaskId)` (accepting
+  a canonical UUID or `Txxx` code, normalized to UUID), splits phases for
+  workers, absorbs all routine worker `todo_submit` reviews and handoffs, and
+  submits **once** back to the Head on the parent phase with child card
+  pointers when complete. **Never** have the Head `todo_delegate` every worker
+  individually and then side-channel `session_send` the Coordinator.
 
 To avoid repeating context across handoffs (Option A), write goals, boundaries,
 constraints, and acceptance criteria once on the shared task card; pass only the
 card pointer and phase-specific delta between Manager, Coordinator, and Worker.
-During review and acceptance, the Manager inspects the raw evidence on the task
-card directly instead of asking the Coordinator to relay secondhand summaries.
-When facing critical matters beyond routine coordination or requiring leadership
-judgment, either the Coordinator or any Worker may directly call `escalate` to
-reach their direct Manager.
+During review and acceptance, the Manager inspects the raw evidence on the
+parent/child task cards directly instead of asking the Coordinator to relay
+secondhand summaries. When facing critical matters beyond routine coordination
+or requiring leadership judgment, either the Coordinator or any Worker may
+directly call `escalate` to reach their direct Manager.
 
 The shared protocol lives in `server/office-company.js` (`WORKFLOW`). Office
 injects the current role, managers, direct reports and task inbox at turn start,

@@ -1276,4 +1276,61 @@ describe("R2-C compact todo_* MCP mutation receipts", () => {
       ]);
     }
   });
+
+  it("exposes optional parentTaskId on todo_create and preserves parentTaskId/parentTask/childTasks in compactTodo, todo_list, and todo_get", async () => {
+    const { handle, modelResult } = createRequire(import.meta.url)("../../server/office-todo-mcp.js");
+    const list = await handle({ method: "tools/list" }, { verify: null });
+    const createTool = list.tools.find((t: { name: string }) => t.name === "todo_create");
+    expect(createTool.inputSchema.properties.parentTaskId).toEqual({ type: "string" });
+    expect(createTool.inputSchema.required).not.toContain("parentTaskId");
+    expect(Buffer.byteLength(JSON.stringify({ tools: list.tools }))).toBeLessThanOrEqual(20_000);
+
+    const parentSummary = { id: "p-1", code: "T10", title: "Parent Goal", status: "running" };
+    const childSummaries = [
+      { id: "c-1", code: "T11", title: "Child One", status: "queued" },
+      { id: "c-2", code: "T12", title: "Child Two", status: "done" },
+    ];
+
+    // todo_create compact mutation keeps parentTaskId and parentTask when set, omits when absent
+    const createdChild = modelResult("todo_create", { parentTaskId: "T10" }, {
+      todo: { id: "c-1", code: "T11", revision: 1, status: "queued", executionMode: "phases", parentTaskId: "p-1", parentTask: parentSummary, phases: [{ id: "ph-1", title: "P1", status: "queued", assigneeId: null }] },
+    });
+    expect(createdChild.todo.parentTaskId).toBe("p-1");
+    expect(createdChild.todo.parentTask).toEqual(parentSummary);
+
+    const createdStandalone = modelResult("todo_create", {}, {
+      todo: { id: "s-1", code: "T13", revision: 1, status: "queued", executionMode: "phases", phases: [{ id: "ph-2", title: "P1", status: "queued", assigneeId: null }] },
+    });
+    expect(createdStandalone.todo).not.toHaveProperty("parentTaskId");
+    expect(createdStandalone.todo).not.toHaveProperty("parentTask");
+
+    // todo_list compact rows keep parentTaskId/parentTask/childTasks when present and omit when absent
+    const listOut = modelResult("todo_list", {}, {
+      todos: [
+        { id: "p-1", code: "T10", title: "Parent Goal", status: "running", revision: 2, childTasks: childSummaries, phases: [{ id: "ph-0" }] },
+        { id: "c-1", code: "T11", title: "Child One", status: "queued", revision: 1, parentTaskId: "p-1", parentTask: parentSummary, phases: [{ id: "ph-1" }] },
+        { id: "s-1", code: "T13", title: "Standalone", status: "queued", revision: 1, childTasks: [], phases: [{ id: "ph-2" }] },
+      ],
+      total: 3, offset: 0, limit: 25,
+    });
+    expect(listOut.todos[0].childTasks).toEqual(childSummaries);
+    expect(listOut.todos[0]).not.toHaveProperty("parentTaskId");
+    expect(listOut.todos[1].parentTaskId).toBe("p-1");
+    expect(listOut.todos[1].parentTask).toEqual(parentSummary);
+    expect(listOut.todos[1]).not.toHaveProperty("childTasks");
+    expect(listOut.todos[2]).not.toHaveProperty("childTasks");
+
+    // todo_get preserves parentTaskId/parentTask/childTasks in full, brief, and includeHistory modes
+    const parentCard = {
+      todo: { id: "p-1", code: "T10", title: "Parent Goal", status: "running", revision: 2, executionMode: "phases", childTasks: childSummaries, phases: [{ id: "ph-0", title: "Coord", status: "running" }], delegations: [], events: [] },
+    };
+    const childCard = {
+      todo: { id: "c-1", code: "T11", title: "Child One", status: "queued", revision: 1, executionMode: "phases", parentTaskId: "p-1", parentTask: parentSummary, phases: [{ id: "ph-1", title: "Impl", status: "queued" }], delegations: [], events: [] },
+    };
+    expect(modelResult("todo_get", { id: "p-1" }, parentCard).todo.childTasks).toEqual(childSummaries);
+    expect(modelResult("todo_get", { id: "p-1", brief: true }, parentCard).todo.childTasks).toEqual(childSummaries);
+    expect(modelResult("todo_get", { id: "p-1", includeHistory: true }, parentCard).todo.childTasks).toEqual(childSummaries);
+    expect(modelResult("todo_get", { id: "c-1" }, childCard).todo).toMatchObject({ parentTaskId: "p-1", parentTask: parentSummary });
+    expect(modelResult("todo_get", { id: "c-1", brief: true }, childCard).todo).toMatchObject({ parentTaskId: "p-1", parentTask: parentSummary });
+  });
 });
