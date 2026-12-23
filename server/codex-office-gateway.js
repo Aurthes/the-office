@@ -41,6 +41,7 @@ const { fixedInventory, createMcpReporter } = require("./office-management-measu
 const { OfficeTokenUsage, userUsage } = require("./office-token-usage");
 const { consumeOpenAiResetCredit } = require("./ai-center-openai");
 const { questionReplyMessage } = require("./codex-session-questions");
+const { checkAddress, actorError } = require("./office-address");
 const { OfficeTodos, activeDelegation, handlingAgentId, isPhaseTask, isTaskMetadataEdit } = require("./office-todos");
 const { OfficeSchedules } = require("./office-schedules");
 const { CodexSessionComposer } = require("./codex-session-composer");
@@ -975,7 +976,7 @@ const methods = {
     const batchIds = Array.isArray(p.batchIds) ? p.batchIds : (typeof p.batchId === "string" ? [p.batchId] : null);
     return delivery.dismissUnconfirmed(batchIds, { recipient: p.threadId });
   },
-  "session.progress": p => runtime.progress(p.actorId, p.threadId),
+  "session.progress": p => { checkAddress(store, todos, runtime, p); return runtime.progress(p.actorId, p.threadId); },
   "session.delivery": p => { store.get(p.actorId); return { deliveries: delivery.status(p.actorId, p.threadId), inbox: delivery.summary(p.actorId), batches: delivery.receipts(p.actorId) }; },
   "session.sends.list": p => { store.get(p.threadId); return { threadId: p.threadId, ...userSends.list(p.threadId, p.cursor) }; },
   "session.sends.read": p => { store.get(p.threadId); return userSends.read(p.threadId, p.requestId); },
@@ -1004,9 +1005,9 @@ const methods = {
   },
   "session.sends.resend": p => resendUserInput({ store, userSends, controls, native, account, reconcileUserSends }, p),
   "session.send": async p => {
+    if (Object.hasOwn(p, "actorId")) checkAddress(store, todos, runtime, p);
     idlePreclean?.cancel(p.threadId);
     if (Object.hasOwn(p, "actorId")) {
-      store.get(p.threadId);
       requireCapability(p.threadId, "queue");
       const message = directMessage(store, p), sender = store.get(p.actorId);
       if (p.actorId === p.threadId) throw new Error("Continue your current work directly; do not send yourself another model message");
@@ -1134,6 +1135,8 @@ const officeMcpHttp = createOfficeMcpHttpHandler({
     if (!Object.hasOwn(methods, method)) throw new Error("This feature is not available in Office");
     const actor = mcpActors.get(credential)?.id;
     const input = rawParams || {};
+    if (actor && ["session.send", "session.progress"].includes(method) && input.actorId !== undefined && input.actorId !== actor)
+      throw actorError("This request is outside the active Office tool scope");
     if (!actor || !gatewayMethods.has(method) || (input.actorId !== undefined && input.actorId !== actor) ||
       !runtime.state(actor).activeTurnId || runtime.state(actor).stopped) {
       throw new Error("This request is outside the active Office tool scope");
@@ -1218,6 +1221,8 @@ wss.on("connection", (ws, req) => {
         let params = frame.params || {};
         if (ws.officeTaskCredential) {
           const actor = mcpActors.get(ws.officeTaskCredential)?.id;
+          if (actor && ["session.send", "session.progress"].includes(frame.method) && params.actorId !== undefined && params.actorId !== actor)
+            throw actorError("This request is outside the active Office tool scope");
           if (!actor || !gatewayMethods.has(frame.method) || (params.actorId !== undefined && params.actorId !== actor) ||
             !runtime.state(actor).activeTurnId || runtime.state(actor).stopped) throw new Error("This request is outside the active Office tool scope");
           params = { ...params, actorId: actor };
@@ -1239,7 +1244,7 @@ wss.on("connection", (ws, req) => {
       const unsent = frame.method === "session.send" && !Object.hasOwn(frame.params || {}, "actorId") &&
         error.nativeDispatchPrevented === true;
       const conflict = error.code === "TODO_REVISION_CONFLICT" && error.current;
-      const code = conflict ? error.code : unsent ? "SESSION_SEND_NOT_DISPATCHED" :
+      const code = conflict || error.code?.startsWith?.("OFFICE_ADDRESS_") ? error.code : unsent ? "SESSION_SEND_NOT_DISPATCHED" :
         ["SESSION_REFRESHING", "SESSION_REFRESH_CANCELLED", "SESSION_REFRESH_INVALID", "SESSION_VERSION_CHANGED", "RUNTIME_FEATURE_UNAVAILABLE", "AI_USAGE_TARGET_CHANGED", "INVALID_PARAMS", "USER_SEND_CONFLICT", "USER_INPUT_UNCONFIRMED", "USER_SEND_NOT_SAVED"].includes(error.code) ? error.code : "UNAVAILABLE";
       send({ type: "res", id: frame.id, ok: false, error: { code, message: error.message, ...(conflict ? { current: conflict } : {}) } });
     }

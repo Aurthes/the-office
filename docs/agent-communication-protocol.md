@@ -20,6 +20,8 @@
 没有按卡号、姓名或原生 ID 回退的路径。
 （`codex-office-gateway.js:session.send`、`codex-office-store.js:get`）
 
+`session_send`、`session_progress` 和可选的 `delivery_status.threadId` 都使用对方的 Office 会话 ID。前两者寻址失败时只读诊断，不自动改寄。候选地址需先核对，多个执行人时按目标阶段确认。
+
 ## 2. 通道与验收
 
 | 动作 | 结果 | 源码 |
@@ -92,7 +94,10 @@
 
 | 错误或现象 | 处理 | 源码 |
 | --- | --- | --- |
-| `Office session is missing or archived` | 依次核对目标与自己是否为有效 Office ID，勿猜地址 | `codex-office-store.js:get`、`codex-office-gateway.js:session.send` |
+| `OFFICE_ADDRESS_INVALID_ACTOR` | 核对自己的 `actorId` 与当前 Office 上下文的 `agentId` | `office-address.js:actorError` |
+| `OFFICE_ADDRESS_IS_TASK` / `OFFICE_ADDRESS_IS_PHASE` / `OFFICE_ADDRESS_IS_HANDOFF` | 任务 ID、T 号、阶段和委派 ID 不能作收件地址。核对目标阶段执行人或委派另一方 | `office-address.js:diagnose` |
+| `OFFICE_ADDRESS_IS_NATIVE` | 换用对应的 Office 会话 ID | `office-address.js:diagnose` |
+| `OFFICE_ADDRESS_ARCHIVED` / `OFFICE_ADDRESS_UNKNOWN` | 会话已归档或现有记录无法识别，重新查有效地址。旧版仅报 `Office session is missing or archived` 时同时核对双方 | `office-address.js:diagnose` |
 | `Delivery requestId conflict` / `Operation ID conflict` | 核对原件及参数，不换 ID 重发未知结果的操作。真正的新操作用新键 | `office-delivery.js:enqueue`、`codex-office-store.js:once` |
 | `TODO_REVISION_CONFLICT` | 按第 5 节核对版本和活动链，已生效则停止 | `office-todos.js:revisionConflict`、`office-todo-mcp.js:TODO_REVISION_CONFLICT` |
 | `This employee is busy or waiting for input; no work was delegated` | 新委派会先查可用性，忙碌时可能尚未建委派。不要改用直信重复派活 | `office-delegation.js:delegate`、`codex-office-gateway.js:canSend` |
@@ -111,9 +116,9 @@ v1 是本文档版本。Office 部门维护 `office-company.js:WORKFLOW, TASK_WO
 行为变更须发布网关，单改本文不会改变运行中的会话。建议兼容澄清沿用 v1，破坏性变更升主版本并列迁移步骤。
 见 [组织规则](organization.md) 和 `office-company.js:WORKFLOW`。
 
-## 10. 缺口与建议（按影响从高到低，均未实施）
+## 10. 缺口与建议（按影响从高到低）
 
 1. **身份冒用**。共享令牌缺少个人绑定。建议由网关将调用身份绑定到 Office 会话并校验 actorId（`office-todo-mcp.js:session_send`）。
 2. **重复操作或漏送**。任务操作缓存有限，原生入队响应丢失时无法保证恰好一次。建议持久保存关键操作结果并提供按原件 ID 精确核对的接口（`codex-office-store.js:once, enqueue`、`office-delivery.js:reconcile`）。
 3. **回执易误读**。原生 accepted 和委派 accepted 含义不同，适配器对忙时入队的支持也不同。建议分开显示入队、回合关联、执行和验收（`office-session-runtime.js:enqueue`、`office-delivery.js:observe`、`office-todos.js:changePhase`）。
-4. **地址与版本提示不足**。直信 schema 只声明字符串地址，没有 v1 协商字段。建议补充 ID 来源、类型化寻址错误和兼容性说明（`office-todo-mcp.js:session_send`、`codex-office-store.js:get`）。
+4. **寻址提示已实施，版本协商待定**。工具参数列出地址来源，直信和进度查询提供分类错误与候选地址，保留原英文错误文本。v1 仍无协商字段。

@@ -476,6 +476,16 @@ describe("codex-office-gateway Streamable HTTP /mcp integration", () => {
       expect(rejected.isError).toBe(true);
       expect(rejected.content[0].text).toMatch(/outside the active Office tool scope/);
       expect(rejected.content[0].text).not.toContain(report.phaseId);
+      const receipts = () => client.call("session.delivery", { actorId: threadId });
+      const beforeInvalid = await receipts();
+      for (const name of ["session_progress", "session_send"]) {
+        const invalid = await mcpPost({ jsonrpc: "2.0", id: 49, method: "tools/call",
+          params: { name, arguments: { actorId: threadId, threadId: assigned.id,
+            ...(name === "session_send" ? { message: "invalid address", requestId: "invalid-address" } : {}) } } });
+        expect((await invalid.json()).result).toMatchObject({ isError: true,
+          content: [{ text: expect.stringMatching(/Office session is missing or archived.*OFFICE_ADDRESS_IS_TASK/) }] });
+      }
+      expect(await receipts()).toEqual(beforeInvalid);
       const callsBeforeRead = readAcp().length;
       const progress = await mcpPost({ jsonrpc: "2.0", id: 45, method: "tools/call",
         params: { name: "session_progress", arguments: { actorId: threadId, threadId: peer.threadId } } });

@@ -117,12 +117,13 @@ tools.push({ name: "todo_department_assets", description: "Read department asset
   actorId: properties.actorId, departmentId: { type: "string" }, assetId: { type: "string" }, kind: { type: "string", enum: ["guideline", "workflow", "tool"] }, query: { type: "string" }, offset: { type: "integer" }, limit: { type: "integer", maximum: 25 },
 }, required: ["actorId", "departmentId"] } });
 tools.push({ name: "todo_company_tools", description: "Read company tools.", annotations: { readOnlyHint: true }, inputSchema: { type: "object", properties: { actorId: properties.actorId, assetId: { type: "string" }, query: { type: "string" }, offset: { type: "integer" }, limit: { type: "integer", maximum: 25 } }, required: ["actorId"] } });
+const recipientId = { type: "string", description: "Peer Office session ID: directReports/managers .id, phase assigneeId or delegation workerId/managerId. Never task/phase/handoff/native ID." };
 tools.push({ name: "session_progress", description: "Read recent public updates on request.", annotations: { readOnlyHint: true },
-  inputSchema: { type: "object", properties: { actorId: properties.actorId, threadId: { type: "string" } }, required: ["actorId", "threadId"] } });
+  inputSchema: { type: "object", properties: { actorId: properties.actorId, threadId: recipientId }, required: ["actorId", "threadId"] } });
 tools.push({ name: "session_send", description: "Steer existing work or resolve missing input. Shared token does not authenticate an individual.", annotations: { readOnlyHint: false }, inputSchema: { type: "object", properties: {
-  urgency: properties.urgency, urgentReason: properties.urgentReason, actorId: properties.actorId, threadId: { type: "string" }, message: { type: "string", description: "Message text. Do not resend assignments or reports." }, requestId: { type: "string" },
+  urgency: properties.urgency, urgentReason: properties.urgentReason, actorId: properties.actorId, threadId: recipientId, message: { type: "string", description: "Message text. Do not resend assignments or reports." }, requestId: { type: "string" },
 }, required: ["actorId", "threadId", "message", "requestId"] } });
-tools.push({ name: "delivery_status", description: "Read outgoing receipts, backlog & uncertain sends.", annotations: { readOnlyHint: true }, inputSchema: { type: "object", properties: { actorId: properties.actorId, threadId: { type: "string" } }, required: ["actorId"] } });
+tools.push({ name: "delivery_status", description: "Read outgoing receipts, backlog & uncertain sends.", annotations: { readOnlyHint: true }, inputSchema: { type: "object", properties: { actorId: properties.actorId, threadId: recipientId }, required: ["actorId"] } });
 tools.push({ name: "important_notify", description: "Heads: notify owner of result/decision/block (reuse eventId).", annotations: { readOnlyHint: false }, inputSchema: { type: "object", properties: {
   actorId: properties.actorId, eventId: { type: "string" }, title: { type: "string" }, brief: { type: "string" }, reason: { type: "string", enum: ["result", "decision", "block"] }, taskId: { type: "string" },
 }, required: ["actorId", "eventId", "title", "brief", "reason"] } });
@@ -672,7 +673,9 @@ async function handle(frame, { call = gateway, verify = call === gateway ? verif
       delete params.includeRoster;
       if (tool.name === "todo_get") { delete params.phaseId; delete params.brief; }
       if (tool.name === "todo_create") params.executionMode ||= "phases";
-      if ((tool.name === "session_send" || tool.name.startsWith("schedule_")) && (typeof params.actorId !== "string" || !params.actorId.trim())) throw new Error("Your Office actorId is required");
+      if (tool.name.startsWith("schedule_") && (typeof params.actorId !== "string" || !params.actorId.trim())) throw new Error("Your Office actorId is required");
+      if (tool.name === "session_send" && (typeof params.actorId !== "string" || !params.actorId.trim()))
+        throw new Error("Your Office actorId is required [OFFICE_ADDRESS_INVALID_ACTOR] Use your own Office agentId.");
       if (tool.name === "schedule_list") {
         if (params.threadId === undefined) params.threadId = params.actorId;
         if (typeof params.threadId !== "string" || !params.threadId.trim()) throw new Error("Choose an Office target threadId");

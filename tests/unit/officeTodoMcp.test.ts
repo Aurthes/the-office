@@ -672,6 +672,9 @@ it.each(["codex", "antigravity"])("gives %s a conversational brief and preserves
   expect(brief.instructions.description).not.toMatch(/clear, dense bullets|prose paragraphs/i);
   expect(brief.acceptanceCriteria.description).not.toMatch(/clear, dense bullets|Link long/i);
   const field = (name: string, key: string) => catalog.tools.find((tool: { name: string }) => tool.name === name).inputSchema.properties[key].description;
+  for (const name of ["session_send", "session_progress", "delivery_status"]) {
+    expect(field(name, "threadId")).toMatch(/Office session ID.*directReports.*managers.*assigneeId.*workerId.*managerId.*task.*handoff.*native/);
+  }
   expect(field("session_send", "message")).toContain("Do not resend assignments or reports.");
   expect(field("session_send", "message")).not.toMatch(/link details/i);
   expect(field("todo_submit", "report")).not.toMatch(/clear, dense bullets|evidence links?|material limits/i);
