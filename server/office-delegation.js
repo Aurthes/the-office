@@ -38,7 +38,7 @@ class OfficeDelegation {
     this.inflight = new Set();
   }
   async delegate(input) {
-    if (Object.hasOwn(this.store.data.requests, input.requestId || "")) return this.store.once(input, () => {});
+    if (Object.hasOwn(this.store.data.requests, input.requestId || "")) return this.onceForChange(input, () => {}, "delegate");
     const row = this.todos.raw(input.id);
     const manager = input.actorId || (isPhaseTask(row) ? (!activeDelegation(row, input.phaseId) && row.ownerId) || handlingAgentId(row, input.phaseId) : null);
     if (isPhaseTask(row)) { if (!row.ownerId) throw new Error("Assign an Owner before starting work"); if (!row.phases.some(p => p.id === input.phaseId)) throw new Error("Choose an explicit task phase"); this.todos.assertPhaseAvailable(input.assigneeId, row.id, input.phaseId); }

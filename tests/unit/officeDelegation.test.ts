@@ -549,3 +549,24 @@ it("serializes concurrent delegate() calls via inflight lock even when deliveryC
   expect(f.runtime.inflight.has(f.worker)).toBe(false);
   expect(f.runtime.deliveryCoordinator.notify).toHaveBeenCalledWith(f.worker);
 });
+
+it("replays an already-committed delegate requestId via onceForChange even after the worker becomes busy", async () => {
+  const f = await fixture();
+  f.runtime.deliveryCoordinator = { notify: vi.fn(), flush: vi.fn() };
+  const task = f.create();
+  const payload = f.input(task.id, f.manager, { assigneeId: f.worker, instructions: "Idempotent handoff" });
+  const first = await f.runtime.delegate(payload);
+
+  // Worker becomes busy (canSend returns false)
+  const canSend = vi.fn().mockResolvedValue(false);
+  f.runtime.canSend = canSend;
+
+  // Same requestId + same payload replays cached receipt without hitting canSend
+  const replayed = await f.runtime.delegate(payload);
+  expect(replayed).toEqual(first);
+  expect(canSend).not.toHaveBeenCalled();
+
+  // Same requestId + different payload hits conflict logic rather than busy refusal
+  await expect(f.runtime.delegate({ ...payload, instructions: "Conflicting handoff" })).rejects.toThrow(/conflict/i);
+  expect(canSend).not.toHaveBeenCalled();
+});
