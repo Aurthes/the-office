@@ -49,6 +49,7 @@ export function DepartmentPanel({ organization, state, onSelect, onResource, onC
             <h2><button type="button" data-department-id={department.id} title={departmentName(department.id)} onClick={() => onSelect(department.id)}>{departmentButtonLabel(department.id, departmentName(department.id))}</button></h2>
             <p>{department.description || t("No responsibilities recorded.")}</p>
             <small>{t("Department Head")}: {department.heads.map(head => head.name).join(", ") || t("Head position vacant")}</small>
+            {department.coordinators?.length ? <small>{t("Coordinator")}: {department.coordinators.map(coordinator => coordinator.name).join(", ")}</small> : null}
             <MemberList department={department} organization={organization} onClose={onClose} />
           </article>)}</div>
         </section>
@@ -92,7 +93,7 @@ function MemberList({ department, organization, onClose }: { department: Organiz
   return <ul className="department-members" aria-label={t("Members")}>
     {department.members.map(person => <li key={person.id}>
       {organization.focusPerson ? <button type="button" onClick={() => { organization.focusPerson?.(person.id); onClose(); }}>{person.name}</button> : <span>{person.name}</span>}
-      <span>{["Worker", "Head", "CEO"].includes(person.title) ? t(person.title) : person.title}</span>
+      <span>{["Worker", "Coordinator", "Head", "CEO"].includes(person.title) ? t(person.title) : person.title}</span>
     </li>)}
     {!department.members.length ? <li>{t("No members yet.")}</li> : null}
   </ul>;
@@ -117,7 +118,8 @@ function DepartmentDetail({ department, organization, onClose, separateToolbox }
       <p className="department-description">{department.description || t("No responsibilities recorded.")}</p>
       {organization.saveDepartmentDescription ? <button type="button" onClick={() => { setDraft(department.description); setError(""); setEditing(true); }}>{t("Edit responsibilities")}</button> : null}
     </>}
-    <h2>{t("Department Head")}</h2><p>{department.heads.map(head => `${head.name} · ${["Worker", "Head", "CEO"].includes(head.title) ? t(head.title) : head.title}`).join(", ") || t("Head position vacant")}</p>
+    <h2>{t("Department Head")}</h2><p>{department.heads.map(head => `${head.name} · ${["Worker", "Coordinator", "Head", "CEO"].includes(head.title) ? t(head.title) : head.title}`).join(", ") || t("Head position vacant")}</p>
+    {department.coordinators?.length ? <><h2>{t("Coordinator")}</h2><p>{department.coordinators.map(coordinator => `${coordinator.name} · ${["Worker", "Coordinator", "Head", "CEO"].includes(coordinator.title) ? t(coordinator.title) : coordinator.title}`).join(", ")}</p></> : null}
     <h2>{t("Members")}</h2><MemberList department={department} organization={organization} onClose={onClose} />
     <DepartmentAssetsPanel hideTools={separateToolbox} departmentId={department.id} entries={organization.departmentAssets?.[department.id] || {}} save={organization.saveDepartmentAsset} />
   </>;

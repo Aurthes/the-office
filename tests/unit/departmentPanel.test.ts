@@ -109,3 +109,40 @@ it("uses compact department buttons while retaining canonical details and ID-bas
   expect(within(dialog).getByRole("heading", { level: 1, name: "Open Workspace" })).toBeVisible();
   expect(organization.departments![0].name).toBe("Strategic Intelligence");
 });
+
+it("displays department coordinators separately from Department Head in en and zh-CN without fabricating empty coordinators", async () => {
+  const people = [
+    { id: CEO_ID, name: "CEO", title: "CEO", departmentId: null, department: "Company", reportsTo: [] },
+    { id: "head", name: "Leader", title: "Head", departmentId: "a", department: "Research", reportsTo: [CEO_ID] },
+    { id: "coord", name: "Relay", title: "Coordinator", departmentId: "a", department: "Research", reportsTo: ["head"] },
+    { id: "worker", name: "Builder", title: "Worker", departmentId: "b", department: "Research", reportsTo: [CEO_ID] },
+  ];
+  const organization: OrganizationView = {
+    people,
+    ceoAvatar: null,
+    savePosition: vi.fn(),
+    saveDepartmentDescription: vi.fn(async () => {}),
+    departments: organizationDepartments(projects, people, { a: "Has coordinator", b: "No coordinator" }),
+  };
+  const { rerender } = render(h(Harness, { organization }));
+  fireEvent.click(screen.getByRole("button", { name: "Open departments" }));
+  const dialog = await screen.findByRole("dialog", { name: "Departments" });
+  const overview = within(dialog).getByRole("tabpanel", { name: "Company overview" });
+  const articles = overview.querySelectorAll("article");
+  expect(articles[0]).toHaveTextContent("Department Head: Leader");
+  expect(articles[0]).toHaveTextContent("Coordinator: Relay");
+  expect(articles[1]).toHaveTextContent("Department Head: Head position vacant");
+  expect(articles[1].textContent).not.toContain("Coordinator:");
+
+  fireEvent.click(within(articles[0]).getByRole("button", { name: "Research" }));
+  const detail = within(dialog).getByRole("tabpanel", { name: "Research" });
+  expect(within(detail).getByRole("heading", { level: 2, name: "Department Head" })).toBeVisible();
+  expect(within(detail).getByRole("heading", { level: 2, name: "Coordinator" })).toBeVisible();
+  expect(detail).toHaveTextContent("Relay · Coordinator");
+
+  setUiLanguage("zh-CN");
+  rerender(h(Harness, { organization }));
+  expect(within(detail).getByRole("heading", { level: 2, name: "部门负责人" })).toBeVisible();
+  expect(within(detail).getByRole("heading", { level: 2, name: "协调员" })).toBeVisible();
+  expect(detail).toHaveTextContent("Relay · 协调员");
+});

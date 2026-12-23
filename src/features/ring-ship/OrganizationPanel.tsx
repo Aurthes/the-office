@@ -18,7 +18,7 @@ export function OrganizationPanel({ organization, personId, browse = false }: { 
     departments.get(id)!.push(value);
   }
   const branches = (people: OrganizationView["people"], path: string[] = []): ReactNode => <ul>{people.filter(value => !path.includes(value.id)).map(value => <li key={value.id}>
-    <button type="button" onClick={() => organization.focusPerson?.(value.id)} disabled={!organization.focusPerson} aria-label={t("Focus on {name}", { name: value.name })}>{value.name} · {value.title === "Worker" || value.title === "Head" ? t(value.title) : value.title}</button>
+    <button type="button" onClick={() => organization.focusPerson?.(value.id)} disabled={!organization.focusPerson} aria-label={t("Focus on {name}", { name: value.name })}>{value.name} · {["Worker", "Coordinator", "Head", "CEO"].includes(value.title) ? t(value.title) : value.title}</button>
     {organization.people.some(child => child.reportsTo.includes(value.id)) ? branches(organization.people.filter(child => child.reportsTo.includes(value.id)), [...path, value.id]) : null}
   </li>)}</ul>;
   return <section className="organization-panel" aria-label={t("Organization")}>
@@ -39,7 +39,7 @@ function PersonPosition({ organization, person }: { organization: OrganizationVi
   const [mode, setMode] = useState<DelegationMode | "default">(person.delegationMode || "default");
   const titleOptionsId = useId();
   const modeLabels = { self: "Work directly", auto: "Delegate when useful", prefer: "Prefer delegation" };
-  const displayTitle = (value: string) => value === "Head" || value === "Worker" ? t(value) : value;
+  const displayTitle = (value: string) => ["Worker", "Coordinator", "Head", "CEO"].includes(value) ? t(value) : value;
   const department = (value: typeof person) => value.id === CEO_ID ? t("Company") : value.departmentId ? value.department : t("Open Workspace");
   const reports = organization.people.filter(value => value.reportsTo.includes(person.id));
   const managers = person.reportsTo.map(id => organization.people.find(value => value.id === id)).filter(value => !!value);

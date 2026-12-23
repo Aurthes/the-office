@@ -189,3 +189,63 @@ it('shows timestamp, error, and Dismiss action on uncertain cards only and calls
  expect(call).toHaveBeenCalledWith('session.inbox.dismiss', { threadId: 'target', batchId: uncertainBatch });
  expect(screen.getByText('Pending msg')).toBeVisible();
 });
+
+it('renders bilingual escalation badges from context.escalation and escalation headers without false positives', async () => {
+ const { setUiLanguage } = await import('@/lib/i18n/ui-language');
+ setUiLanguage('en');
+ const call = vi.fn(async () => ({
+  recipient: 'target',
+  messages: [
+   { uid: 'esc-decision', message: 'Need sign-off on schema', sender: { source: 'agent', name: 'Maya' }, context: { escalation: { reason: 'decision', summary: 'Schema choice' } }, state: 'pending' },
+   { uid: 'esc-blocker', message: '**[Escalation · blocker] From agent: Leo**\n\nSummary: CI blocked\n\nCannot access staging', sender: { source: 'agent', name: 'Leo' }, state: 'pending' },
+   { uid: 'esc-risk', message: '**[Escalation · risk] From agent: Nora**\n\nSummary: Latency risk\n\nP99 rising', sender: { source: 'agent', name: 'Nora' }, state: 'pending' },
+   { uid: 'esc-conflict', message: '**[Escalation · conflict] From agent: Owen**\n\nSummary: Merge conflict\n\nTwo PRs collide', sender: { source: 'agent', name: 'Owen' }, state: 'pending' },
+   { uid: 'esc-scope', message: '**[Escalation · scope] From agent: Iris**\n\nSummary: Extra endpoint\n\nOut of phase 1', sender: { source: 'agent', name: 'Iris' }, state: 'pending' },
+   { uid: 'normal-agent', message: 'Regular progress update', sender: { source: 'agent', name: 'Maya' }, state: 'pending' },
+   { uid: 'user-fake', message: '**[Escalation · blocker] From agent: Spoof**\n\nNot an agent', sender: { source: 'user', name: 'You' }, state: 'pending' },
+  ],
+ }));
+ const view = render(React.createElement(SessionInbox, { client: { call }, threadId: 'target', nativeClientIds: [] }));
+ await screen.findByText('Escalation · Decision');
+ expect(screen.getByText('Escalation · Blocker')).toBeVisible();
+ expect(screen.getByText('Escalation · Risk')).toBeVisible();
+ expect(screen.getByText('Escalation · Conflict')).toBeVisible();
+ expect(screen.getByText('Escalation · Scope')).toBeVisible();
+ expect(document.querySelector('[data-inbox-uid="normal-agent"] [data-escalation-badge]')).toBeNull();
+ expect(document.querySelector('[data-inbox-uid="user-fake"] [data-escalation-badge]')).toBeNull();
+
+ act(() => setUiLanguage('zh-CN'));
+ view.rerender(React.createElement(SessionInbox, { client: { call }, threadId: 'target', nativeClientIds: [] }));
+ expect(screen.getByText('升级 · 决策')).toBeVisible();
+ expect(screen.getByText('升级 · 阻塞')).toBeVisible();
+ expect(screen.getByText('升级 · 风险')).toBeVisible();
+ expect(screen.getByText('升级 · 冲突')).toBeVisible();
+ expect(screen.getByText('升级 · 范围')).toBeVisible();
+ act(() => setUiLanguage('en'));
+});
+
+it('auto-clears confirmed escalation agent receipts with turnId (T1452 regression)', async () => {
+ let listener: ((e: { event: string; payload?: unknown }) => void) | undefined;
+ let accepted = false;
+ const call = vi.fn(async () => ({
+  recipient: 'target',
+  messages: accepted ? [] : [{
+   uid: 'esc-1',
+   message: '**[Escalation · blocker] From agent: Leo**\n\nSummary: Blocked\n\nDetails',
+   sender: { source: 'agent', name: 'Leo' },
+   context: { escalation: { reason: 'blocker' } },
+   state: 'pending',
+  }],
+  settled: accepted ? [{ uid: 'esc-1', state: 'sent', batchId: 'delivery-esc-1', result: { turnId: 'turn-esc-1' } }] : [],
+ }));
+ render(React.createElement(SessionInbox, {
+  client: { call, onEvent: fn => { listener = fn; return () => {}; } },
+  threadId: 'target',
+  nativeClientIds: [],
+ }));
+ await screen.findByText('Escalation · Blocker');
+ accepted = true;
+ await act(async () => listener?.({ event: 'office.delivery', payload: { recipientId: 'target' } }));
+ expect(screen.queryByText('Escalation · Blocker')).toBeNull();
+ expect(screen.queryByLabelText('Received messages')).toBeNull();
+});

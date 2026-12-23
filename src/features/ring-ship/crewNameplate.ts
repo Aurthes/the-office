@@ -35,6 +35,6 @@ export function paintCrewNameplate(canvas: HTMLCanvasElement, agent: Pick<Office
     } else c.fillText(marker, canvas.width - 52, expanded ? 44 : 66, 86);
     c.textAlign = "left"; c.textBaseline = "alphabetic";
   }
-  if (!expanded && agent.title) { c.font = "42px system-ui"; c.fillStyle = "#c3d2d9"; c.fillText(agent.title === "Head" || agent.title === "Worker" ? t(agent.title) : agent.title, 25, 163, canvas.width - 45); }
+  if (!expanded && agent.title) { c.font = "42px system-ui"; c.fillStyle = "#c3d2d9"; c.fillText(["Head", "Worker", "Coordinator"].includes(agent.title) ? t(agent.title) : agent.title, 25, 163, canvas.width - 45); }
   if (expanded) { c.font = "28px system-ui"; c.fillStyle = "#9cb4c3"; c.fillText([agent.title ? t(agent.title) : "", t(activity.label)].filter(Boolean).join(" · "), 25, 110); }
 }

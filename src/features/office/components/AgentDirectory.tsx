@@ -95,7 +95,7 @@ export function AgentDirectory({ agents, organization, view, onViewChange, searc
     return <div className="directory-agent" data-selected={agent.id === selectedId} data-person-id={agent.id} style={{ borderLeftColor: agent.color }}>
     <button type="button" className="directory-agent-open" aria-label={t("Open session: {0}", { "0": agent.name })} onClick={() => { setInspected(agent.id); onOpenChat(agent.id); }}>
       <CharacterPortrait name={agent.name} profile={agent.avatarProfile} />
-      <span className="directory-agent-copy"><strong title={agent.name}>{agent.name}</strong><small title={subtitle}>{departmentLink && organization.openDepartment ? ["Worker", "Head", "CEO"].includes(title) ? t(title) : title : subtitle}</small></span>
+      <span className="directory-agent-copy"><strong title={agent.name}>{agent.name}</strong><small title={subtitle}>{departmentLink && organization.openDepartment ? ["Worker", "Coordinator", "Head", "CEO"].includes(title) ? t(title) : title : subtitle}</small></span>
       <span className="directory-agent-status"><AgentActivityIndicator activity={agent.activity} /><ScheduledTaskIndicator active={agent.hasPendingSchedule} /></span>
     </button>
     {departmentLink && organization.openDepartment ? <button type="button" className="directory-department" title={agent.id === CEO_ID ? t("Company") : agent.projectName || t("Open Workspace")} onClick={() => organization.openDepartment?.(agent.id === CEO_ID ? undefined : agent.projectId || OPEN_DEPARTMENT_ID)}><span>{agent.id === CEO_ID ? t("Company") : departmentButtonLabel(agent.projectId, agent.projectName || t("Open Workspace"))}</span><ChevronRight size={12} aria-hidden="true" /></button> : null}
@@ -110,7 +110,7 @@ export function AgentDirectory({ agents, organization, view, onViewChange, searc
     return <li key={person.id} data-ceo={person.id === CEO_ID || undefined}>
       <div className="directory-branch-row">
         {children.length ? <button type="button" className="directory-branch-toggle" aria-label={t("Toggle reports for {name}", { name: person.name })} aria-expanded={expanded} onClick={() => setCollapsed(previous => { const next = new Set(previous); if (next.has(person.id)) next.delete(person.id); else next.add(person.id); return next; })}>{expanded ? <ChevronDown size={15} /> : <ChevronRight size={15} />}</button> : <span className="directory-branch-spacer">{reference ? <Link2 size={13} aria-label={t("Also reports here")} /> : null}</span>}
-        {card(agent, `${["Worker", "Head", "CEO"].includes(person.title) ? t(person.title) : person.title} · ${person.departmentId ? person.department : person.id === CEO_ID ? t("Company") : t("Open Workspace")}`, true)}
+        {card(agent, `${["Worker", "Coordinator", "Head", "CEO"].includes(person.title) ? t(person.title) : person.title} · ${person.departmentId ? person.department : person.id === CEO_ID ? t("Company") : t("Open Workspace")}`, true)}
       </div>
       {children.length && expanded ? <ul>{children.map(branch)}</ul> : null}
     </li>;

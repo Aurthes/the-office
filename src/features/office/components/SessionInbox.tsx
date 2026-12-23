@@ -5,10 +5,18 @@ import type { SessionClient } from "./SessionControls";
 import { SessionMarkdown } from "./SessionMarkdown";
 import { useUiText } from "@/lib/i18n/ui-language";
 
+type InboxEscalation = {
+  reason?: string;
+  summary?: string;
+  taskId?: string;
+  phaseId?: string;
+  managerId?: string;
+};
 type InboxMessage = {
   uid: string;
   message: string;
   sender?: { source?: string; id?: string; name?: string };
+  context?: { escalation?: InboxEscalation } | null;
   state: string;
   result?: { turnId?: string };
   timestamp?: number;
@@ -21,6 +29,24 @@ type InboxMessage = {
 type InboxPage = { settled?: { uid: string; state: string; batchId?: string; result?: { turnId?: string } }[]; recipient: string; messages: InboxMessage[]; nextCursor?: string | null };
 
 const DELIVERY_BATCH_ID_RE = /^delivery-[0-9a-f-]{36}$/;
+const ESCALATION_REASON_LABELS: Record<string, string> = {
+  decision: "Decision",
+  blocker: "Blocker",
+  risk: "Risk",
+  conflict: "Conflict",
+  scope: "Scope",
+};
+const ESCALATION_HEADER_RE = /^\*\*\[Escalation\s*·\s*(decision|blocker|risk|conflict|scope)\][^\n]*\*\*/i;
+
+function escalationReasonFor(message: InboxMessage): string | null {
+  const fromContext = typeof message.context?.escalation?.reason === "string"
+    ? message.context.escalation.reason.trim().toLowerCase()
+    : "";
+  if (fromContext) return fromContext;
+  if (message.sender?.source === "user") return null;
+  const match = typeof message.message === "string" ? ESCALATION_HEADER_RE.exec(message.message.trimStart()) : null;
+  return match?.[1] ? match[1].toLowerCase() : null;
+}
 
 function dismissBatchIdFor(message: InboxMessage): string | null {
   if (message.state !== "uncertain" || message.taskId) return null;
@@ -158,8 +184,15 @@ export function SessionInbox({ client, threadId, nativeClientIds, onOwnedIds, on
       const dismissBatchId = dismissBatchIdFor(message);
       const dismissing = Boolean(dismissBatchId && dismissingBatches.has(dismissBatchId));
       const detailError = typeof message.error === "string" && message.error.trim() ? message.error.trim() : null;
-      return <article key={message.uid} data-inbox-uid={message.uid} className="session-user-message">
-        {!human ? <p className="mb-1 text-xs text-white/65">{message.sender?.name || t("Colleague")} · {t("Conversation inbox")}</p> : null}
+      const escalationReason = escalationReasonFor(message);
+      const escalationLabel = escalationReason
+        ? `${t("Escalation")} · ${ESCALATION_REASON_LABELS[escalationReason] ? t(ESCALATION_REASON_LABELS[escalationReason]) : escalationReason}`
+        : null;
+      return <article key={message.uid} data-inbox-uid={message.uid} data-inbox-escalation={escalationReason || undefined} className={`session-user-message${escalationReason ? " border-amber-400/60 bg-amber-950/30" : ""}`}>
+        {(!human || escalationLabel) ? <div className="mb-1 flex flex-wrap items-center gap-2 text-xs text-white/65">
+          {escalationLabel ? <span className="inline-flex items-center rounded border border-amber-400/60 bg-amber-500/20 px-1.5 py-0.5 font-medium text-amber-200" data-escalation-badge={escalationReason}>{escalationLabel}</span> : null}
+          {!human ? <span>{message.sender?.name || t("Colleague")} · {t("Conversation inbox")}</span> : null}
+        </div> : null}
         <SessionMarkdown content={message.message} user />
         <div className="mt-1 flex flex-wrap items-center justify-between gap-2">
           <p role="status" className={`text-xs ${status.warn ? "text-amber-200" : "text-white/55"}`}>{t(status.label)}</p>
