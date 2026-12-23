@@ -119,7 +119,12 @@ class OfficeSessionRuntime {
   select(provider) {
     return this.configure({ provider, enabled: true, makeDefault: true, retry: true });
   }
-  configure({ provider, enabled, makeDefault, retry }) {
+  configure({ provider, enabled, makeDefault, retry, targetRevision }) {
+    if (targetRevision !== undefined) {
+      const target = this.settingsTarget(provider);
+      if (!target.ready || !targetRevision || target.revision !== targetRevision)
+        throw Error("Backend unavailable or changed. Review again.");
+    }
     if (!runtimeLabels.has(provider) || [enabled, makeDefault, retry].some(v => v !== undefined && typeof v !== "boolean"))
       throw unavailable("Invalid backend configuration");
     const next = new Set(this.enabled);

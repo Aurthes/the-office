@@ -722,7 +722,7 @@ async function updateSessionSettings(p, bulkGuard) {
   if (voice.active?.threadId === p.threadId) throw new Error("End the voice call before changing settings");
   try {
     const result = await runtime.updateSettings(p, target, guard);
-    if (!bulkGuard && delivery.pending(p.threadId).length) setImmediate(() => delivery.notify(p.threadId));
+    if (delivery.pending(p.threadId).length) setImmediate(() => delivery.notify(p.threadId));
     stream.changed(p.threadId);
     return { ...result, ...sessionRoute(p.threadId) };
   }

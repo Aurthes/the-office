@@ -227,9 +227,7 @@ async function run() {
     await wait(async () => (await pendingIds()).length === 3, "three pending originals");
     await assert.rejects(call("session.settings.update", { ...await route(miles, "codex"), settings: { model: "bad" } }), /unknown model/);
     assert.deepEqual(await pendingIds(), ["first", "human", "second"]);
-    assert.equal((await bulk(await route(miles, "codex"), {})).reason, "Queued input");
-    assert.deepEqual(await pendingIds(), ["first", "human", "second"]);
-    await choose(miles, "codex");
+    assert.equal((await bulk(await route(miles, "codex"), {})).status, "switched");
     const deliveries = () => writes().filter(([, k, id]) => k === "inbox" && id === miles);
     await wait(() => deliveries().length >= 3, "backlog migrated");
     await colleague("first");
@@ -245,6 +243,8 @@ async function run() {
       await submit();
       await wait(async () => (await inbox(threadId)).some(m => m.state === state), state);
       await assert.rejects(choose(threadId, "antigravity"), /Finish/);
+      assert.deepEqual(await bulk(agy, { threadId, routeRevision: "0" }), { status: "skipped", reason: "Queued input" });
+      assert((await inbox(threadId)).some(m => m.state === state));
       await submit();
       assert.equal(writes().filter(row => row[3] === requestId).length, 1);
       if (state === "sending") fs.writeFileSync(log + ".release", "ok");
@@ -271,8 +271,12 @@ async function run() {
     assert.equal((await status()).providers.filter(p => p.ready).length, 3);
     assert.deepEqual(writes().filter(([, k]) => k === "close").map(([p]) => p), ["deepseek", "deepseek"]);
     const cold = await create("cold", "codex"), other = await create("other", "deepseek");
-    const archived = await create("archived", "antigravity");
+    const archived = await create("archived", "codex");
+    const oldItem = (await preview(agy)).find(item => item.threadId === archived);
     await call("session.archive", { threadId: archived, requestId: "archive" });
+    await assert.rejects(bulk(agy, oldItem), /archived/);
+    assert.equal(row(archived).inputProvider, undefined);
+    assert(!writes().some(([, kind, id]) => kind === "settings" && id === archived));
     const plan = await preview(agy);
     const item = id => plan.find(p => p.threadId === id);
     assert(!item(archived));
@@ -291,6 +295,12 @@ async function run() {
     assert.deepEqual(writes().slice(start), [cold, other].map(id =>
       ["antigravity", "settings", id, { model, effort: "medium" }]));
     assert.equal((await status()).target.id, "deepseek");
+    await assert.rejects(configure("antigravity", { makeDefault: true, targetRevision: "stale" }), /changed/);
+    assert.equal((await status()).target.id, "deepseek");
+    const updated = await configure("antigravity", { makeDefault: true, targetRevision: agy.targetRevision });
+    assert.equal(updated.target.id, "antigravity");
+    assert.equal(row(await create("after bulk")).runtimeProvider, "antigravity");
+    assert.equal(JSON.parse(fs.readFileSync(file)).runtimeSelection.provider, "antigravity");
     console.log("PASS bulk routing, cold sessions, archive exclusion, guards, replay and persistence");
     console.log("PASS concurrent turns, drain/retry, per-provider defaults, stale input, capabilities, 429 backlog migration, queue/schedule ownership, rollback and replay");
   } finally {

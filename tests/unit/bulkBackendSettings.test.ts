@@ -18,6 +18,7 @@ it("previews before writing, reports partial failures, and reviews fresh routes 
   const call = vi.fn(async (method: string, params: unknown) => {
     if (method === "office.runtime.status") return { providers, target: providers[0], draining: [] };
     if (method === "office.runtime.previewSwitch") return agents;
+    if (method === "office.runtime.configure") return { providers, target: providers[1], draining: [] };
     if (method !== "office.runtime.switchAgent") throw Error(method);
     switch ((params as { threadId: string }).threadId) {
       case "cold": return { status: "switched" };
@@ -35,7 +36,7 @@ it("previews before writing, reports partial failures, and reviews fresh routes 
   expect(screen.getByRole("option", { name: "Antigravity" }).hasAttribute("disabled")).toBe(true);
   fireEvent.change(select, { target: { value: "deepseek" } });
   fireEvent.click(screen.getByText("Review switch"));
-  await screen.findByText(/4 chats will be checked/);
+  await screen.findByText(/make it the default for new sessions.*4 chats will be checked/);
   expect(call).toHaveBeenCalledTimes(2);
   fireEvent.click(screen.getByText("Confirm switch"));
   await screen.findByText("Checked 1 of 4");
@@ -44,10 +45,34 @@ it("previews before writing, reports partial failures, and reviews fresh routes 
   for (const label of ["Switched", "Already on target", "Skipped", "Failed"]) screen.getByText(label + " (1)");
   screen.getByText("busy · Active turn");
   screen.getByText("changed · Route changed. Review again.");
-  expect(call.mock.calls.slice(2)).toEqual(agents.map(({ threadId, routeRevision }) =>
+  screen.getByText("Default for new sessions set to Claude Code · DeepSeek.");
+  expect(call).toHaveBeenLastCalledWith("office.runtime.configure", { provider: "deepseek", targetRevision: "d", makeDefault: true });
+  expect(call.mock.calls.slice(2, -1)).toEqual(agents.map(({ threadId, routeRevision }) =>
     ["office.runtime.switchAgent", { threadId, routeRevision, provider: "deepseek", targetRevision: "d" }]));
   fireEvent.click(screen.getByText("Review again"));
   await screen.findByText("Confirm switch");
   fireEvent.click(screen.getByText("Cancel"));
-  expect(call).toHaveBeenCalledTimes(7);
+  expect(call).toHaveBeenCalledTimes(8);
+});
+
+it("keeps chat results and reports an unconfirmed default separately", async () => {
+  const providers = [
+    { id: "codex", ready: true, enabled: true, revision: "c" },
+    { id: "deepseek", ready: true, enabled: true, revision: "d" },
+  ];
+  const call = vi.fn(async (method: string) => {
+    if (method === "office.runtime.previewSwitch") return [{ threadId: "a", name: "A", routeRevision: "0" }];
+    if (method === "office.runtime.switchAgent") return { status: "switched" };
+    return { providers, target: providers[0], draining: [] };
+  });
+  render(React.createElement(OfficeRuntimeSwitch, { client: { call }, disabled: false, renderSettings: () => null }));
+  fireEvent.change(await screen.findByRole("combobox"), { target: { value: "deepseek" } });
+  fireEvent.click(screen.getByText("Review switch"));
+  fireEvent.click(await screen.findByText("Confirm switch"));
+  await screen.findByText("New session default not confirmed. Review again.");
+  screen.getByText("Switched (1)");
+  expect(screen.queryByText(/Default for new sessions set to/)).toBeNull();
+  fireEvent.click(screen.getByText("Review again"));
+  await screen.findByText("Confirm switch");
+  expect(call).toHaveBeenLastCalledWith("office.runtime.previewSwitch", { provider: "deepseek", targetRevision: "d" });
 });

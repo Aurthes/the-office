@@ -15,6 +15,8 @@ function bulkBackend({ runtime, store, controls, voice, delivery, choices, updat
   async function apply({ threadId: id, provider, targetRevision, routeRevision }) {
     const route = { threadId: id, provider, targetRevision, routeRevision };
     checkTarget(route);
+    // get() excludes archived rows, including chats archived since preview.
+    store.get(id);
     if (runtime.inputProvider(id) === provider) return { status: "already" };
     const skip = message => { throw Object.assign(Error(message), { skipped: true }); };
     function guard() {
@@ -25,7 +27,7 @@ function bulkBackend({ runtime, store, controls, voice, delivery, choices, updat
       const state = controls.states.get(id);
       if (state?.edit || state?.editCommit || state?.editUncertain) skip("Edit pending");
       if (voice.active?.threadId === id) skip("Voice call active");
-      if (delivery.pending(id).length || store.nativeQueueOutstanding(id)) skip("Queued input");
+      if (delivery.hasNativeInput(id) || store.nativeQueueOutstanding(id)) skip("Queued input");
       if (store.pendingQuestions(id).length) skip("Approval or reply pending");
       if (row.status === "running") skip("Active turn");
       if (!runtime.supportsAccess(id, provider)) skip("Read-only access unsupported");

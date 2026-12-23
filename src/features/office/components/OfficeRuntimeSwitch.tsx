@@ -54,11 +54,13 @@ function useRuntime(client?: SessionClient, enabled = true) {
     return () => { open = false; invalidate(); off?.(); offStatus?.(); offGap?.(); };
   }, [client, enabled, attempt]);
   const status = enabled && state?.client === client ? state?.status : undefined;
-  const change = async (params: { provider: Provider; enabled?: boolean; makeDefault?: boolean; retry?: boolean }) => {
+  const change = async (params: { provider: Provider; targetRevision?: string; enabled?: boolean; makeDefault?: boolean; retry?: boolean }) => {
     if (!client || !status) return;
     const request = ++generation.current;
     const result = await client.call(status.providers ? "office.runtime.configure" : "office.runtime.select", params);
-    if (request === generation.current && isStatus(result)) setState({ client, status: result });
+    if (!isStatus(result)) return;
+    if (request === generation.current) setState({ client, status: result });
+    return result;
   };
   return { status, change, failed, retry: () => setAttempt(n => n + 1) };
 }
@@ -97,7 +99,7 @@ export function OfficeRuntimeSwitch({ client, disabled, onProviderChange, render
     const enabledProviders = status.providers.filter(item => item.enabled);
     const ready = enabledProviders.filter(item => item.ready);
     return <section className="space-y-3 text-xs" aria-label={t("Agent runtime")}>
-      {renderSettings && <BulkBackendSwitch client={client} providers={status.providers} disabled={disabled || pending} />}
+      {renderSettings && <BulkBackendSwitch client={client} change={change} providers={status.providers} disabled={disabled || pending} />}
       {status.providers.map(({ id, ready: available, enabled, revision, error: failure }) => {
         const draining = status.draining.some(item => item.id === id);
         const last = enabled && (available ? ready.length === 1 : enabledProviders.length === 1);
@@ -138,11 +140,13 @@ type SwitchResult = { status: "switched" | "already" | "skipped" | "failed"; rea
 const resultLabels = { switched: "Switched", already: "Already on target", skipped: "Skipped", failed: "Failed" } as const;
 const errorMessage = (error: unknown) => error instanceof Error ? error.message : String(error);
 
-function BulkBackendSwitch({ client, providers, disabled }: {
+function BulkBackendSwitch({ client, providers, disabled, change }: {
+  change: ReturnType<typeof useRuntime>["change"];
   client: SessionClient; providers: RuntimeEntry[]; disabled: boolean;
 }) {
   const t = useUiText();
   const [provider, select] = useState<Provider>();
+  const [confirmedDefault, setConfirmedDefault] = useState<Provider>();
   const [plan, setPlan] = useState<{ agents: AgentRoute[]; revision: string }>();
   const [results, setResults] = useState<(SwitchResult & AgentRoute)[]>([]);
   const [busy, setBusy] = useState(false);
@@ -158,6 +162,7 @@ function BulkBackendSwitch({ client, providers, disabled }: {
     setBusy(true);
     setError(undefined);
     setResults([]);
+    setConfirmedDefault(undefined);
     try {
       if (!confirm) {
         const agents = await client.call("office.runtime.previewSwitch", target) as AgentRoute[];
@@ -176,9 +181,13 @@ function BulkBackendSwitch({ client, providers, disabled }: {
         if (request !== generation.current) return;
         setResults(rows => [...rows, { ...agent, ...result }]);
       }
+      const updated = await change({ ...target, makeDefault: true });
       setPlan(undefined);
+      if (updated?.target.id === provider && updated.target.ready) setConfirmedDefault(provider);
+      else setError(t("New session default not confirmed. Review again."));
     } catch (cause) {
-      setError(errorMessage(cause));
+      setPlan(undefined);
+      setError(confirm ? t("New session default not confirmed. Review again.") + " " + t(errorMessage(cause)) : errorMessage(cause));
     } finally {
       setBusy(false);
     }
@@ -189,7 +198,7 @@ function BulkBackendSwitch({ client, providers, disabled }: {
       <select className={button + " bg-black"} disabled={disabled || busy} value={provider ?? ""}
         onChange={event => {
           select(event.target.value as Provider);
-          setPlan(undefined); setResults([]); setError(undefined);
+          setPlan(undefined); setResults([]); setError(undefined); setConfirmedDefault(undefined);
         }}>
         <option value="" disabled>{t("Choose backend")}</option>
         {providers.map(p => <option key={p.id} value={p.id} disabled={!p.enabled || !p.ready || !p.revision}>
@@ -197,13 +206,14 @@ function BulkBackendSwitch({ client, providers, disabled }: {
         </option>)}
       </select>
     </label>
-    <p>{t("Includes hidden chats. Uses role defaults and skips busy chats. Sends no messages. Keep this panel open until finished.")}</p>
-    {confirm && !busy && <p>{t("Switch eligible chats to {backend}? {count} chats will be checked.", { backend: runtimeLabels[provider], count: plan.agents.length })}</p>}
+    <p>{t("Includes hidden chats. Uses role defaults and skips busy chats. Pending inbox messages will resume delivery. Keep this panel open until finished.")}</p>
+    {confirm && !busy && <p>{t("Switch eligible chats to {backend} and make it the default for new sessions? {count} chats will be checked.", { backend: runtimeLabels[provider], count: plan.agents.length })}</p>}
     <div className="flex gap-2">
-      <button type="button" className={button} disabled={disabled || busy || !revision || (confirm && !plan.agents.length)}
-        onClick={run}>{t(confirm ? "Confirm switch" : error || results.length ? "Review again" : "Review switch")}</button>
+      <button type="button" className={button} disabled={disabled || busy || !revision}
+        onClick={run}>{t(confirm ? "Confirm switch" : error || confirmedDefault || results.length ? "Review again" : "Review switch")}</button>
       {plan && !busy && <button type="button" className={button} onClick={() => setPlan(undefined)}>{t("Cancel")}</button>}
     </div>
+    {confirmedDefault && <p role="status">{t("Default for new sessions set to {backend}.", { backend: runtimeLabels[confirmedDefault] })}</p>}
     {error && <p role="alert">{t(error)}</p>}
     {busy && <p role="status">{plan ? t("Checked {done} of {total}", { done: results.length, total: plan.agents.length }) : t("Loading options…")}</p>}
     {results.length > 0 && <div aria-live="polite" className="max-h-60 overflow-auto">

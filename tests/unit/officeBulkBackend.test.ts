@@ -10,7 +10,7 @@ async function setup() {
   const store = {
     data: { sessions: rows, runtimeSelection: { enabled: ["codex", "deepseek"] } },
     list: () => rows, get: (id: string) => rows.find(r => r.id === id), save: vi.fn(),
-    nativeQueueOutstanding: () => false, pendingQuestions: () => [],
+    nativeQueueOutstanding: vi.fn(() => false), pendingQuestions: () => [],
   };
   const voice = { active: { threadId: "" } }, states = new Map();
   const state = { approvalCount: 0, activeTurnId: "" };
@@ -31,7 +31,7 @@ async function setup() {
     update: (params: object, guard: () => void) => runtime.updateSettings(params, runtime.settingsTarget(provider), guard),
   });
   const apply = (item: object) => bulk.apply({ ...target, ...item });
-  return { runtime, rows, voice, states, state, settingsUpdate, choices, apply, plan: bulk.preview(target) };
+  return { runtime, store, rows, voice, states, state, settingsUpdate, choices, apply, plan: bulk.preview(target) };
 }
 
 it("reads role defaults per chat, sends only model settings and ignores repeats", async () => {
@@ -43,6 +43,14 @@ it("reads role defaults per chat, sends only model settings and ignores repeats"
     ["lead", { model: "pro", effort: "high" }], ["worker", { model: "flash" }],
   ]);
   expect(rows.every(row => row.settings.queueMode === "steer")).toBe(true);
+});
+
+it("leaves native queue entries on the original backend", async () => {
+  const { apply, store, plan, choices, settingsUpdate } = await setup();
+  store.nativeQueueOutstanding.mockReturnValue(true);
+  expect(await apply(plan[0])).toEqual({ status: "skipped", reason: "Queued input" });
+  expect(choices).not.toHaveBeenCalled();
+  expect(settingsUpdate).not.toHaveBeenCalled();
 });
 
 it("keeps approvals, turns, voice, edits and inflight handoffs intact", async () => {
