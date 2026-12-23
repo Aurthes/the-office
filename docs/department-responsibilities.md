@@ -52,7 +52,7 @@ department for the CEO and the current department for other employees, including
 current Heads, members and roles. Settings changes are injected into an existing
 conversation on its next turn; there is no additional model call or polling.
 
-The existing read-only `todo_organization` tool accepts `allDepartments: true` for
+The existing read-only `org_get` tool (legacy alias `todo_organization`) accepts `allDepartments: true` for
 the full directory or `departmentId` for one department (`null` selects Open
 Workspace). Everyone may query other departments. This does not grant authority
 to delegate outside existing direct reports or change file/access policy. Invalid
@@ -70,7 +70,7 @@ a new routing service. Descriptions remain data, not additional permissions.
 
 Department Heads have a recruitment capability, including the Open Workspace
 Head. Use existing suitable and available reports first. If none is available
-(for example every suitable report is busy), `todo_recruit` creates one persistent
+(for example every suitable report is busy), `org_recruit` (legacy alias `todo_recruit`) creates one persistent
 employee with a stable name and a reason for recruiting. This is a staffing
 guideline evaluated by the Head with the current organization and task list, not
 an employee quota or a task-count trigger. A Head can also do small work directly.

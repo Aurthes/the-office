@@ -13,7 +13,7 @@ has `kind` (`guideline`, `workflow`, `tool`), `name`, `summary` (purpose/when),
 an explicitly named entry. Omitting the field preserves existing assets.
 
 Agents receive a small department index, not full documents or commands.
-`office_tasks.todo_department_assets` lists at most 25 summaries with optional
+`office_tasks.department_assets` (legacy alias `todo_department_assets`) lists at most 25 summaries with optional
 kind/search/page filters; supplying the exact department and asset ID reads the
 current detail. Existing conversations refresh their index through the normal
 context cache; staff transfers and new sessions do not remove department data.

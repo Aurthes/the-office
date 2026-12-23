@@ -82,7 +82,7 @@ it("runs manual and actual Head recruitment through the same complete function w
   expect(reloaded.list().map((row: { avatarProfile: unknown }) => row.avatarProfile)).toEqual(f.store.list().map((row: { avatarProfile: unknown }) => row.avatarProfile));
   expect(f.client.call.mock.calls.every(([method]) => ["model/list", "permissionProfile/list"].includes(method))).toBe(true);
 });
-it("carries manual RPC and a real todo_recruit MCP child through their gateway routes into the complete shared initializer", async () => {
+it("carries manual RPC and a real org_recruit MCP child through their gateway routes into the complete shared initializer", async () => {
   const f = await fixture(), template = (await f.save()).template;
   await f.store.setRecruitmentDefault({ projectId: f.project.id, templateId: template.id, requestId: "transport-default" });
   const shared = vi.spyOn(f.store, "createSession"), calls: { method: string; params: Record<string, unknown> }[] = [];
@@ -102,7 +102,7 @@ it("carries manual RPC and a real todo_recruit MCP child through their gateway r
   const child = spawn(process.execPath, [path.resolve("server/office-todo-mcp.js")], { env: { NODE_ENV: "test", OFFICE_TASK_GATEWAY_URL: address, OFFICE_TASK_GATEWAY_TOKEN: "fixture-only" }, stdio: ["pipe", "pipe", "pipe"] });
   try {
     const a = await manual.call("session.create", { name: "Transport employee", projectId: f.project.id, templateId: template.id, requestId: "manual-rpc" });
-    child.stdin.write(JSON.stringify({ id: 1, method: "tools/call", params: { name: "todo_recruit", arguments: { actorId: f.manager, name: "Transport employee", templateId: template.id, reason: "No suitable report", requestId: "mcp-recruit" } } }) + "\n");
+    child.stdin.write(JSON.stringify({ id: 1, method: "tools/call", params: { name: "org_recruit", arguments: { actorId: f.manager, name: "Transport employee", templateId: template.id, reason: "No suitable report", requestId: "mcp-recruit" } } }) + "\n");
     const [output] = await once(child.stdout, "data"), response = JSON.parse(String(output));
     expect(response.result.isError).not.toBe(true);
     const b = JSON.parse(response.result.content[0].text);
@@ -175,8 +175,8 @@ it("rejects invalid saved/default references and preserves Head eligibility, dep
   await expect(f.store.setRecruitmentDefault({ projectId: "missing", templateId: null, requestId: "invalid-project" })).rejects.toThrow(/project/);
   const created = await f.recruit({ projectId: f.other.id, templateId: null });
   expect(f.store.get(created.threadId).projectId).toBe(f.project.id);
-  expect(tools.find((tool: { name: string }) => tool.name === "todo_recruit").inputSchema.properties.templateId).toMatchObject({ type: "string", nullable: true });
-  expect(tools.some((tool: { name: string }) => tool.name.includes("template") && tool.name !== "todo_recruit")).toBe(false);
+  expect(tools.find((tool: { name: string }) => tool.name === "org_recruit").inputSchema.properties.templateId).toMatchObject({ type: "string", nullable: true });
+  expect(tools.some((tool: { name: string }) => tool.name.includes("template") && tool.name !== "org_recruit")).toBe(false);
   const disk = readFileSync(path.join(f.directory, "office.json"), "utf8");
   expect(disk).not.toContain("codexThreadId");
 });

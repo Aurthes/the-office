@@ -113,11 +113,33 @@ const completeNotes = {
   maxLength: TASK_FIELD_LIMITS.phaseNotes,
   description: "Optional completion notes.",
 };
-const tools = definitions.map(([name, description, keys, required]) => ({ name: `todo_${name}`, description, annotations: { readOnlyHint: ["list", "get", "organization"].includes(name) }, inputSchema: { type: "object", properties: Object.fromEntries(keys.map(key => [key, name === "complete" && key === "notes" ? completeNotes : name === "edit" && key === "status" ? { type: "string", enum: ["running", "paused"] } : name === "edit" && key === "phases" ? editPhasesProperty : properties[key]])), required } }));
-tools.push({ name: "todo_department_assets", description: "Read department assets.", annotations: { readOnlyHint: true }, inputSchema: { type: "object", properties: {
+const LEGACY_TOOL_ALIASES = {
+  todo_organization: "org_get",
+  todo_recruit: "org_recruit",
+  todo_rename: "org_rename",
+  todo_company_tools: "company_tools",
+  todo_department_assets: "department_assets",
+};
+function canonicalToolName(name) {
+  return Object.prototype.hasOwnProperty.call(LEGACY_TOOL_ALIASES, name) ? LEGACY_TOOL_ALIASES[name] : name;
+}
+const DEFINITION_TOOL_NAMES = {
+  organization: "org_get",
+  recruit: "org_recruit",
+  rename: "org_rename",
+};
+const CANONICAL_GATEWAY_METHODS = {
+  org_get: "todo.organization",
+  org_recruit: "todo.recruit",
+  org_rename: "todo.rename",
+  company_tools: "todo.company_tools",
+  department_assets: "todo.department_assets",
+};
+const tools = definitions.map(([name, description, keys, required]) => ({ name: DEFINITION_TOOL_NAMES[name] || `todo_${name}`, description, annotations: { readOnlyHint: ["list", "get", "organization"].includes(name) }, inputSchema: { type: "object", properties: Object.fromEntries(keys.map(key => [key, name === "complete" && key === "notes" ? completeNotes : name === "edit" && key === "status" ? { type: "string", enum: ["running", "paused"] } : name === "edit" && key === "phases" ? editPhasesProperty : properties[key]])), required } }));
+tools.push({ name: "department_assets", description: "Read department assets.", annotations: { readOnlyHint: true }, inputSchema: { type: "object", properties: {
   actorId: properties.actorId, departmentId: { type: "string" }, assetId: { type: "string" }, kind: { type: "string", enum: ["guideline", "workflow", "tool"] }, query: { type: "string" }, offset: { type: "integer" }, limit: { type: "integer", maximum: 25 },
 }, required: ["actorId", "departmentId"] } });
-tools.push({ name: "todo_company_tools", description: "Read company tools.", annotations: { readOnlyHint: true }, inputSchema: { type: "object", properties: { actorId: properties.actorId, assetId: { type: "string" }, query: { type: "string" }, offset: { type: "integer" }, limit: { type: "integer", maximum: 25 } }, required: ["actorId"] } });
+tools.push({ name: "company_tools", description: "Read company tools.", annotations: { readOnlyHint: true }, inputSchema: { type: "object", properties: { actorId: properties.actorId, assetId: { type: "string" }, query: { type: "string" }, offset: { type: "integer" }, limit: { type: "integer", maximum: 25 } }, required: ["actorId"] } });
 const recipientId = { type: "string", description: "Peer Office session ID: directReports/managers .id, phase assigneeId or delegation workerId/managerId. Never task/phase/handoff/native ID." };
 tools.push({ name: "session_progress", description: "Read recent public updates on request.", annotations: { readOnlyHint: true },
   inputSchema: { type: "object", properties: { actorId: properties.actorId, threadId: recipientId }, required: ["actorId", "threadId"] } });
@@ -539,11 +561,12 @@ function scheduleStatus(task) {
 // Only model-facing responses are compact. Gateway/UI data and stored evidence
 // stay complete; task reads retain every phase and handoff report.
 function modelResult(name, args, result) {
-  if (name === "schedule_list") {
+  const canonical = canonicalToolName(name);
+  if (canonical === "schedule_list") {
     const tasks = result.tasks.filter(task => task.threadId === (args.threadId ?? args.actorId));
     return { tasks: args.includeHistory ? tasks : tasks.map(scheduleStatus) };
   }
-  if (name === "todo_list" && Array.isArray(result?.todos)) {
+  if (canonical === "todo_list" && Array.isArray(result?.todos)) {
     const out = { ...result, todos: result.todos.map(compactTodoListRow) };
     if (!args?.includeRoster) {
       delete out.agents;
@@ -551,7 +574,7 @@ function modelResult(name, args, result) {
     }
     return out;
   }
-  if (name === "todo_organization" && result && typeof result === "object") {
+  if (canonical === "org_get" && result && typeof result === "object") {
     // Asset catalogs have their own tools. Keep discovery and counts, not entries.
     const context = compactCompanyContext(result);
     if (context.companyTools) context.companyTools = catalogPointer(context.companyTools);
@@ -648,9 +671,13 @@ function modelResult(name, args, result) {
   return { ...result, todo: compactTodoMutation(name, args, todo) };
 }
 function gatewayMethod(name) {
-  if (name === "session_progress") return "session.progress";
-  if (name === "escalate") return "session.escalate";
-  return name === "library_access" ? "library.access" : name === "important_notify" ? "office.notify" : name.startsWith("schedule_") ? `schedule.${name.slice(9)}` : name === "delivery_status" ? "session.delivery" : name === "session_send" ? "session.send" : name.startsWith("session_refresh") ? ({ session_refresh: "session.refresh", session_refresh_from: "session.refresh.from", session_refresh_status: "session.refresh.status", session_refresh_checkpoint: "session.refresh.checkpoint" })[name] : `todo.${name.slice(5)}`;
+  const canonical = canonicalToolName(name);
+  if (Object.prototype.hasOwnProperty.call(CANONICAL_GATEWAY_METHODS, canonical)) {
+    return CANONICAL_GATEWAY_METHODS[canonical];
+  }
+  if (canonical === "session_progress") return "session.progress";
+  if (canonical === "escalate") return "session.escalate";
+  return canonical === "library_access" ? "library.access" : canonical === "important_notify" ? "office.notify" : canonical.startsWith("schedule_") ? `schedule.${canonical.slice(9)}` : canonical === "delivery_status" ? "session.delivery" : canonical === "session_send" ? "session.send" : canonical.startsWith("session_refresh") ? ({ session_refresh: "session.refresh", session_refresh_from: "session.refresh.from", session_refresh_status: "session.refresh.status", session_refresh_checkpoint: "session.refresh.checkpoint" })[canonical] : `todo.${canonical.slice(5)}`;
 }
 const gatewayMethods = new Set(tools.map(tool => gatewayMethod(tool.name)));
 async function handle(frame, { call = gateway, verify = call === gateway ? verifyGatewayAuth : null, meter = measurements, projectionEnabled = meter.projectionEnabled === true, backend = process.env.OFFICE_MCP_BACKEND } = {}) {
@@ -673,7 +700,8 @@ async function handle(frame, { call = gateway, verify = call === gateway ? verif
     return { tools: activeTools };
   }
   if (frame.method === "tools/call") {
-    const tool = activeTools.find(tool => tool.name === frame.params?.name);
+    const resolvedName = canonicalToolName(frame.params?.name);
+    const tool = activeTools.find(tool => tool.name === resolvedName);
     if (!tool) {
       try { meter.record({ kind: "gap", reason: "unknownOfficeTool" }); } catch { /* best effort */ }
       throw new Error("Unknown Office task tool");
@@ -733,4 +761,4 @@ if (require.main === module) {
     void handle(frame).then(result => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: frame.id, result }) + "\n"), error => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: frame.id, error: { code: -32601, message: error.message } }) + "\n"));
   }).on("close", () => { void measurements.flush().finally(() => { bridge?.close(); measurementBridge?.close(); }); });
 }
-module.exports = { tools, toolsForBackend, handle, createGatewayClient, gatewayMethods, modelResult };
+module.exports = { tools, toolsForBackend, handle, createGatewayClient, gatewayMethods, gatewayMethod, modelResult, LEGACY_TOOL_ALIASES, canonicalToolName };

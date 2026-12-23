@@ -110,11 +110,12 @@ describe("department responsibilities in the actual company context", () => {
     await expect(f.store.call("turn/start", { threadId: f.worker, input: [] })).resolves.toBeDefined();
   });
   it("publishes the existing read-only MCP lookup with optional department selection", async () => {
-    const catalog = await handle({ method: "tools/list" }), tool = catalog.tools.find((t: { name: string }) => t.name === "todo_organization");
+    const catalog = await handle({ method: "tools/list" }), tool = catalog.tools.find((t: { name: string }) => t.name === "org_get");
     expect(tool.inputSchema.required).toEqual(["actorId"]);
     expect(tool.inputSchema.properties.allDepartments.type).toBe("boolean");
     expect(tool.inputSchema.properties.departmentId).toMatchObject({ type: "string", nullable: true });
-    expect(tool.annotations.readOnlyHint).toBe(true); expect(catalog.tools.filter((entry: { name: string }) => entry.name === "todo_organization")).toHaveLength(1);
+    expect(tool.annotations.readOnlyHint).toBe(true); expect(catalog.tools.filter((entry: { name: string }) => entry.name === "org_get")).toHaveLength(1);
+    expect(catalog.tools.some((entry: { name: string }) => entry.name === "todo_organization")).toBe(false);
     expect(WORKFLOW).toContain("Open Workspace Head"); expect(WORKFLOW).toContain("explicit instruction");
     expect(WORKFLOW).toContain("Direct user instructions authorize the addressed agent");
   });
@@ -176,7 +177,7 @@ describe("Head recruitment using persistent Office sessions", () => {
   it("does not let the ordinary session-create input forge recruitment metadata", async () => {
     const f = await fixture(), { threadId } = await f.store.createSession({ name: "Manual", projectId: f.product.id, recruitment: { managerId: f.worker }, requestId: crypto.randomUUID() });
     expect(f.store.get(threadId).recruitment).toBeUndefined();
-    const tool = tools.find((t: { name: string }) => t.name === "todo_recruit");
+    const tool = tools.find((t: { name: string }) => t.name === "org_recruit");
     expect(tool.inputSchema.required).toEqual(["actorId", "name", "reason", "requestId"]); expect(tool.inputSchema.properties).not.toHaveProperty("departmentId");
     expect(tool.annotations.readOnlyHint).toBe(false);
     expect(WORKFLOW).toContain("Heads independently manage recruitment, roles and direct reports"); expect(WORKFLOW).toContain("add no approval gates");
@@ -265,7 +266,7 @@ describe("department registry discovery through real company/turn modules", () =
     expect(f.company.departmentAssets({ actorId: f.worker, departmentId: f.product.id, assetId: "checker" }).entry.name).toBe("Checker");
     f.store.get(f.worker).projectId = f.research.id; f.store.get(f.head).archived = true;
     const fresh = (await f.store.createSession({ name: "New employee", projectId: f.product.id, requestId: crypto.randomUUID() })).threadId;
-    expect(f.company.forTurn(fresh).departments[0].assets).toMatchObject({ departmentId: f.product.id, total: 1, tool: "office_tasks.todo_department_assets" });
+    expect(f.company.forTurn(fresh).departments[0].assets).toMatchObject({ departmentId: f.product.id, total: 1, tool: "office_tasks.department_assets" });
     expect(f.company.departmentAssets({ actorId: fresh, departmentId: f.product.id, assetId: "checker" }).entry).toEqual(asset);
     f.store.get(fresh).archived = true;
     expect(f.company.context(CEO, { departmentId: f.product.id }).departments[0]).toMatchObject({ members: [], assets: { total: 1 } });

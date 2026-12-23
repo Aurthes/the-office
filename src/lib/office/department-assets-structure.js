@@ -54,7 +54,7 @@ function assetSummary([id, { kind, name, summary, status, version }]) { return {
 /** Default context is an index, never a document or command. */
 function departmentAssetIndex(registry, departmentId) {
   const rows = Object.entries(registry[departmentId] || {}).sort(([a], [b]) => a.localeCompare(b));
-  return { tool: "office_tasks.todo_department_assets", departmentId, total: rows.length,
+  return { tool: "office_tasks.department_assets", departmentId, total: rows.length,
     counts: Object.fromEntries(ASSET_KINDS.map(kind => [kind, rows.filter(([, entry]) => entry.kind === kind).length])),
     entries: rows.slice(0, 5).map(([id, { kind, name, status, version }]) => ({ id, kind, name, status, version })), more: Math.max(0, rows.length - 5) };
 }
@@ -94,7 +94,7 @@ function mergeCompanyToolPatches(current,patch) {
 function readCompanyTools(registry,input) {return readAssets(registry,{...input,kind:'tool'});}
 function companyToolIndex(registry) {
   const rows=Object.entries(registry).sort(([a],[b])=>a.localeCompare(b));
-  return {tool:"office_tasks.todo_company_tools",total:rows.length,entries:rows.slice(0,5).map(([id,{name,status,version}])=>({id,name,status,version})),more:Math.max(0,rows.length-5)};
+  return {tool:"office_tasks.company_tools",total:rows.length,entries:rows.slice(0,5).map(([id,{name,status,version}])=>({id,name,status,version})),more:Math.max(0,rows.length-5)};
 }
 
 module.exports = { normalizeCompanyTools, mergeCompanyTools, mergeCompanyToolPatches, readCompanyTools, companyToolIndex, ASSET_KINDS, ASSET_STATUSES, ASSET_LIMITS, normalizeDepartmentAssets, mergeDepartmentAssets, mergeDepartmentAssetPatches, departmentAssetIndex, readDepartmentAssets };

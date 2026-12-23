@@ -14,7 +14,9 @@ const UI_ONLY_MCP_TOOLS = new Set([
 // Any phase executor can hand work to a peer. OfficeTodos validates who may act on each handoff.
 const LEADERSHIP_ONLY_MCP_TOOLS = new Set([
   "todo_create",
+  "org_recruit",
   "todo_recruit",
+  "org_rename",
   "todo_rename",
   "todo_archive",
   "todo_reopen",

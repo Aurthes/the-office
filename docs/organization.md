@@ -25,9 +25,9 @@ still reports to the department Head/Manager. Coordinators stay on the worker
 model tier (`modelLeadershipIds` excludes them), are exposed via
 `department.coordinators` and `compactCompanyContext` when non-empty, receive
 the Coordinator workflow delta, and can use `todo_create` and `todo_reopen`
-alongside shared handoff tools while `todo_recruit`, `todo_rename`,
+alongside shared handoff tools while `org_recruit`, `org_rename`,
 `todo_archive`, and `important_notify` remain leadership-only. Heads may pass
-an optional non-manager `title` (such as `Coordinator`) to `todo_recruit` to
+an optional non-manager `title` (such as `Coordinator`) to `org_recruit` to
 initialize the new employee's position directly; CEO and manager titles are
 rejected.
 
@@ -46,7 +46,7 @@ explicit unavailable/self-work context; delegation fails rather than guessing.
 The existing Office Tasks MCP connection exposes five additional tools, including
 in resumed conversations:
 
-- `todo_organization`: read the current employee's live reporting line.
+- `org_get` (legacy alias `todo_organization`): read the current employee's live reporting line.
 - `todo_delegate`: give the current assigned task to an existing direct report,
   with bounded scope/deliverables, the original user's restrictions and explicit
   acceptance criteria. The gateway checks the reporting graph again after its

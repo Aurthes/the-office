@@ -301,10 +301,11 @@ it("reads a bounded department catalog and exact current details through the act
   const company = new OfficeCompany(store, { settingsFile: file });
   const f = await fixture((ws, frame) => { try { expect(frame.method).toBe("todo.department_assets");reply(ws, frame, company.departmentAssets(frame.params)); } catch(error) { ws.send(JSON.stringify({ type: "res", id: frame.id, ok: false, error: { message: String(error) } })); } });
   const call = await mcp(f.url), args = { actorId: "alice", departmentId: "dept" };
-  const catalog = await call("todo_department_assets", args);expect(catalog.entries).toMatchObject([{ id: "checker", version: "1" }]);expect(catalog.entries[0]).not.toHaveProperty("instructions");
+  const catalog = await call("department_assets", args);expect(catalog.entries).toMatchObject([{ id: "checker", version: "1" }]);expect(catalog.entries[0]).not.toHaveProperty("instructions");
+  expect((await call("department_assets", { ...args, assetId: "checker" })).entry).toEqual(entry);
   expect((await call("todo_department_assets", { ...args, assetId: "checker" })).entry).toEqual(entry);
-  await expect(call("todo_department_assets", { ...args, assetId: "missing" })).rejects.toThrow(/not found/);
-  const { tools } = createRequire(import.meta.url)("../../server/office-todo-mcp.js");expect(tools.find((t: { name: string }) => t.name === "todo_department_assets").annotations.readOnlyHint).toBe(true);
+  await expect(call("department_assets", { ...args, assetId: "missing" })).rejects.toThrow(/not found/);
+  const { tools } = createRequire(import.meta.url)("../../server/office-todo-mcp.js");expect(tools.find((t: { name: string }) => t.name === "department_assets").annotations.readOnlyHint).toBe(true);
 });
 
 it("routes discoverable direct contact through session.send with an explicit actor and no free sender name", async () => {
@@ -499,7 +500,7 @@ it.each(["codex", "antigravity"])("retires Agent State and keeps conversation ch
   }
 });
 it('reads current company tools via its distinct read-only MCP bridge without mixing departments',async()=>{
- const root=mkdtempSync(path.join(os.tmpdir(),'company-tools-mcp-'));cleanup.push(()=>rmSync(root,{recursive:true,force:true}));const{OfficeCompany}=createRequire(import.meta.url)('../../server/office-company');const entry={kind:'tool',name:'Company core',summary:'Offline',instructions:'ranking-report',source:'inline',version:'1',status:'active'};const file=path.join(root,'settings.json');writeFileSync(file,JSON.stringify({office:{'ws://localhost:18790':{companyTools:{core:entry},departmentAssets:{dept:{wrapper:{...entry,name:'Local wrapper'}}}}}}));const store={list:()=>[{id:'alice',name:'Alice',projectId:'dept'}],projects:()=>[{id:'dept',name:'Team'}],get:()=>({id:'alice'})};const company=new OfficeCompany(store,{settingsFile:file});const f=await fixture((ws,frame)=>{expect(frame.method).toBe('todo.company_tools');reply(ws,frame,company.companyTools(frame.params));});const call=await mcp(f.url);expect((await call('todo_company_tools',{actorId:'alice'})).entries.map((x:{id:string})=>x.id)).toEqual(['core']);expect((await call('todo_company_tools',{actorId:'alice',assetId:'core'})).entry.instructions).toBe('ranking-report');const{tools}=createRequire(import.meta.url)('../../server/office-todo-mcp.js');const tool=tools.find((t:{name:string})=>t.name==='todo_company_tools');expect(tool.annotations.readOnlyHint).toBe(true);expect(tool.inputSchema.properties).not.toHaveProperty('departmentId');
+ const root=mkdtempSync(path.join(os.tmpdir(),'company-tools-mcp-'));cleanup.push(()=>rmSync(root,{recursive:true,force:true}));const{OfficeCompany}=createRequire(import.meta.url)('../../server/office-company');const entry={kind:'tool',name:'Company core',summary:'Offline',instructions:'ranking-report',source:'inline',version:'1',status:'active'};const file=path.join(root,'settings.json');writeFileSync(file,JSON.stringify({office:{'ws://localhost:18790':{companyTools:{core:entry},departmentAssets:{dept:{wrapper:{...entry,name:'Local wrapper'}}}}}}));const store={list:()=>[{id:'alice',name:'Alice',projectId:'dept'}],projects:()=>[{id:'dept',name:'Team'}],get:()=>({id:'alice'})};const company=new OfficeCompany(store,{settingsFile:file});const f=await fixture((ws,frame)=>{expect(frame.method).toBe('todo.company_tools');reply(ws,frame,company.companyTools(frame.params));});const call=await mcp(f.url);expect((await call('company_tools',{actorId:'alice'})).entries.map((x:{id:string})=>x.id)).toEqual(['core']);expect((await call('company_tools',{actorId:'alice',assetId:'core'})).entry.instructions).toBe('ranking-report');expect((await call('todo_company_tools',{actorId:'alice',assetId:'core'})).entry.instructions).toBe('ranking-report');const{tools}=createRequire(import.meta.url)('../../server/office-todo-mcp.js');const tool=tools.find((t:{name:string})=>t.name==='company_tools');expect(tool.annotations.readOnlyHint).toBe(true);expect(tool.inputSchema.properties).not.toHaveProperty('departmentId');
 });
 
 describe("stale gateway token rejection on MCP startup", () => {
@@ -1006,7 +1007,7 @@ describe("R2-C compact todo_* MCP mutation receipts", () => {
     expect(JSON.parse(historyRes.content[0].text)).toEqual({ ...mixedRaw, todo: { ...mixedRaw.todo, delegations: staged } });
   });
 
-  it("M2: compacts todo_list, todo_organization, delivery_status, and trims todo_edit.restorePhase schema", () => {
+  it("M2: compacts todo_list, org_get (and legacy todo_organization), delivery_status, and trims todo_edit.restorePhase schema", () => {
     const { tools, modelResult } = createRequire(import.meta.url)("../../server/office-todo-mcp.js");
 
     // (b) todo_list -> compact operational row fields (-75%+)
@@ -1089,14 +1090,14 @@ describe("R2-C compact todo_* MCP mutation receipts", () => {
     const todoListReduction = 1 - Buffer.byteLength(JSON.stringify(compactList)) / Buffer.byteLength(JSON.stringify(rawTodoList));
     expect(todoListReduction).toBeGreaterThanOrEqual(0.75);
 
-    // (d) todo_organization -> compactCompanyContext
+    // (d) org_get (and legacy todo_organization) -> compactCompanyContext
     const ceoId = "00000000-0000-4000-8000-000000000001";
     const rawOrg = {
       agentId: "w-1",
       title: "Worker",
       managers: [{ id: "h-1", name: "Office-Head", title: "Head", departmentId: "d-1", extra: "drop" }],
       directReports: [],
-      companyTools: { tool: "office_tasks.todo_company_tools", total: 0, entries: [], more: 0 },
+      companyTools: { tool: "office_tasks.company_tools", total: 0, entries: [], more: 0 },
       departments: [{
         id: "d-1",
         name: "office",
@@ -1107,10 +1108,11 @@ describe("R2-C compact todo_* MCP mutation receipts", () => {
           { id: "w-1", name: "worker1", title: "Worker", reportsTo: ["h-1"] },
           { id: "w-2", name: "worker2", title: "Worker", reportsTo: ["h-1", ceoId] },
         ],
-        assets: { tool: "office_tasks.todo_department_assets", total: 0, entries: [], more: 0 },
+        assets: { tool: "office_tasks.department_assets", total: 0, entries: [], more: 0 },
       }],
     };
-    const compactOrg = modelResult("todo_organization", { actorId: "w-1" }, rawOrg);
+    const compactOrg = modelResult("org_get", { actorId: "w-1" }, rawOrg);
+    expect(modelResult("todo_organization", { actorId: "w-1" }, rawOrg)).toEqual(compactOrg);
     expect(compactOrg).not.toHaveProperty("companyTools");
     expect(compactOrg.departments[0]).not.toHaveProperty("assets");
     expect(compactOrg.departments[0].heads[0]).toEqual({ id: "h-1", name: "Office-Head" });
@@ -1234,5 +1236,44 @@ describe("R2-C compact todo_* MCP mutation receipts", () => {
       notes: "Done",
     }, "complete").todo;
     expect(completed.status).toBe("done");
+  });
+
+  it("exposes only canonical non-task tool names in tools/list while forwarding legacy todo_* aliases in tools/call", async () => {
+    const { handle, gatewayMethods } = createRequire(import.meta.url)("../../server/office-todo-mcp.js");
+    const pairs: Array<[string, string, string, Record<string, unknown>]> = [
+      ["org_get", "todo_organization", "todo.organization", { actorId: "a-1" }],
+      ["org_recruit", "todo_recruit", "todo.recruit", { actorId: "h-1", name: "New", reason: "Busy", requestId: "r-1" }],
+      ["org_rename", "todo_rename", "todo.rename", { actorId: "h-1", agentId: "a-1", name: "Renamed", requestId: "r-2" }],
+      ["company_tools", "todo_company_tools", "todo.company_tools", { actorId: "a-1" }],
+      ["department_assets", "todo_department_assets", "todo.department_assets", { actorId: "a-1", departmentId: "d-1" }],
+    ];
+
+    const list = await handle({ method: "tools/list" }, { verify: null });
+    const listedNames = new Set(list.tools.map((tool: { name: string }) => tool.name));
+    for (const [canonical, legacy, rpcMethod] of pairs) {
+      expect(listedNames.has(canonical)).toBe(true);
+      expect(listedNames.has(legacy)).toBe(false);
+      expect(gatewayMethods.has(rpcMethod)).toBe(true);
+    }
+
+    for (const [canonical, legacy, rpcMethod, args] of pairs) {
+      const seen: Array<{ method: string; params: Record<string, unknown> }> = [];
+      const call = async (method: string, params: Record<string, unknown>) => {
+        seen.push({ method, params });
+        return { ok: true, method };
+      };
+      const canonicalRes = await handle({ method: "tools/call", params: { name: canonical, arguments: args } }, { call, verify: null });
+      const legacyRes = await handle({ method: "tools/call", params: { name: legacy, arguments: args } }, { call, verify: null });
+      expect(canonicalRes.isError).toBeUndefined();
+      expect(legacyRes.isError).toBeUndefined();
+      const canonicalPayload = JSON.parse(canonicalRes.content[0].text);
+      const legacyPayload = JSON.parse(legacyRes.content[0].text);
+      expect(canonicalPayload).toMatchObject({ ok: true, method: rpcMethod });
+      expect(legacyPayload).toEqual(canonicalPayload);
+      expect(seen).toEqual([
+        { method: rpcMethod, params: args },
+        { method: rpcMethod, params: args },
+      ]);
+    }
   });
 });

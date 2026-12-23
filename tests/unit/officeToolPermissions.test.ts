@@ -23,15 +23,19 @@ function fixture(mode = "auto", trigger = "default_fallback") {
 }
 
 const autoAllowedTools = [
-  "todo_organization", "todo_list", "todo_get", "todo_department_assets", "todo_company_tools",
+  "org_get", "todo_list", "todo_get", "department_assets", "company_tools",
   "session_progress", "delivery_status", "schedule_list", "session_refresh_status",
-  "todo_create", "todo_edit", "todo_rename", "todo_start", "todo_pause",
+  "todo_create", "todo_edit", "org_rename", "todo_start", "todo_pause",
   "todo_complete", "todo_reopen", "todo_archive", "todo_restore", "session_refresh_checkpoint",
   "todo_delegate", "todo_submit", "todo_review", "todo_recall", "session_send", "escalate", "important_notify",
   "schedule_create", "schedule_update", "schedule_delete", "session_refresh", "session_refresh_from",
 ];
 
-it.each(autoAllowedTools)("allows trusted Office %s (including hashed ACP instance names) in Auto without a UI approval", name => {
+const legacyAutoAllowedAliases = [
+  "todo_organization", "todo_department_assets", "todo_company_tools", "todo_rename",
+];
+
+it.each([...autoAllowedTools, ...legacyAutoAllowedAliases])("allows trusted Office %s (including hashed ACP instance names) in Auto without a UI approval", name => {
   for (const callName of [`mcp_office_tasks_${name}`, `mcp_office_tasks_22ad10b0_${name}`]) {
     const f = fixture();
     f.request(callName, ["todo_list", "todo_get"].includes(name) ? {} : { actorId: "office" });
@@ -42,10 +46,11 @@ it.each(autoAllowedTools)("allows trusted Office %s (including hashed ACP instan
 
 it("classifies every tool exported by office-todo-mcp without silent omissions", () => {
   const names = tools.map((tool: { name: string }) => tool.name);
-  expect(new Set([...autoAllowedTools, "todo_recruit", "library_access"])).toEqual(new Set(names));
-  for (const name of autoAllowedTools) {
+  expect(new Set([...autoAllowedTools, "org_recruit", "library_access"])).toEqual(new Set(names));
+  for (const name of [...autoAllowedTools, ...legacyAutoAllowedAliases]) {
     expect(["read", "bookkeeping", "workflow"]).toContain(officeToolEffect(name));
   }
+  expect(officeToolEffect("org_recruit")).toBe("review");
   expect(officeToolEffect("todo_recruit")).toBe("review");
 });
 
@@ -74,6 +79,7 @@ it.each([
   ["mcp_office_tasks_22ad10b0_new_unclassified_tool", { actorId: "office" }],
   ["mcp_office_tasks_todo_start", { actorId: "other" }],
   ["mcp_office_tasks_22ad10b0_todo_start", { actorId: "other" }],
+  ["mcp_office_tasks_org_recruit", { actorId: "office" }],
   ["mcp_office_tasks_todo_recruit", { actorId: "office" }],
   ["mcp_office_tasks_library_access", { actorId: "office", action: "delete" }],
 ] as const)("retains approval for tools or effects outside routine Office access: %s %o", (name, input) => {

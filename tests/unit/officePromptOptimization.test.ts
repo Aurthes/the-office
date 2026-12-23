@@ -114,6 +114,7 @@ describe("static workflow compression and role scoping", () => {
     expect(workerPrompt).toContain("Direct user instructions authorize the addressed agent");
     expect(workerPrompt).toContain("todo_submit");
     expect(workerPrompt).not.toContain("todo_recruit");
+    expect(workerPrompt).not.toContain("org_recruit");
     expect(workerPrompt).not.toContain("todo_delegate(");
     expect(workerPrompt).not.toContain("todo_review");
     expect(workerPrompt).not.toContain("todo_recall");
@@ -478,7 +479,7 @@ describe("R2-D compact company & delegatedTasks payloads", () => {
     // Non-default reportsTo (dual manager) and cross-department direct reports are preserved verbatim.
     const crossCompact = compactCompanyContext({
       agentId: firstHeadId,
-      companyTools: { tool: "office_tasks.todo_company_tools", total: 0, entries: [], more: 0 },
+      companyTools: { tool: "office_tasks.company_tools", total: 0, entries: [], more: 0 },
       title: "Head",
       canRecruit: true,
       delegationMode: "auto",
@@ -498,7 +499,7 @@ describe("R2-D compact company & delegatedTasks payloads", () => {
           { id: "w-in", name: "InDept", title: "Worker", reportsTo: [firstHeadId] },
           { id: "w-dual", name: "Dual", title: "Dev", reportsTo: [firstHeadId, CEO_ID] },
         ],
-        assets: { tool: "office_tasks.todo_department_assets", departmentId: "d1", total: 0, counts: { guideline: 0, workflow: 0, tool: 0 }, entries: [], more: 0 },
+        assets: { tool: "office_tasks.department_assets", departmentId: "d1", total: 0, counts: { guideline: 0, workflow: 0, tool: 0 }, entries: [], more: 0 },
       }],
     });
     expect(crossCompact).not.toHaveProperty("companyTools");
@@ -675,6 +676,7 @@ describe("Codex role-scoped workflow instructions and zero duplication", () => {
     expect(workerInstructions).not.toContain("todo_review");
     expect(workerInstructions).not.toContain("todo_recall");
     expect(workerInstructions).not.toContain("todo_recruit");
+    expect(workerInstructions).not.toContain("org_recruit");
     expect(workerInstructions).not.toContain("delegationMode is a default");
 
     // Head/CEO keeps full manager guidance with zero duplicated workflow sections.

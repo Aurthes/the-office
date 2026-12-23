@@ -52,7 +52,7 @@ The manual path is:
 
 The Head path is:
 
-`todo_recruit` MCP → `office-todo-mcp` → `todo.recruit` RPC →
+`org_recruit` (legacy alias `todo_recruit`) MCP → `office-todo-mcp` → `todo.recruit` RPC →
 `OfficeCompany.recruit` → the same `CodexOfficeStore.createSession` → `store.once`.
 
 The Head wrapper checks its existing eligibility, department and reporting rules,
@@ -87,5 +87,5 @@ Authenticated user UI management uses `recruitment.list`, `recruitment.choices`,
 `recruitment.save`, `recruitment.delete`, and `recruitment.default`. Mutation RPCs
 use the existing request IDs. Template saves include project/workspace context for
 validation; setting a default uses the stable department ID, with null mapping to
-Open Workspace. No template-management MCP tools are added: `todo_recruit` can
+Open Workspace. No template-management MCP tools are added: `org_recruit` can
 only consume saved templates through its optional `templateId`.

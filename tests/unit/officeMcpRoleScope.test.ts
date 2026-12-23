@@ -122,14 +122,21 @@ describe("office-mcp-role-scope unit contract", () => {
     const headNames = new Set(headTools.map((t: { name: string }) => t.name));
     const workerNames = new Set(workerTools.map((t: { name: string }) => t.name));
 
+    const fullNames = new Set(fullTools.map((t: { name: string }) => t.name));
     for (const uiTool of UI_ONLY_MCP_TOOLS) {
       expect(headNames.has(uiTool)).toBe(false);
       expect(workerNames.has(uiTool)).toBe(false);
     }
     for (const leadTool of LEADERSHIP_ONLY_MCP_TOOLS) {
-      expect(headNames.has(leadTool)).toBe(true);
+      if (fullNames.has(leadTool)) expect(headNames.has(leadTool)).toBe(true);
       expect(workerNames.has(leadTool)).toBe(false);
     }
+    // Both canonical and legacy leadership-only names are stripped for non-leadership actors.
+    const syntheticLegacy = filterMcpToolsForRole(
+      [{ name: "org_recruit" }, { name: "todo_recruit" }, { name: "org_rename" }, { name: "todo_rename" }, { name: "org_get" }],
+      { company: WORKER_COMPANY, actorId: WORKER_ID },
+    );
+    expect(syntheticLegacy.map((t: { name: string }) => t.name)).toEqual(["org_get"]);
 
     const peerTools = ["todo_delegate", "todo_review", "todo_recall"];
     const expectedWorkerCore = [
@@ -145,9 +152,9 @@ describe("office-mcp-role-scope unit contract", () => {
       "escalate",
       "delivery_status",
       "library_access",
-      "todo_company_tools",
-      "todo_department_assets",
-      "todo_organization",
+      "company_tools",
+      "department_assets",
+      "org_get",
       "schedule_list",
       "schedule_create",
       "schedule_update",
@@ -221,7 +228,10 @@ describe("office-mcp-http role-scoping integration", () => {
     const headList = JSON.parse(headRes.body).result.tools;
     expect(headList).toHaveLength(28);
     expect(headList.some((t: { name: string }) => t.name === "todo_create")).toBe(true);
-    expect(headList.some((t: { name: string }) => t.name === "todo_rename")).toBe(true);
+    expect(headList.some((t: { name: string }) => t.name === "org_rename")).toBe(true);
+    expect(headList.some((t: { name: string }) => t.name === "org_recruit")).toBe(true);
+    expect(headList.some((t: { name: string }) => t.name === "todo_rename")).toBe(false);
+    expect(headList.some((t: { name: string }) => t.name === "todo_recruit")).toBe(false);
     expect(headList.some((t: { name: string }) => t.name === "session_refresh")).toBe(false);
 
     // Broken resolver fails safe to leadership (28 tools)

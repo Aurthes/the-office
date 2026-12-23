@@ -225,7 +225,7 @@ describe("Coordinator role structure, scoping, workflow, and recruit title", () 
       expect(coordNames.has(tool)).toBe(true);
       expect(workerNames.has(tool)).toBe(false);
     }
-    for (const tool of ["todo_recruit", "todo_rename", "todo_archive", "important_notify"]) {
+    for (const tool of ["org_recruit", "org_rename", "todo_recruit", "todo_rename", "todo_archive", "important_notify"]) {
       expect(LEADERSHIP_ONLY_MCP_TOOLS.has(tool)).toBe(true);
       expect(coordNames.has(tool)).toBe(false);
       expect(workerNames.has(tool)).toBe(false);
@@ -283,8 +283,9 @@ describe("Coordinator role structure, scoping, workflow, and recruit title", () 
       })).toThrow();
     }
     expect(f.store.list().length).toBe(countBefore);
+    expect(officeToolEffect("org_recruit")).toBe("review");
     expect(officeToolEffect("todo_recruit")).toBe("review");
-    expect(MCP_TOOLS.find((t: any) => t.name === "todo_recruit").inputSchema.properties).toHaveProperty("title");
+    expect(MCP_TOOLS.find((t: any) => t.name === "org_recruit").inputSchema.properties).toHaveProperty("title");
   });
 });
 

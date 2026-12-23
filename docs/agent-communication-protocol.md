@@ -37,7 +37,7 @@
 ### Coordinator 角色与分层协作
 
 - **角色定位**：`Coordinator`（或 `协调员`）属于团队日常协调者，不触发 `isDepartmentManager` 判定，因此不抢占 Head、不改变同伴的 `reportsTo`，自身也向部门 Head/Manager 汇报；未显式覆盖时默认 `delegationMode: "prefer"`，模型档位与 worker 一致（不含在 `modelLeadershipIds` 中）。见 `src/lib/office/organization-structure.js:isCoordinator, delegationMode`、`server/office-company.js:modelLeadershipIds`。
-- **可见性与工具范围**：部门对象暴露 `coordinators`，`compactCompanyContext` 在非空时输出 `coordinators: [{id, name}]` 供全员寻址。MCP 角色过滤允许 Coordinator 使用 `todo_create`、`todo_reopen` 及共享委派/复核/收回工具，仍隐藏 `todo_recruit`、`todo_rename`、`todo_archive`、`important_notify`。见 `src/lib/office/department-structure.js`、`server/office-mcp-role-scope.js:COORDINATOR_MCP_TOOLS`。
+- **可见性与工具范围**：部门对象暴露 `coordinators`，`compactCompanyContext` 在非空时输出 `coordinators: [{id, name}]` 供全员寻址。MCP 角色过滤允许 Coordinator 使用 `todo_create`、`todo_reopen` 及共享委派/复核/收回工具，仍隐藏 `org_recruit`、`org_rename`（及旧别名 `todo_recruit`、`todo_rename`）、`todo_archive`、`important_notify`。见 `src/lib/office/department-structure.js`、`server/office-mcp-role-scope.js:COORDINATOR_MCP_TOOLS`。
 - **升级分层**：日常并行度与进度协调走团队 Coordinator（`session_send`）；需要直属经理介入的关键事项调 `escalate`。网关不硬性禁止 `session_send` 直连经理，以保持直连回复与无 Coordinator 团队兼容。
 
 ## 3. 消息信封

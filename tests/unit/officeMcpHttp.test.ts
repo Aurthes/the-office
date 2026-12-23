@@ -386,7 +386,8 @@ describe("codex-office-gateway Streamable HTTP /mcp integration", () => {
       expect(listJson.result.tools).toHaveLength(28);
       expect(listJson.result.tools.some((t: { name: string }) => t.name === "todo_list")).toBe(true);
       expect(listJson.result.tools.some((t: { name: string }) => t.name === "todo_create")).toBe(true);
-      expect(listJson.result.tools.some((t: { name: string }) => t.name === "todo_rename")).toBe(true);
+      expect(listJson.result.tools.some((t: { name: string }) => t.name === "org_rename")).toBe(true);
+      expect(listJson.result.tools.some((t: { name: string }) => t.name === "todo_rename")).toBe(false);
       expect(listJson.result.tools.some((t: { name: string }) => t.name === "session_refresh")).toBe(false);
       expect(listJson.result.tools.some((t: { name: string }) => t.name === "session_refresh_status")).toBe(false);
       expect(listJson.result.tools.some((t: { name: string }) => t.name === "session_refresh_checkpoint")).toBe(false);
@@ -416,7 +417,7 @@ describe("codex-office-gateway Streamable HTTP /mcp integration", () => {
         jsonrpc: "2.0",
         id: 41,
         method: "tools/call",
-        params: { name: "todo_rename", arguments: { actorId: threadId, agentId: threadId, name: "Renamed Head", requestId: "http-rename-1" } },
+        params: { name: "org_rename", arguments: { actorId: threadId, agentId: threadId, name: "Renamed Head", requestId: "http-rename-1" } },
       });
       expect(renameRes.status).toBe(200);
       const renameJson = await renameRes.json();
@@ -505,12 +506,12 @@ describe("codex-office-gateway Streamable HTTP /mcp integration", () => {
       expect(libJson.result.isError).toBeUndefined();
       expect(JSON.parse(libJson.result.content[0].text).method).toBe("GET");
 
-      // 6. Actor spoofing is rejected by active Office tool scope enforcement
+      // 6. Actor spoofing is rejected by active Office tool scope enforcement (both canonical and legacy aliases)
       const spoofRes = await mcpPost({
         jsonrpc: "2.0",
         id: 6,
         method: "tools/call",
-        params: { name: "todo_organization", arguments: { actorId: "some-other-agent" } },
+        params: { name: "org_get", arguments: { actorId: "some-other-agent" } },
       });
       expect(spoofRes.status).toBe(200);
       const spoofJson = await spoofRes.json();

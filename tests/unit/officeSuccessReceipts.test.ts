@@ -48,7 +48,8 @@ for (const backend of ["codex", "antigravity"]) {
     const catalog = { tool: "lookup", total: 1, entries: [{ name: "asset" }] };
     const org = { agentId: "a", companyTools: catalog, departments: [{ id: "d", assets: catalog,
       heads: [{ id: "h", name: "Head" }], members: [{ id: "a", reportsTo: ["h", "other"] }] }] };
-    const result = await read("todo_organization", { actorId: "a" }, org);
+    const result = await read("org_get", { actorId: "a" }, org);
+    expect(await read("todo_organization", { actorId: "a" }, org)).toEqual(result);
     const pointer = { tool: "lookup", total: 1 };
     expect(result.companyTools).toEqual(pointer);
     expect(result.departments[0].assets).toEqual(pointer);

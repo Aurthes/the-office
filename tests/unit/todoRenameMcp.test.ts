@@ -65,34 +65,37 @@ async function createCompanyFixture({ codexReady = true }: { codexReady?: boolea
   return { dir, store, company, client, changed };
 }
 
-describe("todo_rename thin MCP contract", () => {
-  it("registers todo_rename in MCP tool catalog and routes calls to todo.rename", async () => {
-    const renameTool = tools.find((tool: { name: string }) => tool.name === "todo_rename");
+describe("org_rename thin MCP contract", () => {
+  it("registers org_rename in MCP tool catalog and routes both canonical and legacy todo_rename calls to todo.rename", async () => {
+    const renameTool = tools.find((tool: { name: string }) => tool.name === "org_rename");
     expect(renameTool).toBeDefined();
+    expect(tools.some((tool: { name: string }) => tool.name === "todo_rename")).toBe(false);
     expect(renameTool.annotations).toEqual({ readOnlyHint: false });
     expect(renameTool.inputSchema.required).toEqual(["actorId", "agentId", "name", "requestId"]);
     expect(gatewayMethods.has("todo.rename")).toBe(true);
 
-    const call = vi.fn(async () => ({ agentId: "worker-1", name: "Maya" }));
-    const res = await handle(
-      {
-        id: 1,
-        method: "tools/call",
-        params: {
-          name: "todo_rename",
-          arguments: { actorId: "office-head-1", agentId: "worker-1", name: "Maya", requestId: "req-1" },
+    for (const toolName of ["org_rename", "todo_rename"]) {
+      const call = vi.fn(async () => ({ agentId: "worker-1", name: "Maya" }));
+      const res = await handle(
+        {
+          id: 1,
+          method: "tools/call",
+          params: {
+            name: toolName,
+            arguments: { actorId: "office-head-1", agentId: "worker-1", name: "Maya", requestId: "req-1" },
+          },
         },
-      },
-      { call },
-    );
-    expect(call).toHaveBeenCalledExactlyOnceWith("todo.rename", {
-      actorId: "office-head-1",
-      agentId: "worker-1",
-      name: "Maya",
-      requestId: "req-1",
-    });
-    expect(res.isError).toBeUndefined();
-    expect(JSON.parse(res.content[0].text)).toEqual({ agentId: "worker-1", name: "Maya" });
+        { call },
+      );
+      expect(call).toHaveBeenCalledExactlyOnceWith("todo.rename", {
+        actorId: "office-head-1",
+        agentId: "worker-1",
+        name: "Maya",
+        requestId: "req-1",
+      });
+      expect(res.isError).toBeUndefined();
+      expect(JSON.parse(res.content[0].text)).toEqual({ agentId: "worker-1", name: "Maya" });
+    }
   });
 
   it("lets a department Head rename direct reports and themselves, while rejecting other departments, co-Heads, and CEO", async () => {
