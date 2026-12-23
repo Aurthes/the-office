@@ -8,6 +8,7 @@ const { isDeepStrictEqual } = require("node:util");
 const { taskReplyContext } = require("./office-reply-context");
 const { taskTracking, bookkeeping } = require("./office-todo-progress");
 const { TASK_FIELD_LIMITS } = require("./office-task-authoring");
+const { ceo: CEO_ID } = require("../src/lib/office/identities.json");
 const uuid = () => crypto.randomUUID();
 const DEFAULT_MAX_HOT_ARCHIVED = 200;
 const MAX_DOCUMENTATION_LENGTH = TASK_FIELD_LIMITS.documentation;
@@ -579,8 +580,8 @@ class OfficeTodos {
   startDeliveredPhase(member, turnId) {
     const { taskId, phaseId, handoffId, recipient, context } = member;
     const row = this.rows.get(taskId);
-    if (!row || !isPhaseTask(row) || row.archived || row.revision !== context?.notice?.revision ||
-        !turnId || !phaseId || !handoffId || context.role !== "worker" || context.handoffState !== "working") return;
+    if (!row || !isPhaseTask(row) || row.archived ||
+        !turnId || !phaseId || !handoffId || context?.role !== "worker" || context?.handoffState !== "working") return;
     const phase = row.phases.find(p => p.id === phaseId), entry = activeDelegation(row, phaseId);
     if (phase?.status !== "queued" || phase.startedAt != null || phase.completedAt != null ||
         entry?.id !== handoffId || entry.state !== "working" || entry.workerId !== recipient ||
@@ -589,7 +590,7 @@ class OfficeTodos {
     // Reuse the normal ownership, availability and CAS checks. Bind the
     // confirmed turn in the same write so a late terminal event cannot
     // stop a different clock. Never trust a turn ID in an MCP argument.
-    return this.changePhase({ id: taskId, phaseId, handoffId, revision: context.notice.revision,
+    return this.changePhase({ id: taskId, phaseId, handoffId, revision: row.revision,
       source: "system", activityId: member.id, notice: true }, "start", turnId);
   }
   changePhase(input, action, confirmedTurnId, { postReservation = false } = {}) {
@@ -615,6 +616,12 @@ class OfficeTodos {
     if (phase && actor.id && !["delegate", "submit", "review", "recall", "reopen"].includes(action) && actor.id !== handlingAgentId(row, phase.id) && actor.id !== owner) throw new Error("Only this phase's responsible agent or Owner can change its execution");
     let message, followup;
     if (action === "edit") {
+      if (actor.id && actor.id !== owner && actor.id !== CEO_ID) {
+        const hasAssignedScope = Boolean(owner) || row.phases.some(p => handlingAgentId(row, p.id) || p.assigneeId);
+        if (hasAssignedScope && !row.phases.some(p => actor.id === handlingAgentId(row, p.id) || actor.id === p.assigneeId)) throw new Error("Only the Owner, CEO or an assigned phase participant can edit this to-do");
+        if (input.ownerId !== undefined && input.ownerId !== owner) throw new Error("Only the Owner or CEO can change the task owner");
+        if (input.departmentId !== undefined && input.departmentId !== row.departmentId) throw new Error("Only the Owner or CEO can change the task department");
+      }
       if (input.priority !== undefined) row.priority = priorityValue(input.priority);
       if (input.title !== undefined) row.title = text(input.title, "To-do title", 200);
       if (input.documentation !== undefined && input.documentation !== row.documentation) row.documentation = text(input.documentation, "Documentation", MAX_DOCUMENTATION_LENGTH, true);
@@ -648,7 +655,7 @@ class OfficeTodos {
       this.stopClock(row, this.now(), phase.id); delete phase.activity;
       const candidate = actor.id ? this.replyContext(actor.id) : null;
       if (!row.replyContext && candidate && (!candidate.taskId || candidate.taskId === row.id)) row.replyContext = candidate;
-      if (!entry) phase.acceptanceManagerId = manager;
+      if (!entry && !phase.acceptanceManagerId) phase.acceptanceManagerId = manager;
       row.delegations ||= [];
       row.delegations.push({ id: uuid(), phaseId: phase.id, ...(input.usageTrigger === "todoRun" ? { trigger: "todoRun" } : {}), managerId: manager, workerId: input.assigneeId, instructions, acceptanceCriteria, state: "working", activeRevision: row.revision + 1, createdAt: this.now(), replyContext: taskReplyContext(row, candidate, phase.id), delivery: { recipientId: input.assigneeId, requestId: `delegation-${uuid()}`, state: "pending", sender: actor, ...urgency(input), ...(input.refreshIntent ? { refreshIntent: { ...refreshIntent(input.refreshIntent), nextScope: { taskId: row.id, ...(isPhaseTask(row) ? { phaseId: phase.id } : {}) } } } : {}) } });
       phase.assigneeId = input.assigneeId; phase.assigneeName = this.agents().find(a => a.id === input.assigneeId)?.name || input.assigneeId; phase.status = "queued";
@@ -674,7 +681,8 @@ class OfficeTodos {
       message = `Submitted phase for manager acceptance: ${phase.title}`;
     } else if (action === "review" || action === "recall") {
       const transfer = action === "recall" && canTransferOwnHandoff(row, entry, actor.id);
-      if (actor.id && actor.id !== entry.managerId && !transfer) throw new Error("Only this handoff's delegating manager can review or recall it");
+      const directAcceptanceReview = action === "review" && !!actor.id && actor.id === phase.acceptanceManagerId && entry.state === "review";
+      if (actor.id && actor.id !== entry.managerId && !transfer && !directAcceptanceReview) throw new Error("Only this handoff's delegating manager can review or recall it");
       if (transfer && ["sending", "uncertain"].includes(entry.delivery?.state)) throw new Error("Check the uncertain handoff delivery before transferring it");
       this.stopClock(row, this.now(), phase.id); delete phase.activity; delete entry.delivery;
       if (action === "recall") {
@@ -693,14 +701,29 @@ class OfficeTodos {
       } else {
         if (entry.state !== "review" || typeof input.accept !== "boolean") throw new Error("Choose whether to accept this phase's submitted result");
         const notes = text(input.notes, "Acceptance evidence or return feedback", TASK_FIELD_LIMITS.reviewNotes);
-        entry.review = { accepted: input.accept, notes, at: this.now(), managerId: entry.managerId, actor };
+        entry.review = { accepted: input.accept, notes, at: this.now(), managerId: actor.id || entry.managerId, actor };
         entry.state = input.accept ? "accepted" : "working";
         phase.status = input.accept ? "paused" : "queued";
         if (!input.accept) {
           entry.activeRevision = row.revision + 1;
           entry.delivery = { recipientId: entry.workerId, requestId: `delegation-${uuid()}`, state: "pending", sender: actor, ...urgency(input) };
+        } else {
+          if (directAcceptanceReview) {
+            for (const parent of openDelegations(row).filter(e => e.phaseId === phase.id)) {
+              delete parent.delivery;
+              parent.review = { accepted: true, notes, at: this.now(), managerId: actor.id, actor };
+              parent.state = "accepted";
+            }
+          }
+          if (!activeDelegation(row, phase.id)) {
+            if (!phase.acceptanceManagerId || !actor.id || actor.id === phase.acceptanceManagerId) {
+              phase.completedAt = this.now(); phase.status = "done"; phase.notes = notes;
+            } else {
+              phase.assigneeId = entry.managerId;
+              phase.assigneeName = this.agents().find(a => a.id === phase.assigneeId)?.name || phase.assigneeId;
+            }
+          }
         }
-        else if (!activeDelegation(row, phase.id)) { phase.completedAt = this.now(); phase.status = "done"; phase.notes = notes; }
         message = `Manager ${input.accept ? "accepted" : "returned"} phase ${phase.title}: ${reviewEventSummary(notes)}`;
       }
     } else if (action === "start") {
@@ -732,6 +755,7 @@ class OfficeTodos {
       if (action === "reopen") phase.activeRevision = row.revision + 1;
       message = `${action === "complete" ? "Completed" : "Reopened"} phase: ${phase.title}`;
     } else if (action === "archive" || action === "restore") {
+      if (actor.id && actor.id !== owner && actor.id !== CEO_ID) throw new Error("Only the Owner or CEO can archive or restore this to-do");
       if (openDelegations(row).length) throw new Error("Review or recall all open phase handoffs before archiving");
       if (action === "restore" && row.status === "done") throw new Error("Completed tasks stay archived. Add or reopen a phase to follow up");
       this.stopClock(row); for (const p of row.phases) if (p.status === "running") p.status = "paused";
@@ -739,7 +763,7 @@ class OfficeTodos {
     } else throw new Error("Unsupported phase action");
     this.summarizePhases(row);
     if (row.status === "done") {
-      if (previous.status !== "done" && actor.id && actor.id !== owner && actor.id !== phase?.acceptanceManagerId && !(action === "review" && input.accept && actor.id === entry?.managerId)) throw new Error("Only the root manager or Owner can close this goal");
+      if (previous.status !== "done" && actor.id && actor.id !== owner && actor.id !== phase?.acceptanceManagerId && !(action === "review" && input.accept && actor.id === entry?.managerId && (!phase?.acceptanceManagerId || actor.id === phase.acceptanceManagerId))) throw new Error("Only the root manager or Owner can close this goal");
       row.completedAt = previous.status === "done" ? completionTime(previous) : this.now(); row.archived = true;
     } else { row.completedAt = null; if (previous.status === "done") row.archived = false; }
     for (const p of row.phases) if (p.status !== "paused") delete p.pauseContext;
@@ -988,10 +1012,47 @@ class OfficeTodos {
     row.updatedAt = this.now(); this.save(row); this.changed(row.id);
   }
   delegated(agentId) {
-    const phases = [...this.rows.values()].filter(r => isPhaseTask(r) && !r.archived && r.status !== "done").flatMap(row => openDelegations(row).filter(e => [e.managerId, e.workerId].includes(agentId)).map(entry => ({ id: row.id, priority: row.priority ?? null, phaseId: entry.phaseId, handoffId: entry.id, assigneeId: row.phases.find(p => p.id === entry.phaseId)?.assigneeId, handlingAgentId: handlingAgentId(row, entry.phaseId), reviewerId: entry.state === "review" ? entry.managerId : null, managerId: entry.managerId, workerId: entry.workerId, state: entry.state, delivery: entry.delivery?.state })));
-    return [...phases, ...[...this.rows.values()].filter(row => !isPhaseTask(row) && !row.archived && row.status !== "done" && (row.delegations || []).some(entry => !["accepted", "recalled"].includes(entry.state) && [entry.managerId, entry.workerId].includes(agentId)))
-      .sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 20)
-      .map(row => { const entry = activeDelegation(row); return { id: row.id, priority: row.priority ?? null, assigneeId: row.assigneeId, handlingAgentId: handlingAgentId(row), reviewerId: entry.state === "review" ? entry.managerId : null, managerId: entry.managerId, workerId: entry.workerId, state: entry.state, delivery: entry.delivery?.state }; })].slice(0, 20);
+    const items = [];
+    for (const row of this.rows.values()) {
+      if (row.archived || row.status === "done") continue;
+      if (isPhaseTask(row)) {
+        const byPhase = new Map();
+        for (const entry of openDelegations(row)) {
+          if (![entry.managerId, entry.workerId].includes(agentId)) continue;
+          const active = activeDelegation(row, entry.phaseId);
+          const handler = handlingAgentId(row, entry.phaseId);
+          const score = (entry.state === "review" && entry.managerId === agentId ? 4 : 0) +
+            (entry.id === active?.id && handler === agentId ? 2 : 0) +
+            (entry.id === active?.id ? 1 : 0);
+          const prev = byPhase.get(entry.phaseId);
+          if (!prev || score >= prev.score) byPhase.set(entry.phaseId, { entry, score });
+        }
+        for (const { entry } of byPhase.values()) {
+          items.push({
+            updatedAt: row.updatedAt || 0,
+            item: {
+              id: row.id, priority: row.priority ?? null, phaseId: entry.phaseId, handoffId: entry.id,
+              assigneeId: row.phases.find(p => p.id === entry.phaseId)?.assigneeId,
+              handlingAgentId: handlingAgentId(row, entry.phaseId),
+              reviewerId: entry.state === "review" ? entry.managerId : null,
+              managerId: entry.managerId, workerId: entry.workerId, state: entry.state, delivery: entry.delivery?.state,
+            },
+          });
+        }
+      } else if ((row.delegations || []).some(entry => !["accepted", "recalled"].includes(entry.state) && [entry.managerId, entry.workerId].includes(agentId))) {
+        const entry = activeDelegation(row);
+        items.push({
+          updatedAt: row.updatedAt || 0,
+          item: {
+            id: row.id, priority: row.priority ?? null, assigneeId: row.assigneeId,
+            handlingAgentId: handlingAgentId(row),
+            reviewerId: entry.state === "review" ? entry.managerId : null,
+            managerId: entry.managerId, workerId: entry.workerId, state: entry.state, delivery: entry.delivery?.state,
+          },
+        });
+      }
+    }
+    return items.sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 20).map(entry => entry.item);
   }
   assertCanArchiveAgent(agentId) {
     if (this.delegated(agentId).length) throw new Error("Review or recall this agent's open delegations before archiving the conversation");

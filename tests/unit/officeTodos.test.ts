@@ -924,3 +924,150 @@ describe("T1076 create phase id rejection, phase revision drift tolerance, and s
     expect(submittedAfterReopen.phases[0].status).toBe("review");
   });
 });
+
+describe("T1476 Phase 1: Option A single-card closure, multi-phase startDeliveredPhase, permissions & deduplicated delegatedTasks", () => {
+  const CEO_ID = "00000000-0000-4000-8000-000000000001";
+
+  it("preserves preset acceptanceManagerId on coordinator delegation, prevents silent closure by non-acceptanceManager, and supports direct acceptance review", () => {
+    const f = fixture();
+    f.agents.push({ id: "coord", name: "Coord", projectId: "alpha" }, { id: "outsider", name: "Outsider", projectId: "beta" });
+    // Case A: Option A — preset acceptanceManagerId ("alice"), coordinator delegates to "bob"
+    const task = f.create({
+      executionMode: "phases", actorId: "alice", ownerId: "alice",
+      phases: [{ title: "Deliver", assigneeId: "coord", acceptanceManagerId: "alice" }],
+    });
+    const phaseId = task.phases[0].id;
+    const delegated = f.change(task.id, "delegate", { actorId: "coord", phaseId, assigneeId: "bob", instructions: "Implement" });
+    expect(delegated.phases[0].acceptanceManagerId).toBe("alice");
+    const handoffId = delegated.phases[0].handoffId;
+
+    // Worker submits -> review
+    f.change(task.id, "submit", { actorId: "bob", phaseId, handoffId, report: "Worker raw report" });
+    // Unrelated agent cannot review
+    expect(() => f.change(task.id, "review", { actorId: "outsider", phaseId, handoffId, accept: true, notes: "No" })).toThrow(/delegating manager/);
+
+    // Coordinator accepts worker handoff -> must NOT complete phase or close/archive card
+    const coordAccepted = f.change(task.id, "review", { actorId: "coord", phaseId, handoffId, accept: true, notes: "Coord pre-check ok" });
+    expect(coordAccepted.status).not.toBe("done");
+    expect(coordAccepted.archived).toBe(false);
+    expect(coordAccepted.phases[0].completedAt).toBeNull();
+    expect(coordAccepted.phases[0].status).toBe("paused");
+    expect(coordAccepted.phases[0].assigneeId).toBe("coord");
+    expect(coordAccepted.phases[0].acceptanceManagerId).toBe("alice");
+
+    // Coordinator can now submit directly to preset acceptanceManagerId ("alice")
+    const resubmitted = f.change(task.id, "submit", { actorId: "coord", phaseId, report: "Ready for manager acceptance" });
+    expect(resubmitted.phases[0].status).toBe("review");
+    const finalClosed = f.change(task.id, "review", { actorId: "alice", phaseId, handoffId: resubmitted.phases[0].handoffId, accept: true, notes: "Final accepted" });
+    expect(finalClosed.status).toBe("done");
+    expect(finalClosed.archived).toBe(true);
+
+    // Case B: Nested delegation (alice -> coord -> bob) where acceptanceManagerId ("alice") directly reviews bob's submission
+    const nested = f.create({
+      executionMode: "phases", actorId: "alice", ownerId: "alice",
+      phases: [{ title: "Nested", assigneeId: "coord", acceptanceManagerId: "alice" }],
+    });
+    const np = nested.phases[0].id;
+    f.change(nested.id, "delegate", { actorId: "alice", phaseId: np, assigneeId: "coord", instructions: "Coordinate" });
+    const sub = f.change(nested.id, "delegate", { actorId: "coord", phaseId: np, assigneeId: "bob", instructions: "Execute" });
+    const subId = sub.phases[0].handoffId;
+    f.change(nested.id, "submit", { actorId: "bob", phaseId: np, handoffId: subId, report: "Nested worker evidence" });
+    const directAccepted = f.change(nested.id, "review", { actorId: "alice", phaseId: np, handoffId: subId, accept: true, notes: "Direct manager acceptance" });
+    expect(directAccepted.status).toBe("done");
+    expect(directAccepted.archived).toBe(true);
+    expect(directAccepted.phases[0].status).toBe("done");
+    expect(directAccepted.delegations.every((d: { state: string }) => d.state === "accepted")).toBe(true);
+  });
+
+  it("tolerates cross-phase revision drift in startDeliveredPhase while still guarding phase state and handoff identity", () => {
+    const f = fixture();
+    const task = f.create({
+      executionMode: "phases", actorId: "alice", ownerId: "alice",
+      phases: [{ title: "P1", assigneeId: "alice" }, { title: "P2", assigneeId: "bob" }],
+    });
+    const p1 = task.phases[0].id, p2 = task.phases[1].id;
+    const delegated = f.change(task.id, "delegate", { actorId: "alice", phaseId: p2, assigneeId: "bob", instructions: "Do P2" });
+    const handoffId = delegated.phases[1].handoffId;
+    const deliveryId = f.todos.raw(task.id).delegations.find((d: { id: string }) => d.id === handoffId).delivery.requestId;
+    const noticeRevision = delegated.revision;
+    f.todos.delivery(task.id, deliveryId, "sent");
+
+    // Concurrent write on sibling phase P1 bumps whole-card revision
+    f.change(task.id, "start", { actorId: "alice", phaseId: p1 });
+    expect(f.todos.raw(task.id).revision).toBeGreaterThan(noticeRevision);
+
+    f.todos.activeTurn = (id: string) => id === "bob" ? "turn-bob-1" : null;
+    const member = {
+      id: deliveryId, taskId: task.id, phaseId: p2, handoffId, recipient: "bob",
+      context: { role: "worker", handoffState: "working", notice: { revision: noticeRevision } },
+    };
+    const started = f.todos.startDeliveredPhase(member, "turn-bob-1");
+    expect(started?.todo.phases[1].status).toBe("running");
+    expect(started?.todo.phases[1].activity?.turnId).toBe("turn-bob-1");
+
+    // Negative: calling again when phase is already running (not queued) is a no-op
+    expect(f.todos.startDeliveredPhase(member, "turn-bob-1")).toBeUndefined();
+  });
+
+  it("hardens phase-mode edit, ownerId/departmentId mutations, and archive/restore permissions while preserving UI (no actorId) and CEO access", () => {
+    const f = fixture();
+    f.agents.push({ id: CEO_ID, name: "CEO", projectId: "alpha" }, { id: "outsider", name: "Outsider", projectId: "beta" });
+    const task = f.create({
+      executionMode: "phases", actorId: "alice", ownerId: "alice", departmentId: "alpha",
+      phases: [{ title: "P1", assigneeId: "bob", acceptanceManagerId: "alice" }],
+    });
+
+    // Unrelated agent cannot edit, archive, or restore
+    expect(() => f.change(task.id, "edit", { actorId: "outsider", documentation: "Tamper" })).toThrow(/Owner, CEO or an assigned phase participant/);
+    expect(() => f.change(task.id, "archive", { actorId: "outsider" })).toThrow(/Owner or CEO/);
+
+    // Phase participant ("bob") can edit docs, but CANNOT tamper with ownerId or departmentId or archive
+    expect(f.change(task.id, "edit", { actorId: "bob", documentation: "Worker doc update" }).documentation).toBe("Worker doc update");
+    expect(() => f.change(task.id, "edit", { actorId: "bob", ownerId: "bob" })).toThrow(/Owner or CEO can change the task owner/);
+    expect(() => f.change(task.id, "edit", { actorId: "bob", departmentId: "beta" })).toThrow(/Owner or CEO can change the task department/);
+    expect(() => f.change(task.id, "archive", { actorId: "bob" })).toThrow(/Owner or CEO/);
+
+    // CEO can change departmentId, archive, and restore
+    expect(f.change(task.id, "edit", { actorId: CEO_ID, departmentId: "beta" }).departmentId).toBe("beta");
+    expect(f.change(task.id, "archive", { actorId: CEO_ID }).archived).toBe(true);
+    expect(() => f.change(task.id, "restore", { actorId: "bob" })).toThrow(/Owner or CEO/);
+    expect(f.change(task.id, "restore", { actorId: CEO_ID }).archived).toBe(false);
+
+    // Owner and UI (no actorId) retain full access
+    expect(f.change(task.id, "edit", { actorId: "alice", ownerId: "alice", departmentId: "alpha" }).departmentId).toBe("alpha");
+    expect(f.change(task.id, "archive").archived).toBe(true);
+    expect(f.change(task.id, "restore").archived).toBe(false);
+  });
+
+  it("deduplicates delegatedTasks by (taskId, phaseId) preferring reviewer/handler and sorts descending by updatedAt capped at 20", () => {
+    const f = fixture();
+    f.agents.push({ id: "coord", name: "Coord", projectId: "alpha" });
+    const nested = f.create({
+      executionMode: "phases", actorId: "alice", ownerId: "alice",
+      phases: [{ title: "Shared", assigneeId: "coord", acceptanceManagerId: "alice" }],
+    });
+    const phaseId = nested.phases[0].id;
+    f.change(nested.id, "delegate", { actorId: "alice", phaseId, assigneeId: "coord", instructions: "Top" });
+    const sub = f.change(nested.id, "delegate", { actorId: "coord", phaseId, assigneeId: "bob", instructions: "Sub" });
+    const subId = sub.phases[0].handoffId;
+    f.change(nested.id, "submit", { actorId: "bob", phaseId, handoffId: subId, report: "Done" });
+
+    // Coord appears in both alice->coord (working) and coord->bob (review); must dedupe to the review record
+    const coordList = f.todos.delegated("coord");
+    expect(coordList).toHaveLength(1);
+    expect(coordList[0]).toMatchObject({ id: nested.id, phaseId, handoffId: subId, state: "review", reviewerId: "coord" });
+
+    // Create 22 more delegated tasks with increasing timestamps -> sorted desc and capped at 20
+    const createdIds: string[] = [];
+    for (let i = 0; i < 22; i++) {
+      f.advance(10);
+      const t = f.create({ executionMode: "phases", actorId: "alice", ownerId: "alice", phases: [{ title: `T${i}`, assigneeId: "alice" }] });
+      f.change(t.id, "delegate", { actorId: "alice", phaseId: t.phases[0].id, assigneeId: "bob", instructions: `Work ${i}` });
+      createdIds.push(t.id);
+    }
+    const bobList = f.todos.delegated("bob");
+    expect(bobList).toHaveLength(20);
+    expect(bobList[0].id).toBe(createdIds.at(-1));
+    expect(bobList[19].id).toBe(createdIds[2]);
+  });
+});

@@ -143,7 +143,7 @@ tools.push({ name: "department_assets", description: "Read department assets.", 
   actorId: properties.actorId, departmentId: { type: "string" }, assetId: { type: "string" }, kind: { type: "string", enum: ["guideline", "workflow", "tool"] }, query: { type: "string" }, offset: { type: "integer" }, limit: { type: "integer", maximum: 25 },
 }, required: ["actorId", "departmentId"] } });
 tools.push({ name: "company_tools", description: "Read company tools.", annotations: { readOnlyHint: true }, inputSchema: { type: "object", properties: { actorId: properties.actorId, assetId: { type: "string" }, query: { type: "string" }, offset: { type: "integer" }, limit: { type: "integer", maximum: 25 } }, required: ["actorId"] } });
-const recipientId = { type: "string", description: "Peer Office session ID: directReports/managers .id, phase assigneeId or delegation workerId/managerId. Never task/phase/handoff/native ID." };
+const recipientId = { type: "string", description: "Office session ID: directReports/managers/departments[].coordinators[].id, assigneeId/workerId/managerId (no task/phase/handoff/native ID)." };
 tools.push({ name: "session_progress", description: "Read recent public updates on request.", annotations: { readOnlyHint: true },
   inputSchema: { type: "object", properties: { actorId: properties.actorId, threadId: recipientId }, required: ["actorId", "threadId"] } });
 tools.push({ name: "session_send", description: "Steer existing work or resolve missing input. Shared token does not authenticate an individual.", annotations: { readOnlyHint: false }, inputSchema: { type: "object", properties: {
@@ -489,12 +489,13 @@ function compactDeliveryStatus(result) {
   return out;
 }
 
-const DEFAULT_DOC_MAX_CHARS = 2000;
+const DEFAULT_DOC_MAX_CHARS = TASK_FIELD_LIMITS.documentation;
 const DEFAULT_FIELD_MAX_CHARS = 2000;
-const HISTORY_DOC_MAX_CHARS = 3000;
+const HISTORY_DOC_MAX_CHARS = TASK_FIELD_LIMITS.documentation;
 const HISTORY_FIELD_MAX_CHARS = 1000;
 const HISTORY_MAX_EVENTS = 15;
 const HISTORY_MAX_DELEGATIONS = 8;
+const PHASE_RECENT_CLOSED_DELEGATIONS = 4;
 
 function clipText(value, maxChars) {
   return `${value.slice(0, maxChars)}…`;
@@ -656,18 +657,30 @@ function modelResult(name, args, result) {
         });
       }
     }
-    // Keep full details for active delegations; collapse closed (accepted/recalled)
-    // delegations to a count unless includeHistory is requested.
+    // Keep full details for active delegations; when an explicit phaseId is
+    // requested, also retain up to the 4 most recent closed delegations (with
+    // original worker reports) so acceptance managers can inspect prior work.
     if (Array.isArray(todo.delegations)) {
       const scoped = targetPhaseId ? todo.delegations.filter(e => e && e.phaseId === targetPhaseId) : todo.delegations;
-      const active = [];
-      let closedCount = 0;
-      for (const entry of scoped) {
-        if (entry && (entry.state === "accepted" || entry.state === "recalled")) closedCount += 1;
-        else active.push(boundDelegation(entry, todo, targetPhaseId ? properties.report.maxLength : DEFAULT_FIELD_MAX_CHARS));
+      const isClosed = entry => Boolean(entry && (entry.state === "accepted" || entry.state === "recalled"));
+      if (targetPhaseId) {
+        const closed = scoped.filter(isClosed);
+        const keptClosed = new Set(closed.slice(-PHASE_RECENT_CLOSED_DELEGATIONS));
+        const omittedClosed = closed.length - keptClosed.size;
+        details.delegations = scoped
+          .filter(entry => !isClosed(entry) || keptClosed.has(entry))
+          .map(entry => boundDelegation(entry, todo, properties.report.maxLength));
+        if (omittedClosed > 0) details.closedDelegations = omittedClosed;
+      } else {
+        const active = [];
+        let closedCount = 0;
+        for (const entry of scoped) {
+          if (isClosed(entry)) closedCount += 1;
+          else active.push(boundDelegation(entry, todo, DEFAULT_FIELD_MAX_CHARS));
+        }
+        details.delegations = active;
+        if (closedCount > 0) details.closedDelegations = closedCount;
       }
-      details.delegations = active;
-      if (closedCount > 0) details.closedDelegations = closedCount;
     }
     return { ...result, todo: details };
   }

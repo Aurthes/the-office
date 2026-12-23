@@ -523,3 +523,29 @@ it("rejects stale reports without consuming their ID and delivers a corrected re
   await f.runtime.review(review);
   expect(f.send.mock.calls).toHaveLength(sent + 1);
 });
+
+it("serializes concurrent delegate() calls via inflight lock even when deliveryCoordinator is wired and always releases on failure", async () => {
+  let releaseCanSend: (ok: boolean) => void = () => {};
+  const canSendGate = new Promise<boolean>(resolve => { releaseCanSend = resolve; });
+  const canSend = vi.fn().mockImplementationOnce(() => canSendGate).mockResolvedValue(true);
+  const f = await fixture();
+  f.runtime.canSend = canSend;
+  f.runtime.deliveryCoordinator = { notify: vi.fn(), flush: vi.fn() };
+  const t1 = f.create(), t2 = f.create();
+
+  const first = f.runtime.delegate(f.input(t1.id, f.manager, { assigneeId: f.worker, instructions: "First" }));
+  expect(f.runtime.inflight.has(f.worker)).toBe(true);
+  // Concurrent second delegation to same worker while first awaits canSend must be rejected immediately
+  await expect(f.runtime.delegate(f.input(t2.id, f.manager, { assigneeId: f.worker, instructions: "Second" }))).rejects.toThrow(/busy or waiting/);
+
+  releaseCanSend(false);
+  await expect(first).rejects.toThrow(/busy or waiting/);
+  // Lock is released in finally even when canSend resolves false
+  expect(f.runtime.inflight.has(f.worker)).toBe(false);
+
+  // Subsequent delegation succeeds and releases lock after deliveryCoordinator.notify
+  const ok = await f.runtime.delegate(f.input(t2.id, f.manager, { assigneeId: f.worker, instructions: "Retry" }));
+  expect(ok.todo.id).toBe(t2.id);
+  expect(f.runtime.inflight.has(f.worker)).toBe(false);
+  expect(f.runtime.deliveryCoordinator.notify).toHaveBeenCalledWith(f.worker);
+});

@@ -44,18 +44,21 @@ class OfficeDelegation {
     if (isPhaseTask(row)) { if (!row.ownerId) throw new Error("Assign an Owner before starting work"); if (!row.phases.some(p => p.id === input.phaseId)) throw new Error("Choose an explicit task phase"); this.todos.assertPhaseAvailable(input.assigneeId, row.id, input.phaseId); }
     // Definitive preflight refusals must not consume the retry ID. Once dispatch
     // begins, the existing durable operation guard prevents uncertain replay.
-    if (!Object.hasOwn(this.store.data.requests, input.requestId || "")) {
-      this.company.assertDelegate(manager, input.assigneeId);
-      if (this.inflight.has(input.assigneeId) || !await this.canSend(input.assigneeId)) throw new Error("This employee is busy or waiting for input; no work was delegated");
+    this.company.assertDelegate(manager, input.assigneeId);
+    if (this.inflight.has(input.assigneeId)) throw new Error("This employee is busy or waiting for input; no work was delegated");
+    this.inflight.add(input.assigneeId);
+    try {
+      if (!await this.canSend(input.assigneeId)) throw new Error("This employee is busy or waiting for input; no work was delegated");
+      return await this.onceForChange(input, async () => {
+        // Recheck that both conversations still exist after asynchronous readiness checks.
+        this.company.assertDelegate(manager, input.assigneeId);
+        const result = this.todos.change(input, "delegate", { postReservation: true });
+        await this.deliver(result.todo.id, isPhaseTask(result.todo) ? input.phaseId : undefined, { inflightHeld: true });
+        return this.todos.get({ id: result.todo.id });
+      }, "delegate");
+    } finally {
+      this.inflight.delete(input.assigneeId);
     }
-    return this.onceForChange(input, async () => {
-      if (this.inflight.has(input.assigneeId)) throw new Error("This employee is receiving another task; refresh before delegating");
-      // Recheck that both conversations still exist after asynchronous readiness checks.
-      this.company.assertDelegate(manager, input.assigneeId);
-      const result = this.todos.change(input, "delegate", { postReservation: true });
-      await this.deliver(result.todo.id, isPhaseTask(result.todo) ? input.phaseId : undefined);
-      return this.todos.get({ id: result.todo.id });
-    }, "delegate");
   }
   async onceForChange(input, change, action) {
     // Reject stale requests before reserving an ID. Known IDs must reach
@@ -111,16 +114,17 @@ class OfficeDelegation {
       return { ...source, hash: hash({ message: source.message, context: stableContext, handoffId: entry.id, sender: source.sender, urgency: source.urgency, urgentReason: source.urgentReason, ...(source.refreshIntent ? { refreshIntent: source.refreshIntent } : {}) }) };
     }));
   }
-  async deliver(id, phaseId) {
+  async deliver(id, phaseId, { inflightHeld = false } = {}) {
     if (this.deliveryCoordinator) {
       const source = this.deliverySources().find(row => row.taskId === id && row.phaseId === phaseId);
       if (source) this.deliveryCoordinator.notify(source.recipient);
       return;
     }
     const row = this.todos.raw(id), entry = activeDelegation(row, phaseId), delivery = entry?.delivery;
-    if (!delivery || delivery.state !== "pending" || row.archived || row.status === "done" || this.stopping() || this.inflight.has(delivery.recipientId)) return;
+    const owned = !inflightHeld;
+    if (!delivery || delivery.state !== "pending" || row.archived || row.status === "done" || this.stopping() || (owned && this.inflight.has(delivery.recipientId))) return;
     const recipient = delivery.recipientId, requestId = delivery.requestId;
-    this.inflight.add(recipient);
+    if (owned) this.inflight.add(recipient);
     try {
       if (!await this.canSend(recipient) || this.stopping()) return;
       const current = this.todos.raw(id), currentEntry = activeDelegation(current, phaseId);
@@ -142,7 +146,7 @@ class OfficeDelegation {
         this.todos.delivery(id, requestId, "uncertain", error.message);
         this.pauseAttempt(id, phaseId, recipient, requestId, "dispatch outcome uncertain");
       }
-    } finally { this.inflight.delete(recipient); }
+    } finally { if (owned) this.inflight.delete(recipient); }
   }
   pauseAttempt(id, phaseId, recipient, requestId, reason) {
     const row = this.todos.raw(id);
