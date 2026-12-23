@@ -49,7 +49,7 @@ function validateEscalationInput(input) {
   };
 }
 
-function resolveEscalationManager(store, company, actorId, managerId) {
+function resolveEscalationManager(store, company, actorId, managerId, options = {}) {
   let sender;
   try {
     sender = store.get(actorId);
@@ -71,22 +71,35 @@ function resolveEscalationManager(store, company, actorId, managerId) {
     }
   }
 
+  const allowedTaskManagerIds = Array.isArray(options?.allowedTaskManagerIds) ? options.allowedTaskManagerIds : [];
+  if (managerId !== undefined) {
+    const matched = activeManagers.find(m => m.id === managerId);
+    if (matched) return { sender, recipient: matched };
+    if (allowedTaskManagerIds.includes(managerId)) {
+      try {
+        const row = store.get(managerId);
+        if (row && !row.archived) {
+          return { sender, recipient: { id: row.id, name: row.name || row.id } };
+        }
+      } catch {
+        // Inactive or archived task manager is not eligible.
+      }
+    }
+    if (activeManagers.length === 0) {
+      throw escalationError("OFFICE_ESCALATION_NO_MANAGER", "No active direct manager is available for escalation.");
+    }
+    const formatChoices = () => activeManagers.map(m => `${m.name} (${m.id})`).join(", ");
+    throw escalationError(
+      "OFFICE_ESCALATION_NOT_DIRECT_MANAGER",
+      `managerId must be one of your active direct managers: ${formatChoices()}.`,
+    );
+  }
+
   if (activeManagers.length === 0) {
     throw escalationError("OFFICE_ESCALATION_NO_MANAGER", "No active direct manager is available for escalation.");
   }
 
   const formatChoices = () => activeManagers.map(m => `${m.name} (${m.id})`).join(", ");
-
-  if (managerId !== undefined) {
-    const matched = activeManagers.find(m => m.id === managerId);
-    if (!matched) {
-      throw escalationError(
-        "OFFICE_ESCALATION_NOT_DIRECT_MANAGER",
-        `managerId must be one of your active direct managers: ${formatChoices()}.`,
-      );
-    }
-    return { sender, recipient: matched };
-  }
 
   if (activeManagers.length > 1) {
     throw escalationError(
@@ -98,9 +111,11 @@ function resolveEscalationManager(store, company, actorId, managerId) {
   return { sender, recipient: activeManagers[0] };
 }
 
-function formatEscalationMessage({ sender, reason, summary, details, task = null, phaseId = undefined }) {
+function formatEscalationMessage({ sender, senderDepartment = undefined, reason, summary, details, task = null, phaseId = undefined }) {
   const safeName = escapeMarkdownInline(sender?.name || sender?.id || "Sender not recorded").slice(0, 120);
-  const parts = [`**[Escalation · ${reason}] From agent: ${safeName}**`];
+  const safeDept = typeof senderDepartment === "string" ? escapeMarkdownInline(senderDepartment).slice(0, 80) : "";
+  const senderLabel = safeDept ? `${safeName} (${safeDept})` : safeName;
+  const parts = [`**[Escalation · ${reason}] From agent: ${senderLabel}**`];
   if (task && task.id) {
     const label = escapeMarkdownInline([task.code, task.title].filter(Boolean).join(" · ") || task.id);
     parts.push(`[${label}](task://${task.id})${phaseId ? ` (phase: ${escapeMarkdownInline(phaseId)})` : ""}`);

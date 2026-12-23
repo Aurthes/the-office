@@ -211,7 +211,18 @@ class CodexOfficeStore {
     const previous = this.data.requests[id];
     if (previous) { if (previous.hash !== hash && previous.hash !== rawInput) throw new Error("Operation ID conflict"); if (previous.result) return Promise.resolve(previous.result); throw new Error("This operation was submitted; check the result before retrying"); }
     this.data.requests[id] = { hash }; this.saveRequests();
-    return Promise.resolve().then(action).then(result => { this.data.requests[id].result = result; const keys = Object.keys(this.data.requests); for (const key of keys.slice(0, Math.max(0, keys.length - 128))) delete this.data.requests[key]; this.saveRequests(); this.save(); return result; });
+    return Promise.resolve().then(action).then(result => {
+      this.data.requests[id].result = result;
+      const keys = Object.keys(this.data.requests);
+      for (const key of keys.slice(0, Math.max(0, keys.length - 128))) delete this.data.requests[key];
+      this.saveRequests(); this.save(); return result;
+    }, error => {
+      if (this.data.requests[id] && !Object.hasOwn(this.data.requests[id], "result")) {
+        delete this.data.requests[id];
+        this.saveRequests();
+      }
+      throw error;
+    });
   }
   folders(input) {
     const values = input.rootPaths ?? (input.workspace ? [input.workspace] : null);
@@ -225,13 +236,17 @@ class CodexOfficeStore {
     const name = this.name(input.name), rootPaths = this.folders(input);
     return this.once(input, () => {
       const project = this.project(input.projectId), replacements = input.workspaces || {};
-      const affected = this.data.sessions.filter(row => !row.archived && row.projectId === project.id && !rootPaths.includes(row.workspace));
+      const normalizeDir = value => { try { return this.directory(value); } catch { return value; } };
+      const affected = this.data.sessions.filter(row => !row.archived && row.projectId === project.id && !rootPaths.includes(normalizeDir(row.workspace)));
+      const normalizedReplacements = {};
       for (const row of affected) {
         if (row.status === "running" || this.starting.has(row.id) || this.isBusy(row.id)) throw new Error("Stop affected tasks and terminals before changing their working folders");
-        if (!rootPaths.includes(replacements[row.id])) throw new Error("Choose a replacement working folder for every affected chat");
+        const replacement = replacements[row.id] ? (() => { try { return this.directory(replacements[row.id]); } catch { return null; } })() : null;
+        if (!replacement || !rootPaths.includes(replacement)) throw new Error("Choose a replacement working folder for every affected chat");
+        normalizedReplacements[row.id] = replacement;
       }
       project.name = name; project.rootPaths = rootPaths;
-      for (const row of affected) row.workspace = replacements[row.id];
+      for (const row of affected) row.workspace = normalizedReplacements[row.id];
       return { project };
     });
   }
@@ -501,7 +516,7 @@ class CodexOfficeStore {
   overrides(id) {
     const row = this.get(id), access = ACCESS[row.settings.accessMode];
     const pair = this.data.codexDefaults ? this.modelSettings(row).current : row.settings;
-    return { cwd: row.workspace, serviceTier: serviceTier(pair), ...(pair.model ? { model: pair.model } : {}), ...(pair.effort ? { effort: pair.effort } : {}), approvalPolicy: access.approvalPolicy,
+    return { cwd: this.directory(row.workspace), serviceTier: serviceTier(pair), ...(pair.model ? { model: pair.model } : {}), ...(pair.effort ? { effort: pair.effort } : {}), approvalPolicy: access.approvalPolicy,
       sandboxPolicy: { type: access.policy, ...(access.policy === "workspaceWrite" ? { writableRoots: this.sessionFolders(row), networkAccess: false } : access.policy === "readOnly" ? { networkAccess: false } : {}) } };
   }
   emptyContext(row) { const current = this.current(row.id); return { ...current, cwd: row.workspace, thread: { id: row.id }, reasoningEffort: current.effort }; }

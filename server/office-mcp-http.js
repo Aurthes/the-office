@@ -1,6 +1,6 @@
 "use strict";
 
-const { handle: defaultHandleFrame } = require("./office-todo-mcp");
+const { handle: defaultHandleFrame, canonicalToolName } = require("./office-todo-mcp");
 const { filterMcpToolsForRole } = require("./office-mcp-role-scope");
 const { bytes, digest, component } = require("./office-management-measurements");
 
@@ -143,7 +143,32 @@ function createOfficeMcpHttpHandler({
     }
 
     try {
-      const shouldScopeList = frame.method === "tools/list" && (typeof resolveCompany === "function" || typeof filterTools === "function");
+      const hasRoleScope = typeof resolveCompany === "function" || typeof filterTools === "function";
+      const applyRoleFilter = (tools, company) => (
+        typeof filterTools === "function"
+          ? filterTools(tools, { company, actorId: actor, env })
+          : filterMcpToolsForRole(tools, { company, actorId: actor, env })
+      );
+      if (frame.method === "tools/call" && hasRoleScope) {
+        const rawToolName = frame.params?.name;
+        if (typeof rawToolName === "string" && rawToolName.trim()) {
+          const company = safeResolveCompany(resolveCompany, actor);
+          const resolvedName = canonicalToolName(rawToolName);
+          const namesToCheck = resolvedName && resolvedName !== rawToolName ? [rawToolName, resolvedName] : [rawToolName];
+          const allowed = namesToCheck.every(name => applyRoleFilter([{ name }], company).length > 0);
+          if (!allowed) {
+            return writeJson(res, 200, {
+              jsonrpc: "2.0",
+              id: frame.id,
+              result: {
+                isError: true,
+                content: [{ type: "text", text: `Tool '${rawToolName}' is not permitted for your role` }],
+              },
+            });
+          }
+        }
+      }
+      const shouldScopeList = frame.method === "tools/list" && hasRoleScope;
       const rawResult = await handleFrame(frame, {
         call: (method, params) => dispatch(actor, credential, method, params),
         verify: null,
@@ -153,9 +178,7 @@ function createOfficeMcpHttpHandler({
       let result = rawResult;
       if (shouldScopeList && rawResult && Array.isArray(rawResult.tools)) {
         const company = safeResolveCompany(resolveCompany, actor);
-        const filteredTools = typeof filterTools === "function"
-          ? filterTools(rawResult.tools, { company, actorId: actor, env })
-          : filterMcpToolsForRole(rawResult.tools, { company, actorId: actor, env });
+        const filteredTools = applyRoleFilter(rawResult.tools, company);
         result = { ...rawResult, tools: filteredTools };
         recordCatalog(meter, filteredTools);
       }

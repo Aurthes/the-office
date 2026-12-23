@@ -10,7 +10,9 @@ const { WebSocketServer, WebSocket } = require("ws");
 const { BackendReservation, backendBlockers, reserveBackend, verifyBackend } = require("./codex-backend-state");
 const { OfficeNotifications } = require("./office-notifications");
 const { HEADER: PUSH_IDENTITY_HEADER } = require("./office-push-identity");
-const { isDepartmentManager } = require("../src/lib/office/organization-structure");
+const { isDepartmentManager, isCoordinator } = require("../src/lib/office/organization-structure");
+const { organizationDepartments } = require("../src/lib/office/department-structure");
+const { ceo: CEO_ID } = require("../src/lib/office/identities.json");
 const { CodexOfficeAccount } = require("./codex-office-account");
 const { modelChoices } = require("./codex-session-settings");
 const { CodexOfficeStore } = require("./codex-office-store");
@@ -43,7 +45,7 @@ const { consumeOpenAiResetCredit } = require("./ai-center-openai");
 const { questionReplyMessage } = require("./codex-session-questions");
 const { checkAddress, actorError } = require("./office-address");
 const { validateEscalationInput, resolveEscalationManager, formatEscalationMessage, escalationError } = require("./office-escalation");
-const { OfficeTodos, activeDelegation, handlingAgentId, isPhaseTask, isTaskMetadataEdit } = require("./office-todos");
+const { OfficeTodos, activeDelegation, handlingAgentId, isPhaseTask, isTaskMetadataEdit, taskOwnerId } = require("./office-todos");
 const { OfficeSchedules } = require("./office-schedules");
 const { CodexSessionComposer } = require("./codex-session-composer");
 const { CodexMessageSearch } = require("./codex-message-search");
@@ -241,7 +243,7 @@ function publishRuntimeFact(fact) {
       todos?.finishTurn(fact.threadId, fact.status || "completed", fact.turnId);
       setImmediate(() => {
         bufferRefresh?.terminal(fact.threadId, { id: fact.turnId, status: fact.status });
-        if (runtime.capabilities(fact.threadId).queueWhenIdle) delivery.notify(fact.threadId);
+        if (delivery && (runtime.capabilities(fact.threadId).queueWhenIdle || delivery.pending(fact.threadId).length > 0)) delivery.notify(fact.threadId);
         void idlePreclean?.onTurnEnded(fact.threadId);
       });
       break;
@@ -512,12 +514,49 @@ async function reconcileUserSends(id) {
   return { complete: false };
 }
 async function account(options) { if (!native?.ready) return { loggedIn: false, requiresAuth: false, available: false }; const status = await accountContext.read(options); return { loggedIn: Boolean(status.account) || status.requiresOpenaiAuth === false, email: status.account?.email || null, requiresAuth: status.requiresOpenaiAuth !== false, loginFlow: process.env.CLAW3D_OFFICE_DESKTOP === "1" ? "browser" : "device", login }; }
-// Preserve existing UI/service callers without actors. Office MCP uses the
-// existing explicit actor convention, with no new target or department ACL.
-function scheduleInput(p) {
+// Preserve existing UI/service callers without actors. When an agent calls
+// schedule_* with actorId, enforce own-session or CEO/department-Head scope.
+function assertScheduleTargetAllowed(actorId, targetThreadId) {
+  if (!targetThreadId || targetThreadId === actorId) return;
+  const people = company.organization();
+  const actor = people.find(row => row.id === actorId);
+  if (!actor) throw new Error("Choose an existing Office actor");
+  const isCeo = actor.id === CEO_ID || /^ceo$/i.test(String(actor.title || "").trim());
+  if (isCeo) return;
+  const target = people.find(row => row.id === targetThreadId);
+  if (target && (target.id === CEO_ID || /^ceo$/i.test(String(target.title || "").trim()))) {
+    throw new Error("Only the CEO can manage scheduled tasks for the CEO");
+  }
+  const directory = organizationDepartments(store.projects(), people, company.descriptions);
+  const headedDepartments = isCoordinator(actor)
+    ? []
+    : directory.filter(department => department.heads.some(head => head.id === actor.id));
+  if (!headedDepartments.length) {
+    throw new Error("Agents can only manage their own scheduled tasks");
+  }
+  const inHeadedDepartment = target && headedDepartments.some(department =>
+    department.members.some(member => member.id === target.id),
+  );
+  const isDirectReport = target && Array.isArray(target.reportsTo) && target.reportsTo.includes(actor.id);
+  if (!inHeadedDepartment && !isDirectReport) {
+    throw new Error("Department Heads can only manage scheduled tasks for themselves or members in their own department");
+  }
+}
+function scheduleInput(p, action = "read") {
   if (Object.hasOwn(p, "actorId")) {
     if (typeof p.actorId !== "string" || !p.actorId.trim()) throw new Error("Choose an existing Office actor");
     store.get(p.actorId);
+    if (action === "create") {
+      if (typeof p.threadId === "string" && p.threadId.trim()) assertScheduleTargetAllowed(p.actorId, p.threadId);
+    } else if (action === "update" || action === "delete" || action === "run") {
+      if (typeof p.id === "string" && p.id.trim()) {
+        const existing = schedules.get(p.id);
+        assertScheduleTargetAllowed(p.actorId, existing.threadId);
+      }
+      if (action === "update" && typeof p.threadId === "string" && p.threadId.trim()) {
+        assertScheduleTargetAllowed(p.actorId, p.threadId);
+      }
+    }
   }
   return p;
 }
@@ -878,11 +917,11 @@ const methods = {
     usageOverviewPending.delete(adapter);
     return result;
   }),
-  "schedule.list": p => { scheduleInput(p); return { ...schedules.list(), sessions: store.list().map(({ id, name, project }) => ({ id, name, project })) }; },
-  "schedule.create": p => store.once(p, () => ({ id: schedules.create(scheduleInput(p)).task.id })),
-  "schedule.update": p => store.once(p, () => ({ id: schedules.update(scheduleInput(p)).task.id })),
-  "schedule.delete": p => store.once(p, () => schedules.remove(scheduleInput(p))),
-  "schedule.run": p => store.once(p, () => schedules.runNow(p)),
+  "schedule.list": p => { scheduleInput(p, "read"); return { ...schedules.list(), sessions: store.list().map(({ id, name, project }) => ({ id, name, project })) }; },
+  "schedule.create": p => store.once(p, () => ({ id: schedules.create(scheduleInput(p, "create")).task.id })),
+  "schedule.update": p => store.once(p, () => ({ id: schedules.update(scheduleInput(p, "update")).task.id })),
+  "schedule.delete": p => store.once(p, () => schedules.remove(scheduleInput(p, "delete"))),
+  "schedule.run": p => store.once(p, () => schedules.runNow(scheduleInput(p, "run"))),
   "office.login": async p => {
     const { adapter, guard } = usageScope(p, "codex");
     const status = await account({ refresh: true });
@@ -1041,15 +1080,31 @@ const methods = {
   },
   "session.escalate": async p => {
     const input = validateEscalationInput(p);
-    const { sender, recipient } = resolveEscalationManager(store, company, p.actorId, input.managerId);
-    if (recipient.id === sender.id) throw escalationError("OFFICE_ESCALATION_NOT_DIRECT_MANAGER", "Cannot escalate to yourself.");
-    requireCapability(recipient.id, "queue");
     let task = null;
     if (input.taskId) {
       try { task = todos.raw(input.taskId); } catch { task = null; }
     }
+    const allowedTaskManagerIds = [];
+    if (task) {
+      const ownerId = taskOwnerId(task);
+      if (ownerId) allowedTaskManagerIds.push(ownerId);
+      if (task.ownerId) allowedTaskManagerIds.push(task.ownerId);
+      if (task.acceptanceManagerId) allowedTaskManagerIds.push(task.acceptanceManagerId);
+      if (input.phaseId && Array.isArray(task.phases)) {
+        const phase = task.phases.find(ph => ph.id === input.phaseId);
+        if (phase?.acceptanceManagerId) allowedTaskManagerIds.push(phase.acceptanceManagerId);
+      }
+    }
+    const { sender, recipient } = resolveEscalationManager(store, company, p.actorId, input.managerId, { allowedTaskManagerIds });
+    if (recipient.id === sender.id) throw escalationError("OFFICE_ESCALATION_NOT_DIRECT_MANAGER", "Cannot escalate to yourself.");
+    requireCapability(recipient.id, "queue");
+    let senderDepartment;
+    if (sender.projectId) {
+      try { senderDepartment = store.project(sender.projectId)?.name; } catch { senderDepartment = undefined; }
+    }
     const message = formatEscalationMessage({
       sender: { source: "agent", id: sender.id, name: sender.name },
+      senderDepartment,
       reason: input.reason,
       summary: input.summary,
       details: input.details,
@@ -1083,6 +1138,7 @@ const methods = {
       phaseId: input.phaseId || null,
       managerId: recipient.id,
     });
+    const isNewEscalation = !(delivery.data?.messages?.[p.requestId] || delivery.archive?.get?.("message", p.requestId));
     const receipt = delivery.enqueue({
       requestId: p.requestId,
       urgency: p.urgency,
@@ -1093,6 +1149,64 @@ const methods = {
       sender: { source: "agent", id: sender.id, name: sender.name },
       context,
     });
+    if (isNewEscalation && task) {
+      try {
+        todos.event(
+          task,
+          `Escalated (${input.reason}) to ${recipient.name}: ${input.summary}`,
+          { source: "agent", id: sender.id, name: sender.name },
+          {
+            escalation: {
+              reason: input.reason,
+              summary: input.summary,
+              managerId: recipient.id,
+              managerName: recipient.name,
+              ...(input.phaseId ? { phaseId: input.phaseId } : {}),
+            },
+          },
+        );
+        todos.save(task);
+        todos.changed(task.id);
+      } catch {
+        // Task event logging is best-effort after durable delivery enqueue.
+      }
+      try {
+        const activeEntry = activeDelegation(task, input.phaseId);
+        const coordId = activeEntry?.state === "working" ? activeEntry.managerId : null;
+        if (coordId && coordId !== sender.id && coordId !== recipient.id) {
+          const coordPerson = company.organization().find(person => person.id === coordId);
+          if (coordPerson && isCoordinator(coordPerson)) {
+            const coordRow = store.get(coordId);
+            if (coordRow && !coordRow.archived && runtime.capabilities(coordId).queue) {
+              const rawFyiId = `${p.requestId}:coord-fyi`;
+              const fyiRequestId = rawFyiId.length <= 100
+                ? rawFyiId
+                : `coord-fyi-${crypto.createHash("sha256").update(rawFyiId).digest("hex").slice(0, 48)}`;
+              const taskRef = `[${[task.code, task.title].filter(Boolean).join(" · ") || task.id}](task://${task.id})${input.phaseId ? ` (phase: ${input.phaseId})` : ""}`;
+              const fyiMessage = `**[Escalation FYI · ${input.reason}] From agent: ${sender.name}${senderDepartment ? ` (${senderDepartment})` : ""}**\n\n${taskRef}\n\nEscalated to ${recipient.name}: ${input.summary}`;
+              delivery.enqueue({
+                requestId: fyiRequestId,
+                recipient: coordId,
+                message: fyiMessage,
+                originalMessage: fyiMessage,
+                sender: { source: "agent", id: sender.id, name: sender.name },
+                context: {
+                  escalationFyi: {
+                    reason: input.reason,
+                    summary: input.summary,
+                    taskId: task.id,
+                    ...(input.phaseId ? { phaseId: input.phaseId } : {}),
+                    managerId: recipient.id,
+                  },
+                },
+              });
+            }
+          }
+        }
+      } catch {
+        // Coordinator FYI is best-effort.
+      }
+    }
     return {
       ...receipt,
       recipientId: recipient.id,
