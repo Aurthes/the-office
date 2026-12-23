@@ -50,3 +50,16 @@ it("reloads the creation options after a backend change and a missed event", asy
   await act(async () => gap());
   expect(load).toHaveBeenCalledTimes(3);
 });
+
+it("invokes onRosterUpdated only when roster.updated arrives", async () => {
+  let listener!: (e: { event: string }) => void;
+  const client = { call: vi.fn(), onEvent: vi.fn(handler => { listener = handler; return () => {}; }) };
+  const load = vi.fn(async () => {});
+  const onRosterUpdated = vi.fn();
+  renderHook(() => useCompanyRosterSync(client, true, load, onRosterUpdated));
+  await act(async () => listener({ event: "session.stream" }));
+  await act(async () => listener({ event: "office.runtime.changed" }));
+  expect(onRosterUpdated).not.toHaveBeenCalled();
+  await act(async () => listener({ event: "roster.updated" }));
+  expect(onRosterUpdated).toHaveBeenCalledTimes(1);
+});

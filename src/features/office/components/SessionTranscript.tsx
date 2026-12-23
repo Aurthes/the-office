@@ -4,6 +4,7 @@ import { GitFork } from "lucide-react";
 import type { LiveSessionItem, ReplyContext, WorkActivity } from "./SessionControls";
 import { SessionTaskContext } from "./SessionTaskContext";
 import { SessionMarkdown } from "./SessionMarkdown";
+import { formatEscalationBadgeLabel, parseEscalationHeader } from "./escalationHeader";
 import { useUiText } from "@/lib/i18n/ui-language";
 import { latestProgress } from "@/lib/office/work-progress";
 import { visibleUserText } from "@/lib/text/codex-visible-text";
@@ -217,8 +218,16 @@ export const SessionTranscript = memo(function SessionTranscript({ messages, run
       return <WorkProcess onRunShell={onRunShell} key={`process:${block.group.id}:${working}:${highlight || ""}`} items={block.group.items} isCurrent={working} recoveryStatus={block === blocks.at(-1) ? recoveryStatus : null} activity={working && workActivity?.turnId === activeTurnId ? workActivity : null} defaultOpen={Boolean(highlight)} highlightedMessageId={highlight} />;
     }
     const author = block.message.role === "user" ? t("You") : runtimeLabel || t("Assistant");
-    return <article key={block.message.id} data-message-id={block.message.id} data-search-match={block.message.id === highlightedMessageId || undefined} tabIndex={block.message.id === highlightedMessageId ? -1 : undefined} aria-label={author} className={block.message.role === "user" ? "session-user-message" : "mr-2 rounded-lg border border-slate-500/40 bg-[#242932] px-3 py-2.5 text-slate-100"}>
+    const escalation = block.message.role === "user" ? parseEscalationHeader(visibleUserText(block.message.content)) : null;
+    const escalationLabel = escalation ? formatEscalationBadgeLabel(escalation.reason, t) : null;
+    const articleClassName = block.message.role === "user"
+      ? `session-user-message${escalation ? " rounded-xl border border-amber-400/50 bg-amber-950/25 p-2" : ""}`
+      : "mr-2 rounded-lg border border-slate-500/40 bg-[#242932] px-3 py-2.5 text-slate-100";
+    return <article key={block.message.id} data-message-id={block.message.id} data-escalation={escalation?.reason || undefined} data-search-match={block.message.id === highlightedMessageId || undefined} tabIndex={block.message.id === highlightedMessageId ? -1 : undefined} aria-label={author} className={articleClassName}>
     {block.message.role !== "user" || block.message.source === "voice" ? <div className="mb-1 text-[10px] font-semibold text-slate-300">{author}{block.message.source === "voice" ? ` · ${t("Voice")}` : ""}</div> : null}
+    {escalationLabel && escalation ? <div className="mb-1.5 flex flex-wrap items-center gap-2 text-xs text-white/65">
+      <span className="inline-flex items-center rounded border border-amber-400/60 bg-amber-500/20 px-1.5 py-0.5 font-medium text-amber-200" data-escalation-badge={escalation.reason}>{escalationLabel}</span>
+    </div> : null}
     {block.message.role === "assistant" ? <ReplyTaskLink task={replyTask(block.message.replyContext)} /> : null}
     <MessageBody onRunShell={onRunShell} message={block.message} truncatedLabel={t("This message is long. View the rest in the desktop app.")} />
     <div className="session-message-footer">

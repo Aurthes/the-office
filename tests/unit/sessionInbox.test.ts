@@ -198,7 +198,7 @@ it('renders bilingual escalation badges from context.escalation and escalation h
   messages: [
    { uid: 'esc-decision', message: 'Need sign-off on schema', sender: { source: 'agent', name: 'Maya' }, context: { escalation: { reason: 'decision', summary: 'Schema choice' } }, state: 'pending' },
    { uid: 'esc-blocker', message: '**[Escalation · blocker] From agent: Leo**\n\nSummary: CI blocked\n\nCannot access staging', sender: { source: 'agent', name: 'Leo' }, state: 'pending' },
-   { uid: 'esc-risk', message: '**[Escalation · risk] From agent: Nora**\n\nSummary: Latency risk\n\nP99 rising', sender: { source: 'agent', name: 'Nora' }, state: 'pending' },
+   { uid: 'esc-risk', message: '**[Escalation · risk] From agent: Tessa (Office)**\n\nSummary: Latency risk\n\nP99 rising', sender: { source: 'agent', name: 'Tessa' }, state: 'pending' },
    { uid: 'esc-conflict', message: '**[Escalation · conflict] From agent: Owen**\n\nSummary: Merge conflict\n\nTwo PRs collide', sender: { source: 'agent', name: 'Owen' }, state: 'pending' },
    { uid: 'esc-scope', message: '**[Escalation · scope] From agent: Iris**\n\nSummary: Extra endpoint\n\nOut of phase 1', sender: { source: 'agent', name: 'Iris' }, state: 'pending' },
    { uid: 'normal-agent', message: 'Regular progress update', sender: { source: 'agent', name: 'Maya' }, state: 'pending' },

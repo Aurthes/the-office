@@ -8,8 +8,8 @@ import { resolveAgentAvatarProfile, resolveOfficePreferencePublic } from "@/lib/
 import type { StudioSettingsCoordinator } from "@/lib/studio/coordinator";
 import { mergeDepartmentDescriptions, organizationDepartments, type DepartmentDescriptions } from "@/lib/office/departments";
 
-export function useOfficeOrganization({ roster, names, coordinator, gatewayUrl, enabled }: {
-  roster: CompanyRoster | null; names: ReadonlyMap<string, string>; coordinator: StudioSettingsCoordinator; gatewayUrl: string; enabled: boolean;
+export function useOfficeOrganization({ roster, names, coordinator, gatewayUrl, enabled, refreshVersion = 0 }: {
+  roster: CompanyRoster | null; names: ReadonlyMap<string, string>; coordinator: StudioSettingsCoordinator; gatewayUrl: string; enabled: boolean; refreshVersion?: number;
 }): OrganizationView {
   const [positions, setPositions] = useState<OfficeOrganization>({});
   const [assets, setAssets] = useState<{ scope: string; ready: boolean; error: string; entries: DepartmentAssets; companyTools: CompanyTools }>({ scope: "", ready: false, error: "", entries: {}, companyTools:{} });
@@ -63,14 +63,18 @@ export function useOfficeOrganization({ roster, names, coordinator, gatewayUrl, 
     const visible = () => { if (document.visibilityState === "visible") void load(); };
     void load(); window.addEventListener("focus", visible);
     return () => { stopped = true; window.removeEventListener("focus", visible); };
-  }, [roster, coordinator, gatewayUrl, enabled]);
+  }, [roster, coordinator, gatewayUrl, enabled, refreshVersion]);
   const savePosition = useCallback(async (id: string, position: OfficePosition) => {
     generation.current++;
     if (!roster || !enabled) throw new Error("Connection unavailable. Please reconnect before saving.");
     const settings = await coordinator.loadSettings({ force: true });
     if (!settings) throw new Error("Connection unavailable. Please reconnect before saving.");
     const current = resolveOfficePreferencePublic(settings, gatewayUrl).organization || {};
-    const next = updateOrganizationPosition(current, roster, id, position), patch = organizationPatch(current, next);
+    const next = updateOrganizationPosition(current, roster, id, position);
+    // Guard against lagging client roster wiping a newly recruited member's saved position.
+    const patch = Object.fromEntries(
+      Object.entries(organizationPatch(current, next)).filter((entry): entry is [string, OfficePosition] => entry[1] !== null),
+    );
     if (Object.keys(patch).length) await coordinator.applyPatchNow({ office: { [gatewayUrl]: { organization: patch } } });
     generation.current++; setPositions(next);
   }, [roster, coordinator, gatewayUrl, enabled]);

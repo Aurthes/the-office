@@ -45,6 +45,25 @@ describe("studio settings normalization", () => {
     expect(normalized.gateway?.url).toBe("ws://localhost:18789");
   });
 
+  it("aligns IPv6 loopback and trailing slash gateway keys with office-company", () => {
+    const normalized = normalizeStudioSettings({
+      gateway: { url: "ws://[::1]:18789/", token: "token" },
+      office: {
+        "ws://[::1]:18789/": { title: "Office IPv6" },
+        "ws://localhost:18789/": { title: "Office Localhost" },
+        "ws://example.com:18789/": { title: "Remote" },
+      },
+    });
+
+    expect(normalized.gateway?.url).toBe("ws://localhost:18789");
+    expect(Object.keys(normalized.office).sort()).toEqual([
+      "ws://example.com:18789",
+      "ws://localhost:18789",
+    ]);
+    expect(normalized.office["ws://localhost:18789"]?.title).toBe("Office Localhost");
+    expect(normalized.office["ws://example.com:18789"]?.title).toBe("Remote");
+  });
+
   it("normalizes_dual_mode_preferences", () => {
     const normalized = normalizeStudioSettings({
       focused: {
