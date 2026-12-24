@@ -47,6 +47,7 @@ const { checkAddress, actorError } = require("./office-address");
 const { validateEscalationInput, resolveEscalationManager, formatEscalationMessage, escalationError } = require("./office-escalation");
 const { OfficeTodos, activeDelegation, handlingAgentId, isPhaseTask, isTaskMetadataEdit, taskOwnerId } = require("./office-todos");
 const { OfficeSchedules } = require("./office-schedules");
+const { createHandoffStallGuard } = require("./office-handoff-stall-guard");
 const { CodexSessionComposer } = require("./codex-session-composer");
 const { CodexMessageSearch } = require("./codex-message-search");
 const { OfficeCompany, persistOrganizationPosition, WORKFLOW, WORKER_WORKFLOW, COORDINATOR_WORKFLOW, TASK_WORKFLOW, buildWorkflowForRole } = require("./office-company");
@@ -124,7 +125,7 @@ function officeDirectory() {
 }
 const directory = officeDirectory();
 const replyContext = new OfficeReplyContext(directory);
-const clients = new Set(); let seq = 0, rosterTimer, stopping = false, controls, stream, store, workspace, terminal, voice, login, schedules, composer, todos, codexDictate, googleDictate, delegation, tokenUsage, delivery, refresh, bufferRefresh, maintenanceRefresh, guidedRefresh, idlePreclean;
+const clients = new Set(); let seq = 0, rosterTimer, stopping = false, controls, stream, store, workspace, terminal, voice, login, schedules, composer, todos, codexDictate, googleDictate, delegation, tokenUsage, delivery, refresh, bufferRefresh, maintenanceRefresh, guidedRefresh, idlePreclean, stallGuard;
 let restoredSessionStates = Promise.resolve(), native;
 const versions = new Map();
 const userSends = new OfficeUserSends(directory, { generation: () => native?.scopeGeneration, changed: (id, change) => {
@@ -236,7 +237,7 @@ function publishRuntimeFact(fact) {
     case "sessionChanged": stream?.changed(fact.threadId); break;
     case "subagentActivity": broadcast("session.subagent.activity", { threadId: fact.threadId, activity: fact.activity, ...(fact.reloadChildren ? { reloadChildren: true } : {}) }); break;
     case "rosterChanged": changed(); break;
-    case "turnDispatched": idlePreclean?.cancel(fact.threadId || fact.binding?.agentId); todos?.recordTurn(fact.binding, fact.lastTurn); break;
+    case "turnDispatched": idlePreclean?.cancel(fact.threadId || fact.binding?.agentId); stallGuard?.onTurnDispatched(fact.threadId || fact.binding?.agentId); todos?.recordTurn(fact.binding, fact.lastTurn); break;
     case "turnEnded":
       runtime.checkDrains();
       schedules?.turnEnded(fact);
@@ -245,6 +246,7 @@ function publishRuntimeFact(fact) {
         bufferRefresh?.terminal(fact.threadId, { id: fact.turnId, status: fact.status });
         if (delivery && (runtime.capabilities(fact.threadId).queueWhenIdle || delivery.pending(fact.threadId).length > 0)) delivery.notify(fact.threadId);
         void idlePreclean?.onTurnEnded(fact.threadId);
+        stallGuard?.onTurnEnded(fact);
       });
       break;
     case "deliveryObserved": delivery?.observe(fact.threadId, fact.requestId, fact.receipt, fact.startsTurn); runtime.checkDrains(); break;
@@ -722,6 +724,7 @@ const taskHandoffRefresh = createTaskHandoffRefresh({
   waiting: (id, source, result) => delivery.recordWait(id, [source], "task-admission", result.reasons?.length ? result.reasons : [result.reason || result.status]),
 });
 idlePreclean = createIdlePreclean({ store, todos, refresh, delivery, runtime, stopping: () => stopping });
+stallGuard = createHandoffStallGuard({ store, todos, delivery, runtime, controls, schedules, stopping: () => stopping });
 delivery.beforeSubmit = (id, source, current) => taskHandoffRefresh.delivery(id, source, source.message, current);
 delivery.claimRefreshTrigger = (id, originalId, dispatchId) => refresh.claimTrigger(id, originalId, dispatchId);
 delivery.settleRefreshTrigger = (id, requestId) => refresh.settleTrigger(id, requestId);
@@ -813,7 +816,10 @@ const methods = {
     const raw = todos.rows.get(p.id);
     const entry = raw ? activeDelegation(raw, isPhaseTask(raw) ? p.phaseId : undefined) : null;
     const workerId = entry?.workerId || p.actorId;
-    if (workerId) idlePreclean?.onSubmit(workerId, { taskId: p.id, phaseId: p.phaseId });
+    if (workerId) {
+      idlePreclean?.onSubmit(workerId, { taskId: p.id, phaseId: p.phaseId });
+      stallGuard?.onHandoffResolved(workerId);
+    }
     return result;
   },
   "todo.review": async p => {
@@ -822,6 +828,7 @@ const methods = {
     const result = await delegation.review(p);
     const workerId = beforeEntry?.workerId;
     if (workerId) {
+      stallGuard?.onHandoffResolved(workerId);
       if (p.accept === true) void idlePreclean?.onClosed(workerId, { reason: "accepted", taskId: p.id, phaseId: p.phaseId });
       else if (p.accept === false) idlePreclean?.cancel(workerId);
     }
@@ -832,7 +839,10 @@ const methods = {
     const beforeEntry = before ? activeDelegation(before, isPhaseTask(before) ? p.phaseId : undefined) : null;
     const result = await delegation.recall(p);
     const workerId = beforeEntry?.workerId;
-    if (workerId) void idlePreclean?.onClosed(workerId, { reason: "recalled", taskId: p.id, phaseId: p.phaseId });
+    if (workerId) {
+      stallGuard?.onHandoffResolved(workerId);
+      void idlePreclean?.onClosed(workerId, { reason: "recalled", taskId: p.id, phaseId: p.phaseId });
+    }
     return result;
   },
   "todo.list": p => todos.list(p),
@@ -857,9 +867,20 @@ const methods = {
     const result = todos.change(p, action);
     if (action === "start") {
       idlePreclean?.cancel(p.actorId || beforePhase?.assigneeId || beforeTask?.assigneeId);
+    } else if (action === "pause") {
+      const workerId = beforePhase?.assigneeId || (!isPhaseTask(result.todo) ? beforeTask?.assigneeId : null) || p.actorId;
+      if (workerId) stallGuard?.onHandoffResolved(workerId);
     } else if (action === "complete") {
       const workerId = beforePhase?.assigneeId || (!isPhaseTask(result.todo) ? beforeTask?.assigneeId : null) || p.actorId;
-      if (workerId) void idlePreclean?.onClosed(workerId, { reason: "completed", taskId: p.id, phaseId: p.phaseId });
+      if (workerId) {
+        stallGuard?.onHandoffResolved(workerId);
+        void idlePreclean?.onClosed(workerId, { reason: "completed", taskId: p.id, phaseId: p.phaseId });
+      }
+    } else if (action === "archive") {
+      for (const entry of beforeTask?.delegations || []) {
+        if (entry?.workerId) stallGuard?.onHandoffResolved(entry.workerId);
+      }
+      if (p.actorId) stallGuard?.onHandoffResolved(p.actorId);
     }
     if (p.actorId && result.todo.status === "running" && !(action === "edit" && isTaskMetadataEdit(p)) && (action === "start" || !isPhaseTask(result.todo))) {
       const context = todos.context(p.actorId), turnId = runtime.state(p.actorId).activeTurnId;
@@ -1149,6 +1170,7 @@ const methods = {
       sender: { source: "agent", id: sender.id, name: sender.name },
       context,
     });
+    stallGuard?.onHandoffResolved(sender.id);
     if (isNewEscalation && task) {
       try {
         todos.event(
@@ -1307,6 +1329,21 @@ googleDictate = createOfficeGoogleDictation({ token, directory, onUsage: value =
     stream.refresh();
   },
 });
+const ACTIVE_TOOL_SCOPE_ERROR_PREFIX = "This request is outside the active Office tool scope";
+function assertActiveOfficeToolScope(actor, method, input = {}) {
+  if (!actor) throw new Error(`${ACTIVE_TOOL_SCOPE_ERROR_PREFIX} (unknown session credential)`);
+  if (!gatewayMethods.has(method)) throw new Error(`${ACTIVE_TOOL_SCOPE_ERROR_PREFIX} (unsupported tool method)`);
+  if (input.actorId !== undefined && input.actorId !== actor) {
+    const message = `${ACTIVE_TOOL_SCOPE_ERROR_PREFIX} (actorId mismatch: got "${input.actorId}", expected "${actor}")`;
+    if (["session.send", "session.progress", "session.escalate"].includes(method)) {
+      throw actorError(message);
+    }
+    throw new Error(message);
+  }
+  const state = runtime.state(actor);
+  if (state.stopped) throw new Error(`${ACTIVE_TOOL_SCOPE_ERROR_PREFIX} (session is stopped)`);
+  if (!state.activeTurnId) throw new Error(`${ACTIVE_TOOL_SCOPE_ERROR_PREFIX} (no active turn for this session)`);
+}
 const mcpHttpMeter = createMcpReporter(batch => Promise.resolve(tokenUsage.management.fromMcp(batch)));
 const officeMcpHttp = createOfficeMcpHttpHandler({
   resolveActor: credential => mcpActors.get(credential)?.id,
@@ -1317,23 +1354,24 @@ const officeMcpHttp = createOfficeMcpHttpHandler({
     if (!Object.hasOwn(methods, method)) throw new Error("This feature is not available in Office");
     const actor = mcpActors.get(credential)?.id;
     const input = rawParams || {};
-    if (actor && ["session.send", "session.progress", "session.escalate"].includes(method) && input.actorId !== undefined && input.actorId !== actor)
-      throw actorError("This request is outside the active Office tool scope");
-    if (!actor || !gatewayMethods.has(method) || (input.actorId !== undefined && input.actorId !== actor) ||
-      !runtime.state(actor).activeTurnId || runtime.state(actor).stopped) {
-      throw new Error("This request is outside the active Office tool scope");
+    const activeTurnId = actor ? runtime.state(actor).activeTurnId : null;
+    try {
+      assertActiveOfficeToolScope(actor, method, input);
+      const params = { ...input, actorId: actor };
+      const sessionId = params.threadId || params.actorId;
+      if (sessionId && blockedNativeMethod(sessionId,method)) throw unavailable("This action");
+      if (sessionId && refreshMethods.has(method) &&
+        runtime.capabilities(sessionId).refresh !== true &&
+        runtime.capabilities(sessionId).nativeConversationTools === false) throw unavailable("This action");
+      if (method === "session.voice.start" && !sessionRoute(params.threadId).features.voice) throw unavailable("Voice");
+      if (params.threadId && !(method === "session.send" && (params.actorId || bufferRefresh.held(params.threadId))) && ["session.send", "session.sends.resend", "session.edit.prepare", "session.edit.commit", "session.compact", "session.continue", "session.settings.update", "session.voice.start", "session.terminal.start", "session.rename", "session.reassign", "session.archive", "session.fork", "session.new"].includes(method)) refresh.assertAvailable(params.threadId);
+      const result = await methods[method](params, { localAgent: true });
+      if (rawParams?.threadId) stream.changed(rawParams.threadId);
+      return result;
+    } catch (error) {
+      if (actor && activeTurnId) stallGuard?.recordMcpFailure(actor, activeTurnId, { method, message: error?.message });
+      throw error;
     }
-    const params = { ...input, actorId: actor };
-    const sessionId = params.threadId || params.actorId;
-    if (sessionId && blockedNativeMethod(sessionId,method)) throw unavailable("This action");
-    if (sessionId && refreshMethods.has(method) &&
-      runtime.capabilities(sessionId).refresh !== true &&
-      runtime.capabilities(sessionId).nativeConversationTools === false) throw unavailable("This action");
-    if (method === "session.voice.start" && !sessionRoute(params.threadId).features.voice) throw unavailable("Voice");
-    if (params.threadId && !(method === "session.send" && (params.actorId || bufferRefresh.held(params.threadId))) && ["session.send", "session.sends.resend", "session.edit.prepare", "session.edit.commit", "session.compact", "session.continue", "session.settings.update", "session.voice.start", "session.terminal.start", "session.rename", "session.reassign", "session.archive", "session.fork", "session.new"].includes(method)) refresh.assertAvailable(params.threadId);
-    const result = await methods[method](params, { localAgent: true });
-    if (rawParams?.threadId) stream.changed(rawParams.threadId);
-    return result;
   },
 });
 const server = http.createServer((req, res) => {
@@ -1403,10 +1441,7 @@ wss.on("connection", (ws, req) => {
         let params = frame.params || {};
         if (ws.officeTaskCredential) {
           const actor = mcpActors.get(ws.officeTaskCredential)?.id;
-          if (actor && ["session.send", "session.progress", "session.escalate"].includes(frame.method) && params.actorId !== undefined && params.actorId !== actor)
-            throw actorError("This request is outside the active Office tool scope");
-          if (!actor || !gatewayMethods.has(frame.method) || (params.actorId !== undefined && params.actorId !== actor) ||
-            !runtime.state(actor).activeTurnId || runtime.state(actor).stopped) throw new Error("This request is outside the active Office tool scope");
+          assertActiveOfficeToolScope(actor, frame.method, params);
           params = { ...params, actorId: actor };
         }
         const sessionId = params.threadId || params.actorId;
@@ -1421,6 +1456,15 @@ wss.on("connection", (ws, req) => {
       }
       send({ type: "res", id: frame.id, ok: true, payload: result });
     } catch (error) {
+      if (ws.officeTaskCredential) {
+        const actor = mcpActors.get(ws.officeTaskCredential)?.id;
+        const activeTurnId = actor ? runtime.state(actor).activeTurnId : null;
+        if (actor && activeTurnId) stallGuard?.recordMcpFailure(actor, activeTurnId, { method: frame.method, message: error?.message });
+      } else if (ws.officeCodexTool) {
+        const actor = typeof frame.params?.actorId === "string" ? frame.params.actorId : null;
+        const activeTurnId = actor && store.data.sessions.some(row => row.id === actor) ? runtime.state(actor).activeTurnId : null;
+        if (actor && activeTurnId) stallGuard?.recordMcpFailure(actor, activeTurnId, { method: frame.method, message: error?.message });
+      }
       // Only an explicit pre-dispatch refusal of a human send proves it was
       // not sent. Unknown replies and the durable saved-send path stay as-is.
       const unsent = frame.method === "session.send" && !Object.hasOwn(frame.params || {}, "actorId") &&
@@ -1436,7 +1480,7 @@ wss.on("connection", (ws, req) => {
 const checkpoint = setInterval(() => { try { todos.checkpoint(); } catch (error) { console.error("Could not save task timer:", error.message); } }, 15000); checkpoint.unref();
 const tick = setInterval(() => broadcast("tick", { ts: Date.now() }), 30000); tick.unref();
 async function close(code = 0) {
-  if (stopping) return; stopping = true; unwatchFile(company.file, organizationChanged); mcpActors.clear(); idlePreclean?.close(); taskHandoffRefresh?.close?.(); delivery?.close(); clearInterval(tick); clearInterval(checkpoint); todos?.close(); await notifications.close(); clearTimeout(rosterTimer); const dictationClosed = Promise.all([codexDictate?.close(), googleDictate?.close(), voicePreviews?.close(), mcpHttpMeter.flush().catch(() => {})]); schedules.close(); controls.close();
+  if (stopping) return; stopping = true; unwatchFile(company.file, organizationChanged); mcpActors.clear(); idlePreclean?.close(); stallGuard?.close(); taskHandoffRefresh?.close?.(); delivery?.close(); clearInterval(tick); clearInterval(checkpoint); todos?.close(); await notifications.close(); clearTimeout(rosterTimer); const dictationClosed = Promise.all([codexDictate?.close(), googleDictate?.close(), voicePreviews?.close(), mcpHttpMeter.flush().catch(() => {})]); schedules.close(); controls.close();
   for (const ws of wss.clients) { stream.disconnected(ws); ws.close(1001, "Office stopping"); }
   wss.close(); server.close(); await dictationClosed; await tokenUsage.close(); await terminal.close(); await runtime.close(); process.exitCode = code;
 }

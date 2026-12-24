@@ -16,7 +16,7 @@ const {
   isLoopbackAddress,
   parseBearerToken,
 } = require("../../server/office-mcp-http");
-const { createGatewayClient, handle } = require("../../server/office-todo-mcp");
+const { createGatewayClient, handle, tools: standaloneTools } = require("../../server/office-todo-mcp");
 const { deriveSessionMcpCredential } = require("../../server/codex-office-gateway");
 const gatewayScript = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../server/codex-office-gateway.js");
 
@@ -477,7 +477,45 @@ describe("codex-office-gateway Streamable HTTP /mcp integration", () => {
       const rejected = (await outside.json()).result;
       expect(rejected.isError).toBe(true);
       expect(rejected.content[0].text).toMatch(/outside the active Office tool scope/);
+      expect(rejected.content[0].text).toContain(`actorId mismatch: got "${peer.threadId}", expected "${threadId}"`);
       expect(rejected.content[0].text).not.toContain(report.phaseId);
+
+      // Omitting actorId on per-session HTTP /mcp auto-injects authenticated actorId
+      const omittedActorOrg = await mcpPost({
+        jsonrpc: "2.0",
+        id: 481,
+        method: "tools/call",
+        params: { name: "org_get", arguments: {} },
+      });
+      const omittedActorOrgJson = await omittedActorOrg.json();
+      expect(omittedActorOrgJson.result.isError).toBeUndefined();
+      expect(JSON.parse(omittedActorOrgJson.result.content[0].text).agentId).toBe(threadId);
+
+      // Mismatched actorId on session_send preserves actorError code + mismatch diagnostic
+      const sendSpoof = await mcpPost({
+        jsonrpc: "2.0",
+        id: 482,
+        method: "tools/call",
+        params: { name: "session_send", arguments: { actorId: peer.threadId, threadId: peer.threadId, message: "spoof", requestId: "spoof-send-1" } },
+      });
+      const sendSpoofJson = await sendSpoof.json();
+      expect(sendSpoofJson.result.isError).toBe(true);
+      expect(sendSpoofJson.result.content[0].text).toMatch(/outside the active Office tool scope/);
+      expect(sendSpoofJson.result.content[0].text).toContain(`actorId mismatch: got "${peer.threadId}", expected "${threadId}"`);
+      expect(sendSpoofJson.result.content[0].text).toContain("OFFICE_ADDRESS_INVALID_ACTOR");
+
+      // WS officeTaskCredential enforces same scope diagnostics (unsupported method + mismatch)
+      const wsActorClient = createGatewayClient({ address: `ws://127.0.0.1:${port}`, token: authHeader.replace(/^Bearer\s+/, ""), timeoutMs: 8000 });
+      try {
+        await expect(wsActorClient.call("office.snapshot", {})).rejects.toThrow(
+          /outside the active Office tool scope \(unsupported tool method\)/,
+        );
+        await expect(wsActorClient.call("todo.organization", { actorId: peer.threadId })).rejects.toThrow(
+          new RegExp(`outside the active Office tool scope \\(actorId mismatch: got "${peer.threadId}", expected "${threadId}"\\)`),
+        );
+      } finally {
+        wsActorClient.close();
+      }
       const receipts = () => client.call("session.delivery", { actorId: threadId });
       const beforeInvalid = await receipts();
       for (const name of ["session_progress", "session_send"]) {
@@ -518,6 +556,7 @@ describe("codex-office-gateway Streamable HTTP /mcp integration", () => {
       const spoofJson = await spoofRes.json();
       expect(spoofJson.result.isError).toBe(true);
       expect(spoofJson.result.content[0].text).toMatch(/outside the active Office tool scope/);
+      expect(spoofJson.result.content[0].text).toContain(`actorId mismatch: got "some-other-agent", expected "${threadId}"`);
 
       // 7. Finish the active turn -> subsequent tool calls must be rejected (no activeTurnId)
       const acpPid = Number(fs.readFileSync(path.join(home, "acp.pid"), "utf8").trim());
@@ -536,13 +575,106 @@ describe("codex-office-gateway Streamable HTTP /mcp integration", () => {
       expect(idleCallRes.status).toBe(200);
       const idleCallJson = await idleCallRes.json();
       expect(idleCallJson.result.isError).toBe(true);
-      expect(idleCallJson.result.content[0].text).toMatch(/outside the active Office tool scope/);
+      expect(idleCallJson.result.content[0].text).toMatch(/outside the active Office tool scope \(no active turn for this session\)/);
+
+      // 8. Stop session -> subsequent tool calls report (session is stopped)
+      await client.call("session.stop", { threadId });
+      const stoppedCallRes = await mcpPost({
+        jsonrpc: "2.0",
+        id: 8,
+        method: "tools/call",
+        params: { name: "todo_list", arguments: {} },
+      });
+      expect(stoppedCallRes.status).toBe(200);
+      const stoppedCallJson = await stoppedCallRes.json();
+      expect(stoppedCallJson.result.isError).toBe(true);
+      expect(stoppedCallJson.result.content[0].text).toMatch(/outside the active Office tool scope \(session is stopped\)/);
     } finally {
       client.close();
       child.kill("SIGTERM");
       await new Promise(resolve => child.once("close", resolve));
     }
   }, 15000);
+
+  it("omits actorId from required in /mcp tools/list, auto-injects when absent, preserves explicit mismatch, and keeps stdio required", async () => {
+    const dispatch = vi.fn(async (actor: string, _cred: string, method: string, params: Record<string, unknown>) => {
+      if (params.actorId !== undefined && params.actorId !== actor) {
+        throw new Error(`This request is outside the active Office tool scope (actorId mismatch: got "${params.actorId}", expected "${actor}")`);
+      }
+      if (method === "schedule.list") return { tasks: [] };
+      return { ok: true, method, params };
+    });
+    const handler = createOfficeMcpHttpHandler({
+      resolveActor: (tok: string) => (tok === "tok-1" ? "actor-1" : null),
+      dispatch,
+    });
+
+    // tools/list on /mcp removes actorId from required while keeping it in properties
+    const listRes = await invokeMockHandler(handler, {
+      headers: { authorization: "Bearer tok-1" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+    });
+    expect(listRes.status).toBe(200);
+    const httpTools = JSON.parse(listRes.body).result.tools as Array<{
+      name: string;
+      inputSchema: { properties?: Record<string, unknown>; required?: string[] };
+    }>;
+    const httpSubmit = httpTools.find(t => t.name === "todo_submit");
+    const httpOrg = httpTools.find(t => t.name === "org_get");
+    expect(httpSubmit?.inputSchema.properties?.actorId).toBeDefined();
+    expect(httpSubmit?.inputSchema.required).not.toContain("actorId");
+    expect(httpOrg?.inputSchema.properties?.actorId).toBeDefined();
+    expect(httpOrg?.inputSchema.required).not.toContain("actorId");
+
+    // Standalone stdio office-todo-mcp.js keeps actorId required (unmutated)
+    const stdioSubmit = (standaloneTools as Array<{ name: string; inputSchema: { required?: string[] } }>)
+      .find(t => t.name === "todo_submit");
+    expect(stdioSubmit?.inputSchema.required).toContain("actorId");
+
+    // tools/call with omitted actorId auto-injects authenticated actor before validation/dispatch
+    const scheduleRes = await invokeMockHandler(handler, {
+      headers: { authorization: "Bearer tok-1" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: { name: "schedule_list", arguments: {} },
+      }),
+    });
+    expect(JSON.parse(scheduleRes.body).result.isError).toBeUndefined();
+    expect(dispatch).toHaveBeenCalledWith("actor-1", "tok-1", "schedule.list", {
+      actorId: "actor-1",
+      threadId: "actor-1",
+    });
+
+    // tools/call on a tool that does not accept actorId (todo_list) does not inject actorId
+    dispatch.mockClear();
+    const listCallRes = await invokeMockHandler(handler, {
+      headers: { authorization: "Bearer tok-1" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 3,
+        method: "tools/call",
+        params: { name: "todo_list", arguments: {} },
+      }),
+    });
+    expect(JSON.parse(listCallRes.body).result.isError).toBeUndefined();
+    expect(dispatch).toHaveBeenCalledWith("actor-1", "tok-1", "todo.list", {});
+
+    // tools/call with explicit mismatched actorId is NOT overwritten and rejects with mismatch
+    const spoofRes = await invokeMockHandler(handler, {
+      headers: { authorization: "Bearer tok-1" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 4,
+        method: "tools/call",
+        params: { name: "org_get", arguments: { actorId: "actor-2" } },
+      }),
+    });
+    const spoofResult = JSON.parse(spoofRes.body).result;
+    expect(spoofResult.isError).toBe(true);
+    expect(spoofResult.content[0].text).toContain('actorId mismatch: got "actor-2", expected "actor-1"');
+  });
 
   it("derives deterministic per-session MCP credentials stable across gateway restarts while preserving isolation and close revocation", async () => {
     const credA1 = deriveSessionMcpCredential("gateway-secret-1", "session-a");

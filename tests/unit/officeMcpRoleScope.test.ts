@@ -299,6 +299,7 @@ describe("office-mcp-http role-scoping integration", () => {
     expect(headCall.status).toBe(200);
     expect(JSON.parse(headCall.body).result.isError).toBeUndefined();
     expect(dispatch).toHaveBeenCalledWith(HEAD_ID, "head-tok", "todo.create", {
+      actorId: HEAD_ID,
       executionMode: "phases",
       title: "Allowed for Head",
       requestId: "req-3",

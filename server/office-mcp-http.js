@@ -1,6 +1,6 @@
 "use strict";
 
-const { handle: defaultHandleFrame, canonicalToolName } = require("./office-todo-mcp");
+const { handle: defaultHandleFrame, canonicalToolName, toolsForBackend } = require("./office-todo-mcp");
 const { filterMcpToolsForRole } = require("./office-mcp-role-scope");
 const { bytes, digest, component } = require("./office-management-measurements");
 
@@ -88,6 +88,42 @@ function recordCatalog(meter, tools) {
   } catch { /* numeric observation is optional */ }
 }
 
+function stripActorIdFromRequired(toolsList) {
+  return toolsList.map(tool => {
+    const required = tool?.inputSchema?.required;
+    if (!Array.isArray(required) || !required.includes("actorId")) return tool;
+    return {
+      ...tool,
+      inputSchema: {
+        ...tool.inputSchema,
+        required: required.filter(key => key !== "actorId"),
+      },
+    };
+  });
+}
+
+function injectDefaultActorId(frame, actor, resolvedBackend) {
+  if (frame.method !== "tools/call") return frame;
+  const rawToolName = frame.params?.name;
+  if (typeof rawToolName !== "string" || !rawToolName.trim()) return frame;
+  const resolvedName = canonicalToolName(rawToolName);
+  const toolDef = toolsForBackend(resolvedBackend).find(tool => tool.name === resolvedName);
+  const acceptsActorId = Boolean(toolDef?.inputSchema?.properties && Object.hasOwn(toolDef.inputSchema.properties, "actorId"));
+  if (!acceptsActorId) return frame;
+  const rawArgs = frame.params?.arguments;
+  if (rawArgs && typeof rawArgs === "object" && !Array.isArray(rawArgs) && rawArgs.actorId !== undefined) {
+    return frame;
+  }
+  const baseArgs = rawArgs && typeof rawArgs === "object" && !Array.isArray(rawArgs) ? rawArgs : {};
+  return {
+    ...frame,
+    params: {
+      ...frame.params,
+      arguments: { ...baseArgs, actorId: actor },
+    },
+  };
+}
+
 function createOfficeMcpHttpHandler({
   resolveActor,
   dispatch,
@@ -168,19 +204,24 @@ function createOfficeMcpHttpHandler({
           }
         }
       }
-      const shouldScopeList = frame.method === "tools/list" && hasRoleScope;
-      const rawResult = await handleFrame(frame, {
+      const resolvedBackend = typeof backend === "function" ? backend(actor) : backend;
+      const effectiveFrame = injectDefaultActorId(frame, actor, resolvedBackend);
+      const isToolsList = frame.method === "tools/list";
+      const shouldScopeList = isToolsList && hasRoleScope;
+      const rawResult = await handleFrame(effectiveFrame, {
         call: (method, params) => dispatch(actor, credential, method, params),
         verify: null,
-        meter: shouldScopeList ? NOOP_METER : meter,
-        backend: typeof backend === "function" ? backend(actor) : backend,
+        meter: isToolsList ? NOOP_METER : meter,
+        backend: resolvedBackend,
       });
       let result = rawResult;
-      if (shouldScopeList && rawResult && Array.isArray(rawResult.tools)) {
-        const company = safeResolveCompany(resolveCompany, actor);
-        const filteredTools = applyRoleFilter(rawResult.tools, company);
-        result = { ...rawResult, tools: filteredTools };
-        recordCatalog(meter, filteredTools);
+      if (isToolsList && rawResult && Array.isArray(rawResult.tools)) {
+        const baseTools = shouldScopeList
+          ? applyRoleFilter(rawResult.tools, safeResolveCompany(resolveCompany, actor))
+          : rawResult.tools;
+        const exposedTools = stripActorIdFromRequired(baseTools);
+        result = { ...rawResult, tools: exposedTools };
+        recordCatalog(meter, exposedTools);
       }
       return writeJson(res, 200, { jsonrpc: "2.0", id: frame.id, result });
     } catch (error) {
