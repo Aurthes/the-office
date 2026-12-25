@@ -1,11 +1,12 @@
 "use client";
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import dynamic from "next/dynamic";
-import { ArrowUp, BookOpen, CalendarClock, ExternalLink, File, Files, Folder, Globe, Image, ListChecks, NotebookPen, RefreshCw, Terminal, Wrench, X } from "lucide-react";
+import { ArrowUp, BookOpen, CalendarClock, ExternalLink, File, Files, Folder, Globe, Image, ListChecks, Monitor, NotebookPen, RefreshCw, Terminal, Wrench, X } from "lucide-react";
 import type { TerminalCommandRequest } from "./SessionTerminal";
 import type { SessionAsset, SessionClient } from "./SessionControls";
 import { SaveToLibrary } from "./SaveToLibrary";
 import { SessionNotes } from "./SessionNotes";
+import { WorkspaceMonitorPanel } from "@/features/ring-ship/MonitorDashboard";
 import type { InterfaceAgent } from "@/lib/office/agent-interface";
 import { SessionSchedules } from "./SessionSchedules";
 import { SessionAssetPreview } from "./SessionMarkdown";
@@ -14,10 +15,10 @@ import { useUiText } from "@/lib/i18n/ui-language";
 const SessionTerminal = dynamic(() => import("./SessionTerminal").then(module => module.SessionTerminal), { ssr: false });
 type Listing = { root?: string; roots?: string[]; path: string; entries: { name: string; directory: boolean }[]; truncated: boolean };
 type FileRead = { path: string; content?: string; asset?: SessionAsset };
-export type WorkspaceTab = "files" | "preview" | "terminal" | "browser" | "schedules" | "progress" | "library" | "toolbox" | "notes";
+export type WorkspaceTab = "files" | "preview" | "terminal" | "browser" | "schedules" | "progress" | "library" | "toolbox" | "notes" | "monitor";
 
 export function workspaceViews(terminalAvailable = true, hasTaskProgress = false, nativeViews = true) {
-  return ([["files", Files, "Files"], ["notes", NotebookPen, "Notes"], ["preview", Image, "Preview"], ["terminal", Terminal, "Terminal"], ["browser", Globe, "Browser"], ["schedules", CalendarClock, "Schedule Task"], ["toolbox", Wrench, "Toolbox"], ["library", BookOpen, "Library"], ["progress", ListChecks, "Task progress"]] as const).filter(([key]) => (nativeViews || !["files", "browser"].includes(key)) && (terminalAvailable || key !== "terminal") && (hasTaskProgress || key !== "progress"));
+  return ([["files", Files, "Files"], ["notes", NotebookPen, "Notes"], ["preview", Image, "Preview"], ["terminal", Terminal, "Terminal"], ["browser", Globe, "Browser"], ["schedules", CalendarClock, "Schedule Task"], ["toolbox", Wrench, "Toolbox"], ["library", BookOpen, "Library"], ["progress", ListChecks, "Task progress"], ["monitor", Monitor, "Central Monitor"]] as const).filter(([key]) => (nativeViews || !["files", "browser"].includes(key)) && (terminalAvailable || key !== "terminal") && (hasTaskProgress || key !== "progress"));
 }
 export type WorkspaceViewRequest = { tab: WorkspaceTab; sequence: number };
 
@@ -39,6 +40,8 @@ export function SessionWorkspace({ client, threadId, active = true, asset, asset
   const tab = workspaceViews(terminalAvailable, hasTaskProgress, nativeViews).some(([key]) => key === selection.tab) ? selection.tab : "notes";
   const [notesOpened, setNotesOpened] = useState(false);
   if (tab === "notes" && !notesOpened) setNotesOpened(true);
+  const [monitorOpened, setMonitorOpened] = useState(false);
+  if (tab === "monitor" && !monitorOpened) setMonitorOpened(true);
   const setTab = (tab: WorkspaceTab) => setSelection(previous => ({ ...previous, tab }));
   const [listing, setListing] = useState<Listing | null>(null);
   const [file, setFile] = useState<FileRead | null>(null);
@@ -82,7 +85,8 @@ export function SessionWorkspace({ client, threadId, active = true, asset, asset
     {error ? <p role="alert" className="px-4 py-3 text-xs text-amber-200">{t(error)}</p> : null}
     <div role="tabpanel" id={`${workspaceId}-panel-${tab}`} aria-labelledby={`${workspaceId}-tab-${tab}`} className="flex min-h-0 flex-1 flex-col overflow-hidden">
       {notesOpened ? <div className={tab === "notes" ? "flex min-h-0 flex-1 flex-col" : "hidden"}><SessionNotes client={client} threadId={threadId} gateway={gateway} agents={noteAgents} connected={connected} /></div> : null}
-      {tab === "notes" ? null : tab === "library" ? library || <p className="p-4 text-sm">{t("No department could be identified for this chat.")}</p> : tab === "toolbox" ? toolbox || <p className="p-4 text-sm">{t("Department tools are unavailable.")}</p> : tab === "progress" ? taskProgress : tab === "files" ? <>
+      {monitorOpened ? <div className={tab === "monitor" ? "flex min-h-0 flex-1 flex-col overflow-hidden" : "hidden"}><WorkspaceMonitorPanel /></div> : null}
+      {tab === "notes" || tab === "monitor" ? null : tab === "library" ? library || <p className="p-4 text-sm">{t("No department could be identified for this chat.")}</p> : tab === "toolbox" ? toolbox || <p className="p-4 text-sm">{t("Department tools are unavailable.")}</p> : tab === "progress" ? taskProgress : tab === "files" ? <>
         {listing?.roots && listing.roots.length > 1 ? <label className="px-3 pt-2 text-xs text-white/60">{t("Project folder")}<select aria-label={t("Project folder")} className="mt-1 min-h-10 w-full min-w-0 rounded bg-[#152b35] px-2 text-xs" value={root || ""} disabled={busy} onChange={e => { setFile(null); onSelectAsset(null); void list("", e.target.value); }}>
           {listing.roots.map(folder => <option key={folder} value={folder}>{folder}</option>)}
         </select></label> : null}

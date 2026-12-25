@@ -60,3 +60,35 @@
 
 .monitor-host-row{align-items:start}@media(max-width:680px){.monitor-host-row{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:680px){.monitor-host-row .monitor-meter-value{display:flex;align-items:baseline;justify-content:space-between;gap:6px}}
+
+/* Embedded Central Monitor inside SessionWorkspace sidebar (360px-600px) */
+.monitor-sidebar{color:#dceceb;background:#0b1720}
+.monitor-sidebar-toolbar{display:flex;align-items:center;gap:8px;padding:8px 10px;border-bottom:1px solid #a9d8cf1a;background:#10232d;flex-shrink:0;min-width:0}
+.monitor-sidebar-heading{display:inline-flex;align-items:center;gap:7px;flex:1;min-width:0;font-size:12px;font-weight:600;color:#d6ebe7}
+.monitor-sidebar-heading>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.monitor-sidebar-btn,.monitor-sidebar-icon-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:32px;border:1px solid #8eb1b32e;border-radius:6px;background:#1c343b55;color:#bad3cf;cursor:pointer;padding:5px 10px;font-size:11px;flex-shrink:0}
+.monitor-sidebar-icon-btn{width:32px;padding:5px}
+.monitor-sidebar-btn:hover:not(:disabled),.monitor-sidebar-icon-btn:hover:not(:disabled){background:#274d5277;border-color:#8cc4bc77;color:#eef6f5}
+.monitor-sidebar-select{flex:1;min-width:0;min-height:32px;padding:5px 8px;border:1px solid #86b6b036;border-radius:6px;background:#0c1b24;color:#dce9e5;font-size:12px}
+.monitor-sidebar-body{padding:10px;min-width:0}
+.monitor-sidebar-list{display:flex;flex-direction:column;gap:8px;min-width:0}
+.monitor-sidebar-card{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;min-width:0;padding:11px 12px;border:1px solid #7cb5ab30;border-radius:9px;background:#10232b;color:#a9cec2;text-align:left;cursor:pointer;transition:border-color .15s,background .15s}
+.monitor-sidebar-card:hover{border-color:#8bcbbb99;background:#142c36}
+.monitor-sidebar-card-text{min-width:0;flex:1}
+.monitor-sidebar-card-text h3{margin:0 0 3px;font-size:13px;font-weight:500;color:#dbece8;overflow-wrap:anywhere}
+.monitor-sidebar-card-text p{margin:0;font-size:11px;color:#819d9f;line-height:1.4}
+.monitor-sidebar-add{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;min-height:42px;padding:8px 12px;border:1px dashed #7eaaa140;border-radius:9px;background:#10262b33;color:#a1c2b9;font-size:12px;cursor:pointer}
+.monitor-sidebar-add:hover:not(:disabled){border-color:#8cc4bc77;background:#18343b55}
+.monitor-sidebar-config{display:flex;flex-direction:column;gap:10px;min-width:0}
+.monitor-sidebar-config-card{display:flex;flex-direction:column;gap:8px;margin:0;padding:10px;border:1px solid #7cb5ab2a;border-radius:9px;background:#10232b88;min-width:0}
+.monitor-sidebar-config-card label{display:flex;flex-direction:column;gap:4px;min-width:0;font-size:10px;color:#8ca9a9}
+.monitor-sidebar-config-card input,.monitor-sidebar-config-card select{width:100%;min-width:0;min-height:34px;border:1px solid #86b6b036;border-radius:6px;padding:6px 9px;background:#0c1b24;color:#dce9e5;font-size:12px}
+.monitor-sidebar-config-row{display:flex;align-items:flex-end;gap:8px;min-width:0}
+.monitor-sidebar-config-row>label{flex:1}
+.monitor-sidebar-config-footer{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding-top:4px}
+.monitor-sidebar-save{min-height:34px;padding:6px 14px;font-size:12px}
+.monitor-sidebar .dag-resources{gap:10px;font-size:12px}
+.monitor-sidebar .dag-top-bar{padding:10px;gap:8px}
+.monitor-sidebar .dag-run-select-label{width:100%;flex-wrap:wrap}
+.monitor-sidebar .dag-run-select-label select{min-width:0;width:100%}
+.monitor-sidebar .dag-ts-tooltip{min-width:0;max-width:calc(100% - 16px)}

@@ -66,7 +66,7 @@ it("exposes progress only when supplied, shares keyboard tabs and switches repea
   fireEvent.keyDown(screen.getByRole("tablist"),{key:"Home"});
   expect(screen.getByRole("tab",{name:"Files"})).toHaveFocus();
   fireEvent.keyDown(screen.getByRole("tablist"),{key:"End"});
-  expect(screen.getByRole("tab",{name:"Task progress"})).toHaveFocus();
+  expect(screen.getByRole("tab",{name:"Central Monitor"})).toHaveFocus();
   fireEvent.click(screen.getByRole("tab",{name:"Browser"}));
   view.rerender(React.createElement(SessionWorkspace,{...props,taskProgress:React.createElement("p",null,"Updated Head work"),progressRequest:2}));
   expect(screen.getByRole("tab",{name:"Task progress"})).toHaveAttribute("aria-selected","true");
