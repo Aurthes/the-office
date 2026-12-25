@@ -476,6 +476,8 @@ export function getDagResources(
           transferRunning: null,
           scanAvgMs: null,
         },
+        latestEta: null,
+        etaSeries: [],
         serverViews: [],
         resourceViews: [],
       };

@@ -2,12 +2,14 @@ import { describe, expect, it } from "vitest";
 import {
   classifyRunLiveness,
   compactFrameToUtilSample,
+  downsampleEtaSeries,
   downsampleTriples,
   isValidRunId,
+  parseEtaFrame,
   parseStatusFromSlices,
   parseUtilStreamLines,
 } from "@/lib/dag-resources/parser";
-import type { DagCurvePoint } from "@/lib/dag-resources/types";
+import type { DagCurvePoint, DagEtaSeriesPoint } from "@/lib/dag-resources/types";
 
 describe("isValidRunId", () => {
   it("accepts safe run IDs and rejects traversal or control characters", () => {
@@ -254,5 +256,201 @@ describe("parseUtilStreamLines", () => {
 
     const diskReadView = parsed.utilization.resourceViews.find((r) => r.key === "disk_read")!;
     expect(diskReadView.curves.map((c) => c.label)).toEqual(["S10:nvme0"]);
+    // Legacy stream without eta degrades gracefully
+    expect(parsed.utilization.latestEta).toBeNull();
+    expect(parsed.utilization.etaSeries).toEqual([]);
+  });
+
+  it("parses canonical, compact u, and utilization eta frames across all 4 phases with expected_finish_ts fallback and non-finite guards", () => {
+    const warmingLine = JSON.stringify({
+      schema: 1,
+      event: "util_sample",
+      ts: 1735100000,
+      elapsed_s: 10,
+      hosts: { S10: { cpu_actual: 16, cpu_target: 64 } },
+      eta: {
+        remaining_s: null,
+        work_s: null,
+        crit_s: null,
+        work_progress_pct: 0,
+        phase: "warming_up",
+        confidence: "low",
+        done_compute: 0,
+        total_compute: 10976,
+        expected_finish_ts: null,
+      },
+    });
+
+    const compactSteadyLine = JSON.stringify({
+      event: "u",
+      ts: 1735100100,
+      t: 110,
+      h: { S10: { c: [48, 44, 64] } },
+      eta: {
+        rem: 4320.0,
+        wrk: 4320.0,
+        crt: 540.0,
+        pct: 38.4,
+        ph: "steady",
+        cf: "high",
+        dc: 4120,
+        tc: 10976,
+        cls: [
+          ["wash_trade_score", 784, 784, 0.0],
+          ["mm_backtest", 3100, 10192, 4305.0],
+        ],
+      },
+    });
+
+    const fullTailLine = JSON.stringify({
+      event: "utilization",
+      ts_ms: 1735104000000,
+      elapsed_s: 4010,
+      hosts: { S10: { cpu: { booked: 32, actual: 28, target: 64 } } },
+      eta: {
+        remaining_s: 510.4,
+        work_s: 210.0,
+        crit_s: 510.4,
+        work_progress_pct: 95.2,
+        phase: "tail",
+        confidence: "medium",
+        done_compute: 10500,
+        total_compute: 10976,
+        classes: [{ name: "mm_backtest", done: 9716, total: 10192, remaining_s: 510.4 }],
+      },
+    });
+
+    const doneLine = JSON.stringify({
+      schema: 1,
+      event: "util_sample",
+      ts: 1735104510,
+      elapsed_s: 4520,
+      hosts: { S10: { cpu_actual: 2, cpu_target: 64 } },
+      eta: {
+        remaining_s: 0,
+        work_s: 0,
+        crit_s: 0,
+        work_progress_pct: 100,
+        phase: "done",
+        confidence: "high",
+        done_compute: 10976,
+        total_compute: 10976,
+        expected_finish_ts: 1735104510,
+        classes: [],
+      },
+    });
+
+    // Trailing frame with no eta should preserve latest valid eta
+    const trailingNoEtaLine = JSON.stringify({
+      schema: 1,
+      event: "util_sample",
+      ts: 1735104520,
+      elapsed_s: 4530,
+      hosts: { S10: { cpu_actual: 1, cpu_target: 64 } },
+    });
+
+    // Compact helper also normalizes eta
+    const normalizedCompact = compactFrameToUtilSample(JSON.parse(compactSteadyLine));
+    expect(normalizedCompact.eta).toEqual({
+      remaining_s: 4320,
+      work_s: 4320,
+      crit_s: 540,
+      work_progress_pct: 38.4,
+      phase: "steady",
+      confidence: "high",
+      done_compute: 4120,
+      total_compute: 10976,
+      expected_finish_ts: 1735104420,
+      classes: [
+        { name: "wash_trade_score", done: 784, total: 784, remaining_s: 0 },
+        { name: "mm_backtest", done: 3100, total: 10192, remaining_s: 4305 },
+      ],
+    });
+
+    const parsed = parseUtilStreamLines([
+      warmingLine,
+      compactSteadyLine,
+      fullTailLine,
+      doneLine,
+      trailingNoEtaLine,
+    ]);
+
+    expect(parsed.utilization.etaSeries).toEqual([
+      { ts: 1735100000, elapsedSeconds: 10, remaining_s: null, work_progress_pct: 0, phase: "warming_up" },
+      { ts: 1735100100, elapsedSeconds: 110, remaining_s: 4320, work_progress_pct: 38.4, phase: "steady" },
+      { ts: 1735104000, elapsedSeconds: 4010, remaining_s: 510.4, work_progress_pct: 95.2, phase: "tail" },
+      { ts: 1735104510, elapsedSeconds: 4520, remaining_s: 0, work_progress_pct: 100, phase: "done" },
+    ]);
+    expect(parsed.utilization.latestEta).toEqual({
+      remaining_s: 0,
+      work_s: 0,
+      crit_s: 0,
+      work_progress_pct: 100,
+      phase: "done",
+      confidence: "high",
+      done_compute: 10976,
+      total_compute: 10976,
+      expected_finish_ts: 1735104510,
+      classes: [],
+    });
+
+    // Non-finite values and illegal types normalize to null; invalid phase rejects cleanly
+    const guarded = parseEtaFrame(
+      {
+        remaining_s: Number.NaN,
+        work_s: Number.POSITIVE_INFINITY,
+        crit_s: "not-a-number",
+        work_progress_pct: "",
+        phase: "steady",
+        confidence: "invalid-conf",
+        done_compute: [],
+        total_compute: true,
+        expected_finish_ts: Number.NEGATIVE_INFINITY,
+        classes: [
+          { name: "bad_cls", done: "x", total: 10, remaining_s: 5 },
+          { name: "ok_cls", done: 3, total: 10, remaining_s: Number.NaN },
+        ],
+      },
+      1735100000,
+    );
+    expect(guarded).toEqual({
+      remaining_s: null,
+      work_s: null,
+      crit_s: null,
+      work_progress_pct: null,
+      phase: "steady",
+      confidence: "low",
+      done_compute: null,
+      total_compute: null,
+      expected_finish_ts: null,
+      classes: [{ name: "ok_cls", done: 3, total: 10, remaining_s: null }],
+    });
+
+    expect(parseEtaFrame({ phase: "unknown_phase", remaining_s: 10 }, 1735100000)).toBeNull();
+    expect(parseEtaFrame(null, 1735100000)).toBeNull();
+    expect(parseEtaFrame("bad", 1735100000)).toBeNull();
+  });
+
+  it("downsamples etaSeries to <= 240 points preserving endpoints, extremes, and chronological order", () => {
+    const raw: DagEtaSeriesPoint[] = [];
+    for (let i = 0; i < 600; i++) {
+      const rem = i === 180 ? 9999 : i === 420 ? 12 : 3000 - i * 4;
+      raw.push({
+        ts: 1735100000 + i * 10,
+        elapsedSeconds: i * 10,
+        remaining_s: rem,
+        work_progress_pct: Math.round((i / 600) * 1000) / 10,
+        phase: i < 20 ? "warming_up" : i > 550 ? "tail" : "steady",
+      });
+    }
+    const ds = downsampleEtaSeries(raw, 240);
+    expect(ds.length).toBeLessThanOrEqual(240);
+    expect(ds[0]).toEqual(raw[0]);
+    expect(ds[ds.length - 1]).toEqual(raw[raw.length - 1]);
+    expect(ds.some((p) => p.remaining_s === 9999)).toBe(true);
+    expect(ds.some((p) => p.remaining_s === 12)).toBe(true);
+    for (let i = 1; i < ds.length; i++) {
+      expect(ds[i].elapsedSeconds).toBeGreaterThanOrEqual(ds[i - 1].elapsedSeconds);
+    }
   });
 });

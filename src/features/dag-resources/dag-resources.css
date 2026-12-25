@@ -525,3 +525,210 @@
   margin: 0;
   font-size: 12px;
 }
+
+/* Run ETA summary card */
+.dag-eta-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 11px 14px;
+  border: 1px solid #355764;
+  border-radius: 9px;
+  background: #0e222d;
+}
+
+.dag-eta-legacy {
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px;
+  background: #0c1d26;
+  border-style: dashed;
+}
+
+.dag-eta-legacy-text {
+  font-size: 12px;
+  color: #8fb0b8;
+}
+
+.dag-eta-top-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+}
+
+.dag-eta-primary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px 12px;
+}
+
+.dag-eta-kicker {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #8fb0b8;
+}
+
+.dag-eta-remaining {
+  font-size: 18px;
+  font-weight: 700;
+  color: #f1f9fb;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.dag-eta-finish {
+  font-size: 12px;
+  color: #93c5fd;
+  font-weight: 600;
+}
+
+.dag-eta-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.dag-eta-chip {
+  font-size: 11px;
+  color: #b7d2d9;
+  background: #0b1b24;
+  border: 1px solid #2b4855;
+  border-radius: 6px;
+  padding: 2px 8px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.dag-eta-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid transparent;
+}
+
+.dag-eta-phase-warming_up {
+  background: #78350f66;
+  color: #fde68a;
+  border-color: #f59e0b66;
+}
+
+.dag-eta-phase-steady {
+  background: #1e3a8a66;
+  color: #bfdbfe;
+  border-color: #3b82f688;
+}
+
+.dag-eta-phase-tail {
+  background: #581c8766;
+  color: #e9d5ff;
+  border-color: #a855f788;
+}
+
+.dag-eta-phase-done {
+  background: #14532d66;
+  color: #bbf7d0;
+  border-color: #22c55e88;
+}
+
+.dag-eta-conf-high {
+  background: #14532d55;
+  color: #86efac;
+  border-color: #22c55e66;
+}
+
+.dag-eta-conf-medium {
+  background: #78350f55;
+  color: #fcd34d;
+  border-color: #f59e0b66;
+}
+
+.dag-eta-conf-low {
+  background: #33415577;
+  color: #cbd5e1;
+  border-color: #64748b66;
+}
+
+.dag-eta-progress-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.dag-eta-progress-track {
+  flex: 1;
+  height: 8px;
+  border-radius: 999px;
+  background: #091720;
+  border: 1px solid #2b4855;
+  overflow: hidden;
+  min-width: 120px;
+}
+
+.dag-eta-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #2563eb, #22c55e);
+  transition: width 0.25s ease;
+}
+
+.dag-eta-phase-card-done .dag-eta-progress-fill {
+  background: #22c55e;
+}
+
+.dag-eta-progress-pct {
+  font-size: 12px;
+  font-weight: 700;
+  color: #e6f4f7;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  min-width: 46px;
+  text-align: right;
+}
+
+.dag-eta-compute-counts {
+  font-size: 11px;
+  color: #9ab9c2;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  white-space: nowrap;
+}
+
+.dag-eta-classes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.dag-eta-class-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid #2e4e5c;
+  background: #0b1b24;
+  font-size: 11px;
+  color: #cfe4e8;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.dag-eta-class-chip.done {
+  border-color: #22c55e55;
+  background: #14532d44;
+  color: #bbf7d0;
+}
+
+.dag-eta-class-chip code {
+  font-family: inherit;
+  font-weight: 600;
+}
+
+.dag-eta-class-rem {
+  color: #93c5fd;
+}

@@ -69,6 +69,38 @@ export interface DispatchSummary {
   scanAvgMs: number | null;
 }
 
+export type DagEtaPhase = "warming_up" | "steady" | "tail" | "done";
+
+export type DagEtaConfidence = "low" | "medium" | "high";
+
+export interface DagEtaClassProgress {
+  name: string;
+  done: number;
+  total: number;
+  remaining_s: number | null;
+}
+
+export interface DagRunEta {
+  remaining_s: number | null;
+  work_s: number | null;
+  crit_s: number | null;
+  work_progress_pct: number | null;
+  phase: DagEtaPhase;
+  confidence: DagEtaConfidence;
+  done_compute: number | null;
+  total_compute: number | null;
+  expected_finish_ts: number | null;
+  classes: DagEtaClassProgress[];
+}
+
+export interface DagEtaSeriesPoint {
+  ts: number | null;
+  elapsedSeconds: number;
+  remaining_s: number | null;
+  work_progress_pct: number | null;
+  phase: DagEtaPhase;
+}
+
 export interface DagUtilizationView {
   hasStream: boolean;
   sampleCount: number;
@@ -76,6 +108,8 @@ export interface DagUtilizationView {
   hostCount: number;
   hosts: string[];
   dispatch: DispatchSummary;
+  latestEta: DagRunEta | null;
+  etaSeries: DagEtaSeriesPoint[];
   serverViews: HostUtilizationView[];
   resourceViews: ResourceDimensionView[];
 }

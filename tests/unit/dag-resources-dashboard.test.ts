@@ -59,6 +59,8 @@ function makePayload(overrides: Partial<DagResourcesPayload> = {}): DagResources
         transferRunning: 4,
         scanAvgMs: 1.5,
       },
+      latestEta: null,
+      etaSeries: [],
       serverViews: [
         {
           host: "S10",
@@ -204,6 +206,8 @@ it("renders dual-view time-series, legend toggle, hover tooltip, disk headroom, 
       hostCount: 0,
       hosts: [],
       dispatch: { t: null, ready: null, computeRunning: null, transferRunning: null, scanAvgMs: null },
+      latestEta: null,
+      etaSeries: [],
       serverViews: [],
       resourceViews: [],
     },
@@ -308,4 +312,136 @@ it("opens the built-in DAG resource monitor tile inside MonitorDashboard lazily"
 
   fireEvent.click(tile);
   await screen.findByRole("img", { name: "S10 utilization time series" });
+});
+
+it("renders Run ETA summary card across steady, warming_up, tail, done, and legacy runs with zh-CN i18n", async () => {
+  const steadyPayload = makePayload();
+  steadyPayload.utilization!.latestEta = {
+    remaining_s: 4320,
+    work_s: 4320,
+    crit_s: 540,
+    work_progress_pct: 38.4,
+    phase: "steady",
+    confidence: "high",
+    done_compute: 4120,
+    total_compute: 10976,
+    expected_finish_ts: Math.floor(Date.now() / 1000) + 4320,
+    classes: [
+      { name: "wash_trade_score", done: 784, total: 784, remaining_s: 0 },
+      { name: "mm_backtest", done: 3100, total: 10192, remaining_s: 4305 },
+    ],
+  };
+
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json(steadyPayload)),
+  );
+
+  render(createElement(DagResourcesDashboard));
+  await screen.findByTestId("dag-eta-card");
+  expect(screen.getByTestId("dag-eta-remaining")).toHaveTextContent("~1h 12m");
+  expect(screen.getByTestId("dag-eta-finish")).toHaveTextContent(/Est\. finish \d{2}:\d{2}/);
+  expect(screen.getByTestId("dag-eta-pct")).toHaveTextContent("38.4%");
+  expect(screen.getByTestId("dag-eta-counts")).toHaveTextContent("4120 / 10976");
+  expect(screen.getByText("Work ~1h 12m")).toBeInTheDocument();
+  expect(screen.getByText("Critical path ~9m")).toBeInTheDocument();
+  expect(screen.getByText("steady")).toBeInTheDocument();
+  expect(screen.getByText("Confidence: high")).toBeInTheDocument();
+  expect(screen.getByTestId("dag-eta-classes")).toHaveTextContent("wash_trade_score 784/784");
+  expect(screen.getByTestId("dag-eta-classes")).toHaveTextContent("mm_backtest 3100/10192 (~1h11m)");
+  cleanup();
+
+  // warming_up with remaining_s=null in zh-CN
+  localStorage.setItem("claw3d:ui-language", "zh-CN");
+  const warmingPayload = makePayload();
+  warmingPayload.utilization!.latestEta = {
+    remaining_s: null,
+    work_s: null,
+    crit_s: null,
+    work_progress_pct: 0,
+    phase: "warming_up",
+    confidence: "low",
+    done_compute: 0,
+    total_compute: 10976,
+    expected_finish_ts: null,
+    classes: [],
+  };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json(warmingPayload)),
+  );
+  render(createElement(DagResourcesDashboard));
+  await screen.findByTestId("dag-eta-card");
+  expect(screen.getByTestId("dag-eta-remaining")).toHaveTextContent("预热估算中…");
+  expect(screen.queryByTestId("dag-eta-finish")).toBeNull();
+  expect(screen.getByText("warming_up")).toBeInTheDocument();
+  expect(screen.getByText("置信度: low")).toBeInTheDocument();
+  cleanup();
+
+  // tail state
+  const tailPayload = makePayload();
+  tailPayload.utilization!.latestEta = {
+    remaining_s: 510,
+    work_s: 210,
+    crit_s: 510,
+    work_progress_pct: 95.2,
+    phase: "tail",
+    confidence: "medium",
+    done_compute: 10500,
+    total_compute: 10976,
+    expected_finish_ts: Math.floor(Date.now() / 1000) + 510,
+    classes: [],
+  };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json(tailPayload)),
+  );
+  render(createElement(DagResourcesDashboard));
+  await screen.findByTestId("dag-eta-card");
+  expect(screen.getByTestId("dag-eta-remaining")).toHaveTextContent("~8m 30s");
+  expect(screen.getByText("批量 ~3m 30s")).toBeInTheDocument();
+  expect(screen.getByText("关键路径 ~8m 30s")).toBeInTheDocument();
+  expect(screen.getByText("tail")).toBeInTheDocument();
+  cleanup();
+
+  // done / ENDED run
+  const donePayload = makePayload();
+  donePayload.selectedRun = {
+    ...donePayload.selectedRun!,
+    state: "succeeded",
+    liveness: "ENDED",
+    livenessLabel: "ENDED (succeeded)",
+  };
+  donePayload.utilization!.latestEta = {
+    remaining_s: 0,
+    work_s: 0,
+    crit_s: 0,
+    work_progress_pct: 100,
+    phase: "done",
+    confidence: "high",
+    done_compute: 10976,
+    total_compute: 10976,
+    expected_finish_ts: 1735104510,
+    classes: [],
+  };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json(donePayload)),
+  );
+  render(createElement(DagResourcesDashboard));
+  await screen.findByTestId("dag-eta-card");
+  expect(screen.getByTestId("dag-eta-remaining")).toHaveTextContent("已完成");
+  expect(screen.queryByTestId("dag-eta-finish")).toBeNull();
+  cleanup();
+
+  // Legacy run without eta degrades gracefully without breaking charts
+  const legacyPayload = makePayload();
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json(legacyPayload)),
+  );
+  render(createElement(DagResourcesDashboard));
+  await screen.findByTestId("dag-eta-card");
+  expect(screen.getByText("暂无 ETA（旧版运行）")).toBeInTheDocument();
+  expect(screen.getByRole("img", { name: "S10 utilization time series" })).toBeInTheDocument();
 });

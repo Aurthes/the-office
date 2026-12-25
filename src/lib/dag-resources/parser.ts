@@ -1,5 +1,10 @@
 import type {
   DagCurvePoint,
+  DagEtaClassProgress,
+  DagEtaConfidence,
+  DagEtaPhase,
+  DagEtaSeriesPoint,
+  DagRunEta,
   DagSeriesCurve,
   DagUtilizationView,
   DiskHeadroomItem,
@@ -20,6 +25,9 @@ export const TERMINAL_RUN_STATES = new Set([
   "completed",
   "error",
 ]);
+
+const ETA_PHASES = new Set<DagEtaPhase>(["warming_up", "steady", "tail", "done"]);
+const ETA_CONFIDENCES = new Set<DagEtaConfidence>(["low", "medium", "high"]);
 
 const SERIES_COLORS = [
   "#3b82f6", // blue
@@ -98,8 +106,102 @@ export function isValidRunId(runId: string): boolean {
 
 export function asNum(val: unknown): number | null {
   if (typeof val === "boolean" || val === null || val === undefined) return null;
+  if (typeof val === "string" && val.trim() === "") return null;
+  if (typeof val === "object") return null;
   const n = typeof val === "number" ? val : Number(val);
   return Number.isFinite(n) ? n : null;
+}
+
+function asNonNegEtaNum(val: unknown): number | null {
+  const n = asNum(val);
+  if (n === null) return null;
+  return n < 0 ? 0 : round1(n);
+}
+
+function asNonNegInt(val: unknown): number | null {
+  const n = asNum(val);
+  if (n === null) return null;
+  return Math.max(0, Math.round(n));
+}
+
+export function parseEtaFrame(rawEta: unknown, frameTsSec?: number | null): DagRunEta | null {
+  if (!rawEta || typeof rawEta !== "object" || Array.isArray(rawEta)) return null;
+  const obj = rawEta as Record<string, unknown>;
+
+  const phaseRaw = obj.phase ?? obj.ph;
+  if (typeof phaseRaw !== "string" || !ETA_PHASES.has(phaseRaw as DagEtaPhase)) {
+    return null;
+  }
+  const phase = phaseRaw as DagEtaPhase;
+
+  const confRaw = obj.confidence ?? obj.cf;
+  const confidence: DagEtaConfidence =
+    typeof confRaw === "string" && ETA_CONFIDENCES.has(confRaw as DagEtaConfidence)
+      ? (confRaw as DagEtaConfidence)
+      : "low";
+
+  const remaining_s = asNonNegEtaNum(obj.remaining_s ?? obj.rem);
+  const work_s = asNonNegEtaNum(obj.work_s ?? obj.wrk);
+  const crit_s = asNonNegEtaNum(obj.crit_s ?? obj.crt);
+
+  const pctRaw = asNum(obj.work_progress_pct ?? obj.pct);
+  const work_progress_pct =
+    pctRaw === null ? null : round1(Math.min(100, Math.max(0, pctRaw)));
+
+  const done_compute = asNonNegInt(obj.done_compute ?? obj.dc);
+  const total_compute = asNonNegInt(obj.total_compute ?? obj.tc);
+
+  const rawEft = asNum(obj.expected_finish_ts ?? obj.eft);
+  const validFrameTs =
+    frameTsSec !== undefined && frameTsSec !== null && Number.isFinite(frameTsSec)
+      ? frameTsSec
+      : null;
+  const expected_finish_ts =
+    rawEft !== null
+      ? Math.round(rawEft)
+      : validFrameTs !== null && remaining_s !== null
+        ? Math.round(validFrameTs + remaining_s)
+        : null;
+
+  const classes: DagEtaClassProgress[] = [];
+  const rawClasses = Array.isArray(obj.classes)
+    ? obj.classes
+    : Array.isArray(obj.cls)
+      ? obj.cls
+      : [];
+  for (const item of rawClasses) {
+    if (Array.isArray(item) && item.length >= 3) {
+      const name = typeof item[0] === "string" ? item[0].trim() : "";
+      const done = asNonNegInt(item[1]);
+      const total = asNonNegInt(item[2]);
+      const rem = item.length >= 4 ? asNonNegEtaNum(item[3]) : null;
+      if (name && done !== null && total !== null) {
+        classes.push({ name, done, total, remaining_s: rem });
+      }
+    } else if (item && typeof item === "object" && !Array.isArray(item)) {
+      const c = item as Record<string, unknown>;
+      const name = typeof c.name === "string" ? c.name.trim() : "";
+      const done = asNonNegInt(c.done);
+      const total = asNonNegInt(c.total);
+      const rem = asNonNegEtaNum(c.remaining_s ?? c.rem);
+      if (name && done !== null && total !== null) {
+        classes.push({ name, done, total, remaining_s: rem });
+      }
+    }
+  }
+
+  return {
+    remaining_s,
+    work_s,
+    crit_s,
+    work_progress_pct,
+    phase,
+    confidence,
+    done_compute,
+    total_compute,
+    expected_finish_ts,
+    classes,
+  };
 }
 
 function round1(val: number | null): number | null {
@@ -419,7 +521,7 @@ export function compactFrameToUtilSample(row: Record<string, unknown>): Record<s
     hostsOut[host] = entry;
   }
 
-  return {
+  const out: Record<string, unknown> = {
     schema: 1,
     event: "util_sample",
     ts,
@@ -432,6 +534,15 @@ export function compactFrameToUtilSample(row: Record<string, unknown>): Record<s
     },
     hosts: hostsOut,
   };
+
+  if ("eta" in row) {
+    const parsedEta = parseEtaFrame(row.eta, asNum(ts));
+    if (parsedEta) {
+      out.eta = parsedEta;
+    }
+  }
+
+  return out;
 }
 
 /**
@@ -456,6 +567,51 @@ export function downsampleTriples(
     for (let i = lo + 1; i < hi; i++) {
       if (inner[i][1] < inner[minIdx][1]) minIdx = i;
       if (inner[i][1] > inner[maxIdx][1]) maxIdx = i;
+    }
+    if (minIdx === maxIdx) {
+      out.push(inner[minIdx]);
+    } else if (minIdx < maxIdx) {
+      out.push(inner[minIdx], inner[maxIdx]);
+    } else {
+      out.push(inner[maxIdx], inner[minIdx]);
+    }
+  }
+  out.push(points[n - 1]);
+  return out;
+}
+
+/**
+ * Min/max bucket downsampling for ETA series preserving endpoints and extremes in chronological order.
+ */
+export function downsampleEtaSeries(
+  points: DagEtaSeriesPoint[],
+  maxPoints: number = DEFAULT_MAX_SVG_POINTS,
+): DagEtaSeriesPoint[] {
+  const n = points.length;
+  if (n <= maxPoints || maxPoints < 4) return points;
+  const score = (p: DagEtaSeriesPoint): number => p.remaining_s ?? p.work_progress_pct ?? -1;
+  const out: DagEtaSeriesPoint[] = [points[0]];
+  const inner = points.slice(1, -1);
+  const buckets = Math.max(1, Math.floor((maxPoints - 2) / 2));
+  const step = inner.length / buckets;
+  for (let b = 0; b < buckets; b++) {
+    const lo = Math.floor(b * step);
+    const hi = b + 1 < buckets ? Math.floor((b + 1) * step) : inner.length;
+    if (lo >= hi) continue;
+    let minIdx = lo;
+    let maxIdx = lo;
+    let minVal = score(inner[lo]);
+    let maxVal = minVal;
+    for (let i = lo + 1; i < hi; i++) {
+      const v = score(inner[i]);
+      if (v < minVal) {
+        minVal = v;
+        minIdx = i;
+      }
+      if (v > maxVal) {
+        maxVal = v;
+        maxIdx = i;
+      }
     }
     if (minIdx === maxIdx) {
       out.push(inner[minIdx]);
@@ -506,6 +662,21 @@ export function parseUtilStreamLines(
   };
   let latestTsEpoch: number | null = null;
   let sampleCount = 0;
+  let latestEta: DagRunEta | null = null;
+  const rawEtaSeries: DagEtaSeriesPoint[] = [];
+
+  const recordEta = (rawEta: unknown, frameTsSec: number | null, elapsedSec: number) => {
+    const eta = parseEtaFrame(rawEta, frameTsSec);
+    if (!eta) return;
+    latestEta = eta;
+    rawEtaSeries.push({
+      ts: frameTsSec !== null && Number.isFinite(frameTsSec) ? Math.round(frameTsSec) : null,
+      elapsedSeconds: Math.round(elapsedSec * 10) / 10,
+      remaining_s: eta.remaining_s,
+      work_progress_pct: eta.work_progress_pct,
+      phase: eta.phase,
+    });
+  };
 
   const record = (host: string, dim: string, t: number, p: number | null, raw: string) => {
     hostSet.add(host);
@@ -543,6 +714,8 @@ export function parseUtilStreamLines(
     const hostsObj = row.hosts;
     if (!hostsObj || typeof hostsObj !== "object" || Array.isArray(hostsObj)) return false;
     updateTs(row.ts, false);
+    const frameTsSec = asNum(row.ts);
+    recordEta(row.eta, frameTsSec, t);
     timestamps.push(t);
     const disp = row.dispatch && typeof row.dispatch === "object" && !Array.isArray(row.dispatch)
       ? (row.dispatch as Record<string, unknown>)
@@ -640,6 +813,10 @@ export function parseUtilStreamLines(
     const hostsObj = row.hosts;
     if (!hostsObj || typeof hostsObj !== "object" || Array.isArray(hostsObj)) return false;
     updateTs(row.ts_ms, true);
+    updateTs(row.ts, false);
+    const tsMs = asNum(row.ts_ms);
+    const frameTsSec = asNum(row.ts) ?? (tsMs !== null ? tsMs / 1000 : null);
+    recordEta(row.eta, frameTsSec, t);
     timestamps.push(t);
     const disp = row.dispatch && typeof row.dispatch === "object" && !Array.isArray(row.dispatch)
       ? (row.dispatch as Record<string, unknown>)
@@ -983,6 +1160,8 @@ export function parseUtilStreamLines(
       hostCount: hosts.length,
       hosts,
       dispatch: latestDispatch,
+      latestEta,
+      etaSeries: downsampleEtaSeries(rawEtaSeries, maxPoints),
       serverViews,
       resourceViews,
     },

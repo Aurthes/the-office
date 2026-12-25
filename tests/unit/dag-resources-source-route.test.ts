@@ -168,4 +168,89 @@ describe("dag-resources source & API route", () => {
     );
     expect(missingRes.status).toBe(404);
   });
+
+  it("exposes latestEta and bounded etaSeries from util_stream.jsonl while remaining backward compatible with legacy runs", async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const compactEtaLine = JSON.stringify({
+      event: "u",
+      ts: now - 5,
+      t: 120,
+      r: 8,
+      cr: 16,
+      tr: 2,
+      sc: 1.1,
+      h: { S10: { c: [40, 36, 64] } },
+      eta: {
+        rem: 4320.0,
+        wrk: 4320.0,
+        crt: 540.0,
+        pct: 38.4,
+        ph: "steady",
+        cf: "high",
+        dc: 4120,
+        tc: 10976,
+        cls: [
+          ["wash_trade_score", 784, 784, 0.0],
+          ["mm_backtest", 3100, 10192, 4305.0],
+        ],
+      },
+    });
+    const legacyLine = JSON.stringify({
+      schema: 1,
+      event: "util_sample",
+      ts: now - 20,
+      elapsed_s: 60,
+      hosts: { S10: { cpu_actual: 20, cpu_target: 64 } },
+    });
+
+    writeRun("run-with-eta", {
+      statusJson: { state: "running", started_at: "2026-12-25T01:00:00Z" },
+      utilLines: [compactEtaLine],
+      launchPid: { inState: true, pid: String(process.pid) },
+      mtimeMs: (now - 2) * 1000,
+    });
+    writeRun("run-legacy-no-eta", {
+      statusJson: { state: "succeeded", finished_at: "2026-12-25T00:50:00Z" },
+      utilLines: [legacyLine],
+      mtimeMs: (now - 30) * 1000,
+    });
+
+    const etaRes = await GET(
+      new Request("http://localhost/api/monitoring/dag-resources?runId=run-with-eta"),
+    );
+    expect(etaRes.status).toBe(200);
+    expect(etaRes.headers.get("cache-control")).toBe("no-store");
+    const etaBody = await etaRes.json();
+    expect(etaBody.utilization.latestEta).toEqual({
+      remaining_s: 4320,
+      work_s: 4320,
+      crit_s: 540,
+      work_progress_pct: 38.4,
+      phase: "steady",
+      confidence: "high",
+      done_compute: 4120,
+      total_compute: 10976,
+      expected_finish_ts: Math.round(now - 5 + 4320),
+      classes: [
+        { name: "wash_trade_score", done: 784, total: 784, remaining_s: 0 },
+        { name: "mm_backtest", done: 3100, total: 10192, remaining_s: 4305 },
+      ],
+    });
+    expect(etaBody.utilization.etaSeries).toHaveLength(1);
+    expect(etaBody.utilization.etaSeries[0]).toMatchObject({
+      elapsedSeconds: 120,
+      remaining_s: 4320,
+      work_progress_pct: 38.4,
+      phase: "steady",
+    });
+
+    const legacyRes = await GET(
+      new Request("http://localhost/api/monitoring/dag-resources?runId=run-legacy-no-eta"),
+    );
+    expect(legacyRes.status).toBe(200);
+    const legacyBody = await legacyRes.json();
+    expect(legacyBody.utilization.hasStream).toBe(true);
+    expect(legacyBody.utilization.latestEta).toBeNull();
+    expect(legacyBody.utilization.etaSeries).toEqual([]);
+  });
 });

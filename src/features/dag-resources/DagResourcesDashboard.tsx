@@ -6,6 +6,7 @@ import { useUiText } from "@/lib/i18n/ui-language";
 import type {
   DagCurvePoint,
   DagResourcesPayload,
+  DagRunEta,
   DagRunSummary,
   DagSeriesCurve,
 } from "@/lib/dag-resources/types";
@@ -30,6 +31,39 @@ function formatElapsed(sec: number): string {
   if (h > 0) return `${h}h${String(m).padStart(2, "0")}m${String(sc).padStart(2, "0")}s`;
   if (m > 0) return `${m}m${String(sc).padStart(2, "0")}s`;
   return `${sc}s`;
+}
+
+function formatEtaDuration(sec: number): string {
+  const s = Math.max(0, Math.round(sec));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sc = s % 60;
+  if (h > 0) return m > 0 ? `~${h}h ${m}m` : `~${h}h`;
+  if (m > 0) return sc > 0 ? `~${m}m ${sc}s` : `~${m}m`;
+  return `~${sc}s`;
+}
+
+function formatEtaDurationCompact(sec: number): string {
+  const s = Math.max(0, Math.round(sec));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sc = s % 60;
+  if (h > 0) return `~${h}h${String(m).padStart(2, "0")}m`;
+  if (m > 0) return sc > 0 ? `~${m}m${String(sc).padStart(2, "0")}s` : `~${m}m`;
+  return `~${sc}s`;
+}
+
+function formatExpectedFinishTime(tsSec: number): string {
+  const d = new Date(tsSec * 1000);
+  if (Number.isNaN(d.getTime())) return "";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const hhmm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  const now = new Date();
+  const sameDay =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate();
+  return sameDay ? hhmm : `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${hhmm}`;
 }
 
 function formatShortTime(run: DagRunSummary): string {
@@ -71,6 +105,142 @@ function livenessOptionTag(run: DagRunSummary): string {
   if (run.liveness === "ACTIVE") return "● ACTIVE";
   if (run.liveness === "STALE") return "▲ STALE";
   return `■ ENDED (${run.state})`;
+}
+
+interface RunEtaSummaryCardProps {
+  run: DagRunSummary;
+  eta: DagRunEta | null;
+  t: (text: string, values?: Record<string, string | number>) => string;
+}
+
+function RunEtaSummaryCard({ run, eta, t }: RunEtaSummaryCardProps) {
+  if (!eta) {
+    return (
+      <div
+        className="dag-eta-card dag-eta-legacy"
+        data-testid="dag-eta-card"
+        data-eta-state="legacy"
+      >
+        <span className="dag-eta-kicker">{t("Run ETA")}</span>
+        <span className="dag-eta-legacy-text">{t("No ETA available (legacy run)")}</span>
+      </div>
+    );
+  }
+
+  const isDone = run.liveness === "ENDED" || eta.phase === "done";
+  const headline = isDone
+    ? t("Completed")
+    : eta.phase === "warming_up" && eta.remaining_s === null
+      ? t("Warming up estimate…")
+      : eta.remaining_s === null
+        ? t("Estimating…")
+        : formatEtaDuration(eta.remaining_s);
+
+  const finishTimeStr =
+    !isDone && eta.expected_finish_ts !== null
+      ? formatExpectedFinishTime(eta.expected_finish_ts)
+      : "";
+
+  const progressPct = eta.work_progress_pct ?? (isDone ? 100 : null);
+  const barWidth = progressPct !== null ? Math.min(100, Math.max(0, progressPct)) : 0;
+
+  return (
+    <div
+      className={`dag-eta-card dag-eta-phase-card-${isDone ? "done" : eta.phase}`}
+      data-testid="dag-eta-card"
+      data-eta-state={isDone ? "done" : eta.phase}
+    >
+      <div className="dag-eta-top-row">
+        <div className="dag-eta-primary">
+          <span className="dag-eta-kicker">{t("Run ETA")}</span>
+          <strong className="dag-eta-remaining" data-testid="dag-eta-remaining">
+            {headline}
+          </strong>
+          {finishTimeStr ? (
+            <span className="dag-eta-finish" data-testid="dag-eta-finish">
+              {t("Est. finish {time}", { time: finishTimeStr })}
+            </span>
+          ) : null}
+        </div>
+
+        <div className="dag-eta-badges">
+          {eta.work_s !== null ? (
+            <span className="dag-eta-chip">
+              {t("Work {duration}", { duration: formatEtaDuration(eta.work_s) })}
+            </span>
+          ) : null}
+          {eta.crit_s !== null ? (
+            <span className="dag-eta-chip">
+              {t("Critical path {duration}", { duration: formatEtaDuration(eta.crit_s) })}
+            </span>
+          ) : null}
+          <span
+            className={`dag-eta-badge dag-eta-phase-${eta.phase}`}
+            data-eta-phase={eta.phase}
+            title={t("ETA phase")}
+          >
+            {eta.phase}
+          </span>
+          <span
+            className={`dag-eta-badge dag-eta-conf-${eta.confidence}`}
+            data-eta-confidence={eta.confidence}
+          >
+            {t("Confidence: {level}", { level: eta.confidence })}
+          </span>
+        </div>
+      </div>
+
+      <div className="dag-eta-progress-row">
+        <div
+          className="dag-eta-progress-track"
+          role="progressbar"
+          aria-label={t("Work-weighted progress")}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={progressPct ?? 0}
+        >
+          <div className="dag-eta-progress-fill" style={{ width: `${barWidth}%` }} />
+        </div>
+        <span className="dag-eta-progress-pct" data-testid="dag-eta-pct">
+          {progressPct !== null ? `${progressPct.toFixed(1)}%` : "—"}
+        </span>
+        {eta.done_compute !== null && eta.total_compute !== null ? (
+          <span className="dag-eta-compute-counts" data-testid="dag-eta-counts">
+            {eta.done_compute} / {eta.total_compute}
+          </span>
+        ) : null}
+      </div>
+
+      {eta.classes.length > 0 ? (
+        <div className="dag-eta-classes" data-testid="dag-eta-classes">
+          {eta.classes.map((cls) => {
+            const clsDone = cls.total > 0 && cls.done >= cls.total;
+            const showRem = !isDone && !clsDone && cls.remaining_s !== null && cls.remaining_s > 0;
+            return (
+              <span
+                key={cls.name}
+                className={`dag-eta-class-chip${clsDone ? " done" : ""}`}
+                title={`${cls.name}: ${cls.done}/${cls.total}`}
+              >
+                <code>{cls.name}</code>{" "}
+                <span>
+                  {cls.done}/{cls.total}
+                </span>
+                {showRem ? (
+                  <>
+                    {" "}
+                    <span className="dag-eta-class-rem">
+                      ({formatEtaDurationCompact(cls.remaining_s!)})
+                    </span>
+                  </>
+                ) : null}
+              </span>
+            );
+          })}
+        </div>
+      ) : null}
+    </div>
+  );
 }
 
 interface TimeSeriesChartProps {
@@ -557,6 +727,8 @@ export function DagResourcesDashboard() {
       {/* Dual-View Toolbar & Summary Metrics */}
       {selectedRun && util && util.hasStream ? (
         <>
+          <RunEtaSummaryCard run={selectedRun} eta={util.latestEta} t={t} />
+
           <div className="dag-ts-toolbar">
             <div className="dag-ts-tabs" role="tablist" aria-label={t("Resource chart views")}>
               <button
