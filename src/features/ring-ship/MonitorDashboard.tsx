@@ -15,17 +15,19 @@ import { ParticipationDashboard } from "@/features/participation/ParticipationDa
 import { CapacityDashboard } from "@/features/rate-limit-capacity/CapacityDashboard";
 import { FillProbabilityDashboard } from "@/features/fill-probability/FillProbabilityDashboard";
 import { MakerMarkoutDashboard } from "@/features/maker-markout/MakerMarkoutDashboard";
+import { DagResourcesDashboard } from "@/features/dag-resources/DagResourcesDashboard";
 import "./monitor-dashboard.css";
 
 const embedsParticipation = (link: MonitorLink) => link.url === "/market-participation/";
 const embedsCapacity = (link: MonitorLink) => link.url === "/rate-limit-capacity/";
 const embedsFillProbability = (link: MonitorLink) => link.url === "/fill-probability/";
 const embedsMarkout = (link: MonitorLink) => link.url === "/maker-markout/";
-const embedsMonitor = (link: MonitorLink) => embedsParticipation(link) || embedsCapacity(link) || embedsFillProbability(link) || embedsMarkout(link);
+const embedsDagResources = (link: MonitorLink) => link.url === "/dag-resources/";
+const embedsMonitor = (link: MonitorLink) => embedsParticipation(link) || embedsCapacity(link) || embedsFillProbability(link) || embedsMarkout(link) || embedsDagResources(link);
 
 export function MonitorDashboard({ open, onClose }: { open: boolean; onClose: () => void }) {
   const t = useUiText(), dialog = useRef<HTMLDialogElement>(null);
-  const [view, setView] = useState<"hub" | "configure" | "participation" | "capacity" | "fill-probability" | "maker-markout">("hub");
+  const [view, setView] = useState<"hub" | "configure" | "participation" | "capacity" | "fill-probability" | "maker-markout" | "dag-resources">("hub");
   const [embedded, setEmbedded] = useState<MonitorLink | null>(null);
   const [links, setLinks] = useState<MonitorLink[]>(() => {
     const url = strategyMonitorUrl();
@@ -53,6 +55,7 @@ export function MonitorDashboard({ open, onClose }: { open: boolean; onClose: ()
   const configure = () => { setDraft(links.map(link => ({ ...link }))); setError(""); setView("configure"); };
   const launch = (link: MonitorLink) => {
     if (link.url === "/mm-backtest/") { window.location.assign(link.url); return; }
+    if (embedsDagResources(link)) { setEmbedded(link); setView("dag-resources"); setError(""); return; }
     if (embedsMarkout(link)) { setEmbedded(link); setView("maker-markout"); setError(""); return; }
     if (embedsFillProbability(link)) { setEmbedded(link); setView("fill-probability"); setError(""); return; }
     if (embedsCapacity(link)) { setEmbedded(link); setView("capacity"); setError(""); return; }
@@ -79,12 +82,13 @@ export function MonitorDashboard({ open, onClose }: { open: boolean; onClose: ()
   if (!links.some(embedsCapacity)) monitors.push({ id: "builtin:capacity", label: t("Order capacity"), url: "/rate-limit-capacity/", visual: "chart" });
   if (!links.some(embedsFillProbability)) monitors.push({ id: "builtin:fill-probability", label: t("Fill probability"), url: "/fill-probability/", visual: "chart" });
   if (!links.some(embedsMarkout)) monitors.push({ id: "builtin:maker-markout", label: t("Maker markout"), url: "/maker-markout/", visual: "chart" });
+  if (!links.some(embedsDagResources)) monitors.push({ id: "builtin:dag-resources", label: t("DAG resource monitor"), url: "/dag-resources/", visual: "chart" });
   if (typeof document === "undefined") return null;
   return createPortal(<dialog ref={dialog} className="monitor-dialog" aria-label={t("Monitor room")} onCancel={event => { event.preventDefault(); close(); }}>
     <div className="monitor-frame" data-view={view}>
       <header className="monitor-header">
         <button className="monitor-icon-button" type="button" aria-label={view === "hub" ? t("Back to ship") : t("Back to monitors")} onClick={() => { if (view === "hub") close(); else back(); }}><ArrowLeft size={18} /></button>
-        <div className="monitor-title"><span><Monitor size={14} />{t("MONITOR ROOM")}</span><h1>{view === "participation" || view === "capacity" || view === "fill-probability" || view === "maker-markout" ? embedded?.label : view === "configure" ? t("Configure monitors") : t("Operations console")}</h1></div>
+        <div className="monitor-title"><span><Monitor size={14} />{t("MONITOR ROOM")}</span><h1>{view === "participation" || view === "capacity" || view === "fill-probability" || view === "maker-markout" || view === "dag-resources" ? embedded?.label : view === "configure" ? t("Configure monitors") : t("Operations console")}</h1></div>
         <span className="monitor-header-detail">{t("SHIP SYSTEMS")}</span>
         {view === "hub" ? <button className="monitor-action" type="button" onClick={configure} disabled={loading}><Settings2 size={15} /><span>{t("Configure")}</span></button> : null}
         <button className="monitor-icon-button" type="button" onClick={close} aria-label={t("Close monitoring dashboard")}><X size={19} /></button>
@@ -106,6 +110,7 @@ export function MonitorDashboard({ open, onClose }: { open: boolean; onClose: ()
         {open && view === "capacity" ? <CapacityDashboard /> : null}
         {open && view === "fill-probability" ? <FillProbabilityDashboard /> : null}
         {open && view === "maker-markout" ? <MakerMarkoutDashboard /> : null}
+        {open && view === "dag-resources" ? <DagResourcesDashboard /> : null}
         {view === "configure" ? <form className="monitor-config" onSubmit={event => { event.preventDefault(); void save(); }}>
           <div className="monitor-intro"><div><h2>{t("Your dashboard shortcuts")}</h2><p>{t("Names, links, and illustrations are shared across your devices.")}</p></div></div>
           {draft.map((link, index) => <fieldset className="monitor-config-link" key={link.id} disabled={saving}>
@@ -117,7 +122,7 @@ export function MonitorDashboard({ open, onClose }: { open: boolean; onClose: ()
           <div className="monitor-config-footer"><button className="monitor-action" type="button" disabled={draft.length >= 8 || saving} onClick={() => setDraft(current => [...current, { id: crypto.randomUUID(), label: "", url: "", visual: "chart" }])}><Plus size={15} />{t("Add a monitor")}</button><button type="submit" className="monitor-primary" disabled={saving}><Check size={16} />{saving ? t("Saving…") : t("Save monitors")}</button></div>
         </form> : null}
       </div>
-      <footer className="monitor-frame-footer"><span>{t("MONITOR ROOM")}</span><span>{view === "capacity" || view === "fill-probability" || view === "maker-markout" ? t("Dashboard") : t("DASHBOARD LAUNCHER")}</span><span>{t("ESC TO RETURN")}</span></footer>
+      <footer className="monitor-frame-footer"><span>{t("MONITOR ROOM")}</span><span>{view === "capacity" || view === "fill-probability" || view === "maker-markout" || view === "dag-resources" ? t("Dashboard") : t("DASHBOARD LAUNCHER")}</span><span>{t("ESC TO RETURN")}</span></footer>
     </div>
   </dialog>, document.body);
 }
