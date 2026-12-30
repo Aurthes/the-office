@@ -4,6 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
 const crypto = require("node:crypto");
+const { execFile } = require("node:child_process");
 const { TextDecoder } = require("node:util");
 const { resolveUpload, MAX_ATTACHMENTS } = require("./codex-session-uploads");
 const { referenceForPath, describeSessionAssets } = require("./codex-session-assets");
@@ -33,6 +34,31 @@ const {
 } = require("./office-session-recovery");
 
 const MAX_SUBAGENT_ACTIVITIES = 20;
+const DEFAULT_WIRE_IDLE_TTL_MS = 20 * 60 * 1000;
+const DEFAULT_WIRE_MAX_RSS_MB = 1024;
+const DEFAULT_WIRE_RECYCLE_COOLDOWN_MS = 5 * 60 * 1000;
+const DEFAULT_MAX_IDLE_WIRES = 4;
+const DEFAULT_IDLE_WIRE_GRACE_MS = 2 * 60 * 1000;
+const DEFAULT_WIRE_SWEEP_INTERVAL_MS = 60 * 1000;
+
+function readNonNegativeIntEnv(name, fallback) {
+  const raw = process.env[name];
+  if (raw === undefined || raw === null || raw === "") return fallback;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : fallback;
+}
+
+function defaultMeasurePidMemoryMb(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return Promise.resolve(null);
+  return new Promise(resolve => {
+    execFile("ps", ["-o", "rss=", "-p", String(pid)], { timeout: 2000 }, (error, stdout) => {
+      if (error || typeof stdout !== "string") return resolve(null);
+      const kb = Number(stdout.trim());
+      if (!Number.isFinite(kb) || kb <= 0) return resolve(null);
+      resolve(kb / 1024);
+    });
+  });
+}
 const QUEUE_MODES = Object.freeze([
   Object.freeze({ id: "queue", name: "Queue", allowed: true }),
   Object.freeze({ id: "steer", name: "Steer", allowed: true }),
@@ -314,19 +340,31 @@ class AntigravitySessionRuntime {
   id = "antigravity";
   label = "Antigravity";
   templates = false;
-  constructor({ command, directory, store, publish, disconnected, mcpForSession, replyContext, taskScope, instructions, workContext, mcpServers = [], queueUser = null, hasQueued = null, queuedReceipt = null, maintenanceHeld = () => false, canRetry = null, resumed = null, dictationStatus = null, agyConversationsDir = DEFAULT_CONVERSATIONS_DIR, agyBrainDir = null, retryDelayMs = RETRY_DELAY_MS, maxAutoRetries = MAX_AUTO_RETRIES, createClient = null }) {
+  constructor({ command, directory, store, publish, disconnected, mcpForSession, replyContext, taskScope, instructions, workContext, mcpServers = [], queueUser = null, hasQueued = null, queuedReceipt = null, maintenanceHeld = () => false, canRetry = null, resumed = null, dictationStatus = null, agyConversationsDir = DEFAULT_CONVERSATIONS_DIR, agyBrainDir = null, retryDelayMs = RETRY_DELAY_MS, maxAutoRetries = MAX_AUTO_RETRIES, createClient = null, wireIdleTtlMs = readNonNegativeIntEnv("CLAW3D_AGY_WIRE_IDLE_TTL_MS", DEFAULT_WIRE_IDLE_TTL_MS), wireMaxRssMb = readNonNegativeIntEnv("CLAW3D_AGY_WIRE_MAX_RSS_MB", DEFAULT_WIRE_MAX_RSS_MB), wireRecycleCooldownMs = readNonNegativeIntEnv("CLAW3D_AGY_WIRE_RECYCLE_COOLDOWN_MS", DEFAULT_WIRE_RECYCLE_COOLDOWN_MS), maxIdleWires = readNonNegativeIntEnv("CLAW3D_AGY_MAX_IDLE_WIRES", DEFAULT_MAX_IDLE_WIRES), idleWireGraceMs = readNonNegativeIntEnv("CLAW3D_AGY_IDLE_WIRE_GRACE_MS", DEFAULT_IDLE_WIRE_GRACE_MS), wireSweepIntervalMs = readNonNegativeIntEnv("CLAW3D_AGY_WIRE_SWEEP_INTERVAL_MS", DEFAULT_WIRE_SWEEP_INTERVAL_MS), measurePidMemoryMb = defaultMeasurePidMemoryMb, now = () => Date.now() }) {
     this.command = command;
     this.directory = path.join(directory, "antigravity");
     this.store = store;
     this.publish = publish; this.disconnected = disconnected;
     Object.assign(this, { mcpServers, mcpForSession, replyContext, taskScope, instructions, workContext, queueUser, hasQueued, queuedReceipt, maintenanceHeld, canRetry, resumed, dictationStatus, agyConversationsDir, agyBrainDir });
     this.createClient = createClient || ((cmd, onMessage, onClose, options) => new AntigravityAcpClient(cmd, onMessage, onClose, options));
+    this.wireIdleTtlMs = Number.isFinite(wireIdleTtlMs) && wireIdleTtlMs >= 0 ? wireIdleTtlMs : DEFAULT_WIRE_IDLE_TTL_MS;
+    this.wireMaxRssMb = Number.isFinite(wireMaxRssMb) && wireMaxRssMb >= 0 ? wireMaxRssMb : DEFAULT_WIRE_MAX_RSS_MB;
+    this.wireRecycleCooldownMs = Number.isFinite(wireRecycleCooldownMs) && wireRecycleCooldownMs >= 0 ? wireRecycleCooldownMs : DEFAULT_WIRE_RECYCLE_COOLDOWN_MS;
+    this.maxIdleWires = Number.isFinite(maxIdleWires) && maxIdleWires >= 0 ? maxIdleWires : DEFAULT_MAX_IDLE_WIRES;
+    this.idleWireGraceMs = Number.isFinite(idleWireGraceMs) && idleWireGraceMs >= 0 ? idleWireGraceMs : DEFAULT_IDLE_WIRE_GRACE_MS;
+    this.wireSweepIntervalMs = Number.isFinite(wireSweepIntervalMs) && wireSweepIntervalMs >= 0 ? wireSweepIntervalMs : DEFAULT_WIRE_SWEEP_INTERVAL_MS;
+    this.measurePidMemoryMb = typeof measurePidMemoryMb === "function" ? measurePidMemoryMb : defaultMeasurePidMemoryMb;
+    this.now = typeof now === "function" ? now : () => Date.now();
     this.sessions = new Map();
     this.minVersions = new Map();
     this.joined = new Map();
     this.byNative = new Map();
     this.wires = new Map();
     this.wireMeta = new WeakMap();
+    this.recycling = new Map();
+    this.lastRssRecycleAt = new Map();
+    this.wireSweepTimer = null;
+    this.wireSweepRunning = false;
     this.workspaceGeneration = new Map();
     this.ephemeralClients = new Set();
     this.runtimeGeneration = 0;
@@ -511,6 +549,35 @@ class AntigravitySessionRuntime {
     if (this.id !== "antigravity") return null;
     return this.store?.antigravityAutoCompactOverride?.() ?? null;
   }
+  touchWire(entry) {
+    if (entry) entry.lastActivityAt = this.now();
+  }
+  isWireMaintenanceHeld(key, entry) {
+    if (!entry?.client || typeof this.maintenanceHeld !== "function") return false;
+    for (const [id, state] of this.sessions.entries()) {
+      if (!state) continue;
+      const onWire = state.wire === entry.client || this.joined.get(state.key) === entry.client;
+      let sameWorkspace = false;
+      if (!onWire) {
+        try { sameWorkspace = this.workspaceKey(this.store.get(id)?.workspace) === key; } catch {}
+      }
+      if ((onWire || sameWorkspace) && this.maintenanceHeld(id)) return true;
+    }
+    return false;
+  }
+  hasQueuedOnWire(key, entry) {
+    if (!entry?.client || typeof this.hasQueued !== "function") return false;
+    for (const [id, state] of this.sessions.entries()) {
+      if (!state) continue;
+      const onWire = state.wire === entry.client || this.joined.get(state.key) === entry.client;
+      let sameWorkspace = false;
+      if (!onWire) {
+        try { sameWorkspace = this.workspaceKey(this.store.get(id)?.workspace) === key; } catch {}
+      }
+      if ((onWire || sameWorkspace) && this.hasQueued(id)) return true;
+    }
+    return false;
+  }
   isWireBusy(key, entry) {
     if (!entry?.client || entry.client.failure) return false;
     if (entry.client.pending?.size > 0) return true;
@@ -527,22 +594,129 @@ class AntigravitySessionRuntime {
     }
     return false;
   }
-  async recycleWire(key, entry) {
+  async recycleWire(key, entry, reason = null) {
     if (!entry || this.wires.get(key) !== entry) return false;
+    const effectiveReason = reason || entry.recycleReason || null;
     entry.recyclePending = false;
+    entry.recycleReason = null;
+    if (effectiveReason === "rss") this.lastRssRecycleAt.set(key, this.now());
     const client = entry.client;
     this.onWireClosed(key, client);
-    if (client && typeof client.close === "function") {
-      await Promise.resolve(client.close()).catch(() => {});
+    const closing = (async () => {
+      if (client && typeof client.close === "function") {
+        await Promise.resolve(client.close()).catch(() => {});
+      }
+    })();
+    const previous = this.recycling.get(key);
+    const chained = previous ? previous.finally(() => closing) : closing;
+    this.recycling.set(key, chained);
+    try {
+      await chained;
+    } finally {
+      if (this.recycling.get(key) === chained) this.recycling.delete(key);
     }
     return true;
   }
   maybeRecycleWire(key, entry = this.wires.get(key)) {
     if (this.closed || this.id !== "antigravity" || !entry || this.wires.get(key) !== entry) return false;
     if (!entry.recyclePending || entry.client?.failure) return false;
-    if (this.isWireBusy(key, entry)) return false;
-    void this.recycleWire(key, entry);
+    if (this.isWireBusy(key, entry) || this.isWireMaintenanceHeld(key, entry)) return false;
+    void this.recycleWire(key, entry, entry.recycleReason);
     return true;
+  }
+  wireGovernanceEnabled() {
+    if (this.id !== "antigravity" || this.wireSweepIntervalMs <= 0) return false;
+    return this.wireIdleTtlMs > 0 || this.wireMaxRssMb > 0 || this.maxIdleWires > 0;
+  }
+  stopWireSweep() {
+    if (this.wireSweepTimer) {
+      clearTimeout(this.wireSweepTimer);
+      this.wireSweepTimer = null;
+    }
+  }
+  scheduleWireSweep() {
+    if (this.closed || !this.wireGovernanceEnabled() || this.wires.size === 0 || this.wireSweepTimer) return;
+    this.wireSweepTimer = setTimeout(() => {
+      this.wireSweepTimer = null;
+      void this.sweepWires().finally(() => this.scheduleWireSweep());
+    }, this.wireSweepIntervalMs);
+    this.wireSweepTimer.unref?.();
+  }
+  async measureWireMemoryMb(client) {
+    const pid = client?.pid ?? client?.child?.pid ?? null;
+    if (!Number.isInteger(pid) || pid <= 0) return null;
+    try {
+      const value = await this.measurePidMemoryMb(pid);
+      return Number.isFinite(value) && value > 0 ? value : null;
+    } catch {
+      return null;
+    }
+  }
+  async sweepWires() {
+    if (this.closed || this.id !== "antigravity" || this.wireSweepRunning) return { recycled: [], deferred: [] };
+    this.wireSweepRunning = true;
+    const recycled = [];
+    const deferred = [];
+    try {
+      const now = this.now();
+      const idleCandidates = [];
+      for (const [key, entry] of [...this.wires.entries()]) {
+        if (this.closed) break;
+        if (!entry?.client || entry.client.failure || this.wires.get(key) !== entry) continue;
+        const busy = this.isWireBusy(key, entry);
+        const held = this.isWireMaintenanceHeld(key, entry);
+        if (entry.recyclePending) {
+          if (!busy && !held) {
+            await this.recycleWire(key, entry, entry.recycleReason);
+            recycled.push({ key, reason: entry.recycleReason || "pending" });
+          } else {
+            deferred.push({ key, reason: entry.recycleReason || "pending" });
+          }
+          continue;
+        }
+        const idleMs = Math.max(0, now - (entry.lastActivityAt ?? entry.createdAt ?? now));
+        const queued = !busy && !held ? this.hasQueuedOnWire(key, entry) : false;
+        if (this.wireIdleTtlMs > 0 && !busy && !held && !queued && idleMs >= this.wireIdleTtlMs) {
+          await this.recycleWire(key, entry, "idle-ttl");
+          recycled.push({ key, reason: "idle-ttl" });
+          continue;
+        }
+        if (this.wireMaxRssMb > 0) {
+          const lastRssAt = this.lastRssRecycleAt.get(key) ?? -Infinity;
+          if (now - lastRssAt >= this.wireRecycleCooldownMs) {
+            const rssMb = await this.measureWireMemoryMb(entry.client);
+            if (this.closed || this.wires.get(key) !== entry || entry.client.failure) continue;
+            if (rssMb !== null && rssMb >= this.wireMaxRssMb) {
+              if (!this.isWireBusy(key, entry) && !this.isWireMaintenanceHeld(key, entry)) {
+                await this.recycleWire(key, entry, "rss");
+                recycled.push({ key, reason: "rss", rssMb });
+                continue;
+              }
+              entry.recyclePending = true;
+              entry.recycleReason = "rss";
+              deferred.push({ key, reason: "rss", rssMb });
+              continue;
+            }
+          }
+        }
+        if (this.maxIdleWires > 0 && !busy && !held && !queued && idleMs >= this.idleWireGraceMs) {
+          idleCandidates.push({ key, entry, lastActivityAt: entry.lastActivityAt ?? entry.createdAt ?? 0 });
+        }
+      }
+      if (!this.closed && this.maxIdleWires > 0 && idleCandidates.length > this.maxIdleWires) {
+        idleCandidates.sort((a, b) => a.lastActivityAt - b.lastActivityAt);
+        const overflow = idleCandidates.slice(0, idleCandidates.length - this.maxIdleWires);
+        for (const { key, entry } of overflow) {
+          if (this.wires.get(key) !== entry || entry.client?.failure) continue;
+          if (this.isWireBusy(key, entry) || this.isWireMaintenanceHeld(key, entry) || this.hasQueuedOnWire(key, entry)) continue;
+          await this.recycleWire(key, entry, "idle-lru");
+          recycled.push({ key, reason: "idle-lru" });
+        }
+      }
+      return { recycled, deferred };
+    } finally {
+      this.wireSweepRunning = false;
+    }
   }
   async applyAutoCompactOverride(nextOverride = this.currentAutoCompactOverride()) {
     if (this.closed || this.id !== "antigravity") return { recycled: [], deferred: [] };
@@ -869,16 +1043,29 @@ class AntigravitySessionRuntime {
     if (previous) {
       const nextFloor = Math.max(this.minVersions.get(id) || 0, previous.version || 0) + 1;
       this.minVersions.set(id, nextFloor);
+      const retiredWire = previous.wire;
+      const retiredNativeId = previous.nativeId;
+      const shouldCloseRetired = Boolean(
+        retiredNativeId
+        && retiredWire
+        && !retiredWire.failure
+        && this.isActiveWire(retiredWire)
+        && this.joined.get(previous.key) === retiredWire
+        && this.capabilitiesForWire(retiredWire)?.sessionCapabilities?.close !== false
+      );
       this.sessions.delete(id);
       this.joined.delete(previous.key);
-      if (previous.nativeId) {
-        if (this.byNative.get(previous.nativeId)?.id === id) this.byNative.delete(previous.nativeId);
-        const entry = this.wireEntryFor(previous.wire);
-        if (entry?.byNative.get(previous.nativeId)?.id === id) entry.byNative.delete(previous.nativeId);
+      if (retiredNativeId) {
+        if (this.byNative.get(retiredNativeId)?.id === id) this.byNative.delete(retiredNativeId);
+        const entry = this.wireEntryFor(retiredWire);
+        if (entry?.byNative.get(retiredNativeId)?.id === id) entry.byNative.delete(retiredNativeId);
       }
       previous.bridge?.close?.();
       previous.bridge = null;
       previous.wire = null;
+      if (shouldCloseRetired && typeof retiredWire.call === "function") {
+        void retiredWire.call("session/close", { sessionId: retiredNativeId }).catch(() => {});
+      }
     }
     this.publish({ type: "sessionChanged", threadId: id });
   }
@@ -1006,6 +1193,7 @@ class AntigravitySessionRuntime {
       }
     }
     if (!this.closed) {
+      if (this.wires.size === 0) this.stopWireSweep();
       if (!this.available()) this.disconnected?.();
       for (const id of affectedIds) {
         const state = this.sessions.get(id);
@@ -1023,13 +1211,24 @@ class AntigravitySessionRuntime {
     const key = this.workspaceKey(workspace);
     const existing = this.wires.get(key);
     if (existing && !existing.client.failure) {
-      if (existing.recyclePending && !this.isWireBusy(key, existing)) {
-        void this.recycleWire(key, existing);
+      if (existing.recyclePending && !this.isWireBusy(key, existing) && !this.isWireMaintenanceHeld(key, existing)) {
+        await this.recycleWire(key, existing, existing.recycleReason);
       } else {
+        this.touchWire(existing);
         return existing.connection;
       }
     }
+    if (this.recycling.has(key)) {
+      await this.recycling.get(key).catch(() => {});
+      if (this.closed) throw unavailable(this.label + " on this host");
+      const raced = this.wires.get(key);
+      if (raced && !raced.client.failure) {
+        this.touchWire(raced);
+        return raced.connection;
+      }
+    }
     const autoCompactOverride = this.currentAutoCompactOverride();
+    const now = this.now();
     const entry = {
       key,
       client: null,
@@ -1038,6 +1237,9 @@ class AntigravitySessionRuntime {
       byNative: new Map(),
       autoCompactOverride,
       recyclePending: false,
+      recycleReason: null,
+      createdAt: now,
+      lastActivityAt: now,
     };
     const client = this.id === "antigravity"
       ? this.createClient(
@@ -1073,6 +1275,7 @@ class AntigravitySessionRuntime {
       throw error;
     });
     this.wires.set(key, entry);
+    this.scheduleWireSweep();
     return entry.connection;
   }
   async open(row, state) {
@@ -1081,6 +1284,7 @@ class AntigravitySessionRuntime {
       const opened = await this.client(row.workspace);
       client = opened.client;
       const capabilities = opened.capabilities;
+      this.touchWire(this.wireEntryFor(client));
       if (this.joined.get(state.key) === client) return client;
       state.bridge ||= this.mcpForSession(row.id);
       state.wire = client;
@@ -1689,6 +1893,7 @@ class AntigravitySessionRuntime {
     }
     this.update(row, state, true);
     const wireKey = this.wireMeta.get(turn.client || state.wire)?.key ?? this.workspaceKey(row.workspace);
+    this.touchWire(this.wires.get(wireKey));
     this.maybeRecycleWire(wireKey);
     this.publish({ type: "turnEnded", threadId: row.id, turnId: turn.id, status, error: state.error, uncertain: state.uncertain });
     if (!saveFailed && (status === "failed" || status === "interrupted")) {
@@ -1782,6 +1987,7 @@ class AntigravitySessionRuntime {
     if (!this.isActiveWire(source)) return;
     const params = frame.params || {};
     const wireEntry = this.wireEntryFor(source);
+    this.touchWire(wireEntry);
     const row = wireEntry ? wireEntry.byNative.get(params.sessionId) : this.byNative.get(params.sessionId);
     const state = row && this.data(row);
     if (state && this.joined.has(state.key) && this.joined.get(state.key) !== source) return;
@@ -1941,6 +2147,7 @@ class AntigravitySessionRuntime {
   }
   async close() {
     this.closed = true;
+    this.stopWireSweep();
     this.runtimeGeneration++;
     this.scheduler.close();
     this.modelProbe = null;
@@ -1953,7 +2160,10 @@ class AntigravitySessionRuntime {
     for (const client of this.ephemeralClients) {
       if (client && typeof client.close === "function") toClose.add(client);
     }
+    const pendingRecycles = [...this.recycling.values()];
     this.wires.clear();
+    this.recycling.clear();
+    this.lastRssRecycleAt.clear();
     this.ephemeralClients.clear();
     this.joined.clear();
     this.byNative.clear();
@@ -1962,7 +2172,7 @@ class AntigravitySessionRuntime {
       state.bridge = null;
       state.wire = null;
     }
-    await Promise.allSettled([...toClose].map(wire => wire.close()));
+    await Promise.allSettled([...pendingRecycles, ...[...toClose].map(wire => wire.close())]);
   }
 }
 module.exports = { AntigravitySessionRuntime, normalizeWorkspaceKey, classifyAntigravityWarning, parseElicitationRequest, buildElicitationContent };

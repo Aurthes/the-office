@@ -126,7 +126,7 @@ export function createKirbyFigure(source: GLTF, makeCanvas = () => document.crea
         if (/Foot/.test(bone.name) && walking) bone.rotateX(step * (bone.name.includes("R") ? 1 : -1) * .22);
         if (/Arm/.test(bone.name)) bone.rotateZ(inhaling ? -.18 : holding ? Math.sin(time * 9) * .09 : playful ? Math.sin(time * 3) * .22 : step * .12);
       }
-      const tick = `${state.phase}:${Math.floor(time * 10)}`;
+      const tick = `${state.phase}:${time % 3.7 < .13 ? 1 : 0}`;
       if (faceTick !== tick) { paintFace(canvas, state.phase, time); faceTexture.needsUpdate = true; faceTick = tick; }
     },
     dispose() { equipment?.dispose(); faceTexture.dispose(); materials.forEach(material => material.dispose()); skeletons.forEach(skeleton => skeleton.dispose()); },

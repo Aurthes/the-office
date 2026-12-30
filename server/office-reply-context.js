@@ -37,6 +37,26 @@ const HOT_SOURCES_LIMIT = 128;
 const HOT_SOURCES_BATCH = 64;
 const HOT_INPUTS_LIMIT = 128;
 const HOT_PENDING_LIMIT = 128;
+const DEFAULT_MAX_HOT_CACHE = 64;
+const DEFAULT_MAX_ARCHIVE_CACHE = 8;
+const DEFAULT_MAX_QUESTION_CACHE = 512;
+
+function getLru(map, key) {
+  if (!map.has(key)) return undefined;
+  const value = map.get(key);
+  map.delete(key);
+  map.set(key, value);
+  return value;
+}
+
+function setLru(map, key, value, max) {
+  if (map.has(key)) map.delete(key);
+  map.set(key, value);
+  while (max > 0 && map.size > max) {
+    map.delete(map.keys().next().value);
+  }
+  return value;
+}
 
 class OfficeReplyContext {
   constructor(directory, options = {}) {
@@ -44,6 +64,9 @@ class OfficeReplyContext {
     this.archiveDirectory = path.join(this.directory, "archive");
     this.questionDirectory = path.join(directory, "questions");
     this.options = options;
+    this.maxHotCache = Number.isInteger(options.maxHotCache) && options.maxHotCache > 0 ? options.maxHotCache : DEFAULT_MAX_HOT_CACHE;
+    this.maxArchiveCache = Number.isInteger(options.maxArchiveCache) && options.maxArchiveCache > 0 ? options.maxArchiveCache : DEFAULT_MAX_ARCHIVE_CACHE;
+    this.maxQuestionCache = Number.isInteger(options.maxQuestionCache) && options.maxQuestionCache > 0 ? options.maxQuestionCache : DEFAULT_MAX_QUESTION_CACHE;
     this.cache = new Map();
     this.archiveCache = new Map();
     this.archivePresence = new Map();
@@ -51,24 +74,23 @@ class OfficeReplyContext {
   }
   read(id) {
     if (!/^[a-zA-Z0-9_-]{1,200}$/.test(id)) throw new Error("Invalid conversation identity");
-    if (!this.cache.has(id)) {
-      const file = path.join(this.directory, `${id}.json`);
-      let data = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : null;
-      if (data?.version !== 2) {
-        const old = data;
-        data = { version: 2, sources: {}, inputs: {}, turnId: null, focus: { questionIds: [] }, known: [], answers: {}, pending: {}, requests: {} };
-        // Old associations prove only message provenance, never a logical Q.
-        for (const context of Object.values(old?.questions || {})) for (const source of uniqueSources(context.sources || [])) {
-          if (source.threadId === id) data.sources[`${source.turnId}:${source.itemId}`] = source;
-        }
-        for (const [answerId, inputId] of Object.entries(old?.answers || {})) {
-          const context = old.questions[inputId];
-          if (context) data.answers[answerId] = { ...context, questions: [], sources: uniqueSources(context.sources || []) };
-        }
+    const cached = getLru(this.cache, id);
+    if (cached) return cached;
+    const file = path.join(this.directory, `${id}.json`);
+    let data = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : null;
+    if (data?.version !== 2) {
+      const old = data;
+      data = { version: 2, sources: {}, inputs: {}, turnId: null, focus: { questionIds: [] }, known: [], answers: {}, pending: {}, requests: {} };
+      // Old associations prove only message provenance, never a logical Q.
+      for (const context of Object.values(old?.questions || {})) for (const source of uniqueSources(context.sources || [])) {
+        if (source.threadId === id) data.sources[`${source.turnId}:${source.itemId}`] = source;
       }
-      this.cache.set(id, data);
+      for (const [answerId, inputId] of Object.entries(old?.answers || {})) {
+        const context = old.questions[inputId];
+        if (context) data.answers[answerId] = { ...context, questions: [], sources: uniqueSources(context.sources || []) };
+      }
     }
-    return this.cache.get(id);
+    return setLru(this.cache, id, data, this.maxHotCache);
   }
   archiveFile(id) { return path.join(this.archiveDirectory, `${id}.ndjson`); }
   hasArchive(id) {
@@ -76,23 +98,22 @@ class OfficeReplyContext {
     return this.archivePresence.get(id);
   }
   readArchive(id) {
-    if (!this.archiveCache.has(id)) {
-      const archived = { answers: Object.create(null), sources: Object.create(null) };
-      const file = this.archiveFile(id);
-      if (fs.existsSync(file)) {
-        const raw = fs.readFileSync(file, "utf8");
-        for (const line of raw.split("\n")) {
-          if (!line) continue;
-          try {
-            const entry = JSON.parse(line);
-            if (entry?.a && typeof entry.a === "object") Object.assign(archived.answers, entry.a);
-            if (entry?.s && typeof entry.s === "object") Object.assign(archived.sources, entry.s);
-          } catch { /* Ignore a truncated trailing line from an interrupted append. */ }
-        }
+    const cached = getLru(this.archiveCache, id);
+    if (cached) return cached;
+    const archived = { answers: Object.create(null), sources: Object.create(null) };
+    const file = this.archiveFile(id);
+    if (fs.existsSync(file)) {
+      const raw = fs.readFileSync(file, "utf8");
+      for (const line of raw.split("\n")) {
+        if (!line) continue;
+        try {
+          const entry = JSON.parse(line);
+          if (entry?.a && typeof entry.a === "object") Object.assign(archived.answers, entry.a);
+          if (entry?.s && typeof entry.s === "object") Object.assign(archived.sources, entry.s);
+        } catch { /* Ignore a truncated trailing line from an interrupted append. */ }
       }
-      this.archiveCache.set(id, archived);
     }
-    return this.archiveCache.get(id);
+    return setLru(this.archiveCache, id, archived, this.maxArchiveCache);
   }
   appendArchive(id, overflow) {
     const file = this.archiveFile(id);
@@ -153,14 +174,13 @@ class OfficeReplyContext {
   }
   getQuestion(id) {
     if (!/^q-[a-f0-9-]{36}$/.test(id || "")) throw new Error("Choose an existing question ID");
-    if (!this.questionCache.has(id)) {
-      const file = path.join(this.questionDirectory, `${id}.json`);
-      if (!fs.existsSync(file)) throw new Error("Question is no longer available");
-      const question = JSON.parse(fs.readFileSync(file, "utf8"));
-      if (question.id !== id || !question.summary || !question.sources?.length) throw new Error("Invalid question state");
-      this.questionCache.set(id, question);
-    }
-    return this.questionCache.get(id);
+    const cached = getLru(this.questionCache, id);
+    if (cached) return cached;
+    const file = path.join(this.questionDirectory, `${id}.json`);
+    if (!fs.existsSync(file)) throw new Error("Question is no longer available");
+    const question = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (question.id !== id || !question.summary || !question.sources?.length) throw new Error("Invalid question state");
+    return setLru(this.questionCache, id, question, this.maxQuestionCache);
   }
   describeQuestion(id) {
     const question = this.getQuestion(id), parents = [], seen = new Set([id]); let parent = question.parentQuestionId;
@@ -372,7 +392,7 @@ class OfficeReplyContext {
     const data = this.read(id);
     let archive;
     return messages.map(item => {
-      if (item.role !== "assistant") return item;
+      if (item.role !== "assistant" || item.phase === "commentary") return item;
       let replyContext = data.answers[item.id];
       if (!replyContext && this.hasArchive(id)) {
         archive ||= this.readArchive(id);

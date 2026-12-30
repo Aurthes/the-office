@@ -106,9 +106,12 @@ void main() {
   #include <colorspace_fragment>
 }`;
 
-export function GalaxyBackdrop({ system, motion }: { system: StarSystem; motion?: RefObject<SpaceMotion> }) {
+export function GalaxyBackdrop({ system, motion, paused = false }: { system: StarSystem; motion?: RefObject<SpaceMotion>; paused?: boolean }) {
   const size = useThree(state => state.size);
   const videoTexture = useRef<VideoTexture | null>(null);
+  const videoElement = useRef<HTMLVideoElement | null>(null);
+  const pausedRef = useRef(paused);
+  pausedRef.current = paused;
   // Three.js caches this dictionary with the material. Keep its identity stable
   // across resizes and system changes; update only its values before rendering.
   const uniforms = useMemo(() => ({
@@ -124,10 +127,11 @@ export function GalaxyBackdrop({ system, motion }: { system: StarSystem; motion?
     video.src = "/environments/black-hole-accretion-hq.mp4";
     const texture = new VideoTexture(video);
     texture.colorSpace = SRGBColorSpace;
+    videoElement.current = video;
     videoTexture.current = texture;
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
     const update = () => {
-      if (document.hidden || reduced.matches) video.pause();
+      if (pausedRef.current || document.hidden || reduced.matches) video.pause();
       else void video.play().catch(() => {});
     };
     update();
@@ -135,9 +139,17 @@ export function GalaxyBackdrop({ system, motion }: { system: StarSystem; motion?
     return () => {
       document.removeEventListener("visibilitychange", update); reduced.removeEventListener("change", update);
       video.pause(); video.removeAttribute("src"); video.load();
+      videoElement.current = null;
       videoTexture.current = null; texture.dispose();
     };
   }, [system.id]);
+  useEffect(() => {
+    const video = videoElement.current;
+    if (!video) return;
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
+    if (paused || document.hidden || reduced.matches) video.pause();
+    else void video.play().catch(() => {});
+  }, [paused]);
   if (system.id === "deep-space") return <>
     <color attach="background" args={["#081421"]} />
     <Stars radius={100} depth={50} count={1800} factor={15} saturation={0} fade speed={0} />

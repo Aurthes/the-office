@@ -941,6 +941,9 @@ class CodexOfficeStore {
   handle(frame) {
     const p = frame.params || {}, nativeId = p.threadId || p.thread?.id;
     if (frame.method === "thread/settings/updated") this.settingsApplied(nativeId, p.threadSettings);
+    if (nativeId && (frame.method === "thread/closed" || (frame.method === "thread/status/changed" && p.status?.type === "notLoaded"))) {
+      this.currentNativeSettings().delete(nativeId);
+    }
     if (!nativeId) return frame;
     const row = this.data.sessions.find(s => s.codexThreadId === nativeId);
     if (!row || row.revertedTurnIds?.includes(p.turnId || p.turn?.id)) return null;

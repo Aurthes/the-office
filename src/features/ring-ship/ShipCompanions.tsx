@@ -31,6 +31,7 @@ function WorkProps({ cup, cloth, bottle, bubbles, beam, sparks }: {
   cup: RefObject<THREE.Group | null>; cloth: RefObject<THREE.Mesh | null>; bottle: RefObject<THREE.Group | null>;
   bubbles: RefObject<THREE.Group | null>; beam: RefObject<THREE.LineSegments | null>; sparks: RefObject<THREE.Group | null>;
 }) {
+  const beamPositions = useMemo(() => new Float32Array(6), []);
   return <>
     <group ref={cup} visible={false} name="bartender-working-glass">
       <mesh><cylinderGeometry args={[.048, .035, .12, 16, 1, true]} /><meshStandardMaterial color="#d7eeeb" transparent opacity={.55} roughness={.2} side={THREE.DoubleSide} /></mesh>
@@ -45,7 +46,7 @@ function WorkProps({ cup, cloth, bottle, bubbles, beam, sparks }: {
       <mesh position={[.055, .12, 0]} name="stream"><cylinderGeometry args={[.004, .004, .2, 6]} /><meshBasicMaterial color="#e7c47d" transparent opacity={.65} /></mesh>
     </group>
     <group ref={bubbles} visible={false} name="washing-bubbles">{Array.from({ length: 5 }, (_, i) => <mesh key={i}><icosahedronGeometry args={[.012, 0]} /><meshBasicMaterial color="#d9fbff" transparent opacity={.55} /></mesh>)}</group>
-    <lineSegments ref={beam} visible={false} name="maintenance-scan-beam" raycast={() => {}}><bufferGeometry><bufferAttribute attach="attributes-position" args={[new Float32Array(6), 3]} /></bufferGeometry><lineBasicMaterial color="#8aefd6" transparent opacity={.55} /></lineSegments>
+    <lineSegments ref={beam} visible={false} name="maintenance-scan-beam" raycast={() => {}}><bufferGeometry><bufferAttribute attach="attributes-position" args={[beamPositions, 3]} /></bufferGeometry><lineBasicMaterial color="#8aefd6" transparent opacity={.55} /></lineSegments>
     <group ref={sparks} visible={false} name="maintenance-sparks">{Array.from({ length: 5 }, (_, i) => <mesh key={i} raycast={() => {}}><icosahedronGeometry args={[.009, 0]} /><meshBasicMaterial color="#ffda8c" /></mesh>)}</group>
   </>;
 }

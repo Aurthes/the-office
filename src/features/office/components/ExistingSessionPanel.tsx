@@ -53,6 +53,50 @@ function formatTransitionEndpoint(label: string | undefined, version: number | u
 type LoadMode = "latest" | "older" | "sync";
 const BOTTOM_TOLERANCE = 1;
 const EMPTY_ID_SET: ReadonlySet<string> = new Set();
+export const MAX_LIVE_MESSAGES = 300;
+export const MAX_SYNC_PAGES = 5;
+export const MAX_RETIRED_SEGMENTS = 2;
+export const MAX_RETIRED_MESSAGES = 120;
+
+export function trimLiveMessages(
+  messages: Message[],
+  activeTurnId: string | null,
+  max = MAX_LIVE_MESSAGES,
+): { messages: Message[]; trimmed: boolean } {
+  if (messages.length <= max) return { messages, trimmed: false };
+  const excess = messages.length - max;
+  let dropped = 0;
+  const kept: Message[] = [];
+  for (const message of messages) {
+    const protectedItem = Boolean(message.delivery || (activeTurnId && message.turnId === activeTurnId));
+    if (dropped < excess && !protectedItem) {
+      dropped++;
+      continue;
+    }
+    kept.push(message);
+  }
+  return { messages: dropped > 0 ? kept : messages, trimmed: dropped > 0 };
+}
+
+export function trimRetiredSegments(
+  segments: RetiredSegment[],
+  maxSegments = MAX_RETIRED_SEGMENTS,
+  maxMessages = MAX_RETIRED_MESSAGES,
+): RetiredSegment[] {
+  const totalMessages = segments.reduce((sum, segment) => sum + segment.messages.length, 0);
+  if (segments.length <= maxSegments && totalMessages <= maxMessages) return segments;
+  const recent = segments.slice(-maxSegments);
+  let remaining = maxMessages;
+  const kept: RetiredSegment[] = [];
+  for (let i = recent.length - 1; i >= 0; i--) {
+    if (remaining <= 0) break;
+    const segment = recent[i];
+    const sliced = segment.messages.length > remaining ? segment.messages.slice(-remaining) : segment.messages;
+    remaining -= sliced.length;
+    if (sliced.length) kept.unshift(sliced === segment.messages ? segment : { ...segment, messages: sliced });
+  }
+  return kept;
+}
 const bottom = (node: HTMLDivElement) => Math.max(0, node.scrollHeight - node.clientHeight);
 function mergeMessage(previous: Message, current: Message): Message {
   // Stream items arrive fully reconstructed. An absent receipt state on the
@@ -145,7 +189,13 @@ export function ExistingSessionPanel({ client, threadId, active = true, onReturn
   const [workActivity, setWorkActivity] = useState<import("./SessionControls").WorkActivity | null>(null);
   const [recoveryStatus, setRecoveryStatus] = useState<string | null>(null);
   const [activeTurnId, setActiveTurnId] = useState<string | null>(null);
+  const activeTurnIdRef = useRef<string | null>(null);
+  activeTurnIdRef.current = activeTurnId;
+  const activeRef = useRef(active);
+  activeRef.current = active;
   const [olderCursor, setOlderCursor] = useState<string | null>(null);
+  const [headTrimmed, setHeadTrimmed] = useState(false);
+  const headTrimmedRef = useRef(false);
   const [retired, setRetired] = useState<RetiredSegment[]>([]);
   const [historyEnd, setHistoryEnd] = useState<"start" | "unavailable" | undefined>();
   const conversationVersion = useRef<number | undefined>(undefined);
@@ -187,6 +237,10 @@ export function ExistingSessionPanel({ client, threadId, active = true, onReturn
   const touchY = useRef(0);
   const anchor = useRef<{ height: number; top: number } | null>(null);
   const load = useRef<((mode: LoadMode) => Promise<void>) | null>(null);
+  const readMetadataRef = useRef<(() => Promise<void>) | null>(null);
+  const dirtyMetadataRef = useRef(false);
+  const dirtySyncRef = useRef(false);
+  const dirtyEpochRef = useRef<string | null>(null);
   const historyEpoch = useRef<string | undefined>(undefined);
   const resetHistory = useRef<((epoch: string) => void) | null>(null);
   const onHistoryReset = useCallback((epoch: string) => { resetHistory.current?.(epoch); }, []);
@@ -209,14 +263,23 @@ export function ExistingSessionPanel({ client, threadId, active = true, onReturn
     for (const item of items) liveItems.current.set(item.id, item);
     while (liveItems.current.size > 128) liveItems.current.delete(liveItems.current.keys().next().value!);
     if (pendingReset.current) return;
+    let didTrim = false;
     setMessages(previous => {
       const next = [...previous];
       for (const item of items) {
         const index = next.findIndex(message => message.id === item.id);
         if (index < 0) next.push(item); else next[index] = mergeMessage(next[index], item);
       }
-      return items.some(item => item.role === "user" && item.clientId) ? reconcileLocalSends(next) : next;
+      const reconciled = items.some(item => item.role === "user" && item.clientId) ? reconcileLocalSends(next) : next;
+      if (!follow.current) return reconciled;
+      const bounded = trimLiveMessages(reconciled, activeTurnIdRef.current);
+      if (bounded.trimmed) didTrim = true;
+      return bounded.messages;
     });
+    if (didTrim && !headTrimmedRef.current) {
+      headTrimmedRef.current = true;
+      setHeadTrimmed(true);
+    }
   }, []);
 
   const syncScroll = useCallback(() => {
@@ -257,6 +320,7 @@ export function ExistingSessionPanel({ client, threadId, active = true, onReturn
       readVersion++; busy = false; reloadLatest = false; cursor = null;
       pendingReset.current = { runtimeIndex: currentRuntimeIndex.current, runtimeLabel: currentRuntimeLabel.current, version: conversationVersion.current, messages: messagesRef.current, following: follow.current };
       liveItems.current.clear();
+      headTrimmedRef.current = false; setHeadTrimmed(false);
       setOlderCursor(null); setActiveTurnId(null); setRecoveryStatus(null);
       anchor.current = null;
       void readPage("latest");
@@ -265,6 +329,8 @@ export function ExistingSessionPanel({ client, threadId, active = true, onReturn
     resetHistory.current = epoch => { acceptEpoch(epoch); };
     historyEpoch.current = undefined; conversationVersion.current = undefined; pendingReset.current = null;
     currentRuntimeIndex.current = 0; currentRuntimeLabel.current = undefined;
+    headTrimmedRef.current = false; setHeadTrimmed(false);
+    dirtyMetadataRef.current = false; dirtySyncRef.current = false; dirtyEpochRef.current = null;
     setRetired([]); setHistoryEnd(undefined); setVisibleVersion(undefined); setVisibleRuntimeLabel(undefined);
     setShowLatest(false);
     setData(null); setMessages([]); setOlderCursor(null); setLoaded(false); setError(""); setMetadataError("");
@@ -287,6 +353,12 @@ export function ExistingSessionPanel({ client, threadId, active = true, onReturn
       }
     };
     const readPage = async (mode: LoadMode) => {
+      if (mode === "older" && headTrimmedRef.current) {
+        headTrimmedRef.current = false;
+        setHeadTrimmed(false);
+        cursor = null;
+        return readPage("latest");
+      }
       if (stopped || (mode === "older" && !cursor)) return;
       if (busy) { if (mode !== "older") reloadLatest = true; return; }
       const readId = ++readVersion, connectionAtRead = connectionVersion;
@@ -303,7 +375,11 @@ export function ExistingSessionPanel({ client, threadId, active = true, onReturn
         if (result.threadId !== threadId) throw new Error("Session history mismatch. Please retry.");
         // Catch up to a retained timeline, paging only across the missed gap.
         // Stream bootstrap items are a cache, so use canonical history order.
+        let syncPages = 1;
+        let syncExceeded = false;
         while (mode === "sync" && previousIds.size && result.nextCursor && (result.nextPageVersion === undefined || result.nextPageVersion === result.conversationVersion) && !result.messages.some(message => previousIds.has(message.id))) {
+          if (syncPages >= MAX_SYNC_PAGES) { syncExceeded = true; break; }
+          syncPages++;
           const older = await client.call("session.history", { threadId, continuous: true, cursor: result.nextCursor, historyEpoch: historyEpoch.current }) as HistoryPage;
           if (stopped || readId !== readVersion || connectionAtRead !== connectionVersion) return;
           if (acceptEpoch(older.historyEpoch)) return;
@@ -320,7 +396,8 @@ export function ExistingSessionPanel({ client, threadId, active = true, onReturn
           if (refreshed && reset.version !== undefined) setRetired(previous => {
             const key = retiredSegmentKey(reset.runtimeIndex, reset.version!);
             const kept = previous.filter(segment => segment.key !== key);
-            return [...kept, { key, runtimeIndex: reset.runtimeIndex, runtimeLabel: reset.runtimeLabel, version: reset.version!, messages: reset.messages.filter(message => !message.delivery).map(message => ({ ...message, conversationVersion: reset.version, readOnly: true })) }].sort(compareRetiredSegments);
+            const sorted = [...kept, { key, runtimeIndex: reset.runtimeIndex, runtimeLabel: reset.runtimeLabel, version: reset.version!, messages: reset.messages.filter(message => !message.delivery).map(message => ({ ...message, conversationVersion: reset.version, readOnly: true })) }].sort(compareRetiredSegments);
+            return reset.following ? trimRetiredSegments(sorted) : sorted;
           });
           else if (!refreshed) setRetired([]); // Same-version native rewind is still destructive.
         }
@@ -350,7 +427,9 @@ export function ExistingSessionPanel({ client, threadId, active = true, onReturn
           return;
         }
         const syncedIds = new Set(result.messages.map(message => message.id));
-        const overlap = mode === "sync" && result.nextCursor !== null && messagesRef.current.some(message => syncedIds.has(message.id));
+        const overlap = mode === "sync" && !syncExceeded && result.nextCursor !== null && messagesRef.current.some(message => syncedIds.has(message.id));
+        let didTrim = false;
+        const resetTrim = mode === "latest" || syncExceeded;
         setMessages(previous => {
           if (mode !== "older") {
             const ids = new Set(result.messages.map(message => message.id));
@@ -363,18 +442,30 @@ export function ExistingSessionPanel({ client, threadId, active = true, onReturn
             // Keep unmatched messages beside their next known timeline anchor.
             const before = new Map<string, Message[]>();
             let unmatched: Message[] = [];
-            if (mode === "sync") for (const message of previous) {
+            if (mode === "sync" && !syncExceeded) for (const message of previous) {
               if (ids.has(message.id)) { before.set(message.id, unmatched); unmatched = []; }
               else unmatched.push(message);
             }
             const merged = [...page.flatMap(message => [...(before.get(message.id) || []), message]), ...unmatched];
             for (const item of merged) ids.add(item.id);
-            const keptLocal = mode === "sync" ? [] : previous.filter(message => message.delivery && !ids.has(message.id));
-            return reconcileLocalSends([...merged, ...keptLocal, ...[...liveItems.current.values()].filter(item => !ids.has(item.id) && liveBeforeRead.get(item.id) !== item)]);
+            const keptLocal = mode === "sync" && !syncExceeded ? [] : previous.filter(message => message.delivery && !ids.has(message.id));
+            const combined = reconcileLocalSends([...merged, ...keptLocal, ...[...liveItems.current.values()].filter(item => !ids.has(item.id) && liveBeforeRead.get(item.id) !== item)]);
+            if (resetTrim) return combined;
+            if (!follow.current) return combined;
+            const bounded = trimLiveMessages(combined, activeTurnIdRef.current);
+            if (bounded.trimmed) didTrim = true;
+            return bounded.messages;
           }
           const existing = new Set(previous.map(message => message.id));
           return reconcileLocalSends([...result.messages.filter(message => !existing.has(message.id)), ...previous]);
         });
+        if (resetTrim && headTrimmedRef.current) {
+          headTrimmedRef.current = false;
+          setHeadTrimmed(false);
+        } else if (didTrim && !headTrimmedRef.current) {
+          headTrimmedRef.current = true;
+          setHeadTrimmed(true);
+        }
         if (!overlap) { cursor = result.nextCursor; setHistoryEnd(result.historyEnd); }
         setOlderCursor(cursor); setLoaded(true); setError("");
       } catch (cause) {
@@ -391,24 +482,50 @@ export function ExistingSessionPanel({ client, threadId, active = true, onReturn
       }
     };
     load.current = readPage;
+    readMetadataRef.current = readMetadata;
     void readMetadata(); void readPage("latest");
     const unsubscribeRoster = client.onEvent?.(event => {
-      if (event.event === "roster.updated") void readMetadata();
-      if (event.event === "office.runtime.changed") {
-        void readMetadata();
+      if (event.event === "roster.updated" || event.event === "office.runtime.changed") {
+        if (activeRef.current) void readMetadata();
+        else dirtyMetadataRef.current = true;
       }
       if (event.event === "session.historyReset") {
         const reset = event.payload as { threadId: string; historyEpoch: string };
-        if (reset?.threadId === threadId) acceptEpoch(reset.historyEpoch);
+        if (reset?.threadId === threadId) {
+          if (activeRef.current) acceptEpoch(reset.historyEpoch);
+          else dirtyEpochRef.current = reset.historyEpoch;
+        }
       }
     });
     let connected = true;
     const unsubscribeStatus = client.onStatus?.(status => {
-      if (status === "connected" && !connected) { connectionVersion++; void readMetadata(); void readPage("sync"); }
+      if (status === "connected" && !connected) {
+        connectionVersion++;
+        if (activeRef.current) { void readMetadata(); void readPage("sync"); }
+        else { dirtyMetadataRef.current = true; dirtySyncRef.current = true; }
+      }
       connected = status === "connected";
     });
-    return () => { stopped = true; readVersion++; load.current = null; resetHistory.current = null; unsubscribeStatus?.(); unsubscribeRoster?.(); };
+    return () => { stopped = true; readVersion++; load.current = null; readMetadataRef.current = null; resetHistory.current = null; unsubscribeStatus?.(); unsubscribeRoster?.(); };
   }, [client, threadId]);
+
+  useEffect(() => {
+    if (!active) return;
+    const pendingEpoch = dirtyEpochRef.current;
+    dirtyEpochRef.current = null;
+    if (pendingEpoch) {
+      dirtySyncRef.current = false;
+      resetHistory.current?.(pendingEpoch);
+    }
+    if (dirtyMetadataRef.current) {
+      dirtyMetadataRef.current = false;
+      void readMetadataRef.current?.();
+    }
+    if (dirtySyncRef.current) {
+      dirtySyncRef.current = false;
+      void load.current?.("sync");
+    }
+  }, [active]);
 
   // Initialize the timeline before adding retained external sends, including
   // when their target chat opens after the whiteboard RPC has already finished.
@@ -438,7 +555,7 @@ export function ExistingSessionPanel({ client, threadId, active = true, onReturn
     event.currentTarget.closest("details")?.removeAttribute("open");
     setCharacterMode(mode);
   };
-  return <SessionSubagents key={threadId} client={client} threadId={threadId} enabled={subagentDiscovery}><LibraryContext.Provider value={{ departmentId: sessionDepartment(threadId, organization, gateway), scope: `${gateway}:${threadId}`, saved: librarySaved, inFlight: libraryInFlight, open: () => { setLibraryRequest(n=>n+1); setWorkspaceOpen(true); onOpenWorkspace?.(); } }}><SessionPreviewContext.Provider value={openPreview}><section className="session-panel relative flex min-h-0 min-w-0 flex-1 flex-col text-white" aria-label={data?.runtimeLabel ? `${data.runtimeLabel} session` : t("Codex session")}>
+  return <SessionSubagents key={threadId} client={client} threadId={threadId} enabled={active && subagentDiscovery}><LibraryContext.Provider value={{ departmentId: sessionDepartment(threadId, organization, gateway), scope: `${gateway}:${threadId}`, saved: librarySaved, inFlight: libraryInFlight, open: () => { setLibraryRequest(n=>n+1); setWorkspaceOpen(true); onOpenWorkspace?.(); } }}><SessionPreviewContext.Provider value={openPreview}><section className="session-panel relative flex min-h-0 min-w-0 flex-1 flex-col text-white" aria-label={data?.runtimeLabel ? `${data.runtimeLabel} session` : t("Codex session")}>
     {messageTarget ? <SessionMessageLocation client={client} target={messageTarget} onClose={onCloseMessage ?? (() => {})} headerStart={headerStart} /> : null}
     <div inert={Boolean(messageTarget) || refreshOpen} aria-hidden={Boolean(messageTarget) || refreshOpen} className="flex min-h-0 flex-1 flex-col">
     <header className="session-panel-header flex shrink-0 items-center gap-2 border-b border-white/10 px-3 py-2">
@@ -513,7 +630,7 @@ export function ExistingSessionPanel({ client, threadId, active = true, onReturn
     }} className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-3 py-3 [overflow-anchor:none] md:px-4">
       <div ref={transcriptContent} className="mx-auto w-full max-w-3xl space-y-3">
       <div className="flex min-h-8 items-center justify-center text-[10px] text-white/50">
-        {loading ? <span role="status">{t("Loading messages…")}</span> : olderCursor ? <button onClick={() => void load.current?.("older")} className="px-3 py-1 text-cyan-200">{t("↑ Load older messages")}</button> : loaded ? t(historyEnd === "unavailable" ? "Earlier history is unavailable. It may have expired or been removed." : "Start of retained history") : null}
+        {loading ? <span role="status">{t("Loading messages…")}</span> : (olderCursor || headTrimmed) ? <button onClick={() => void load.current?.("older")} className="px-3 py-1 text-cyan-200">{t("↑ Load older messages")}</button> : loaded ? t(historyEnd === "unavailable" ? "Earlier history is unavailable. It may have expired or been removed." : "Start of retained history") : null}
       </div>
       {loaded && messages.length === 0 && activeInboxIds.size === 0 ? <p className="text-center text-xs text-white/50">{t("No chat text on this page (tool activity omitted).")}{olderCursor ? t("Scroll up or use the button above to load older messages.") : ""}</p> : null}
       {retired.map((segment, index) => {

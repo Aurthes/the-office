@@ -783,6 +783,7 @@ export function OfficeScreen({
       }
     >
   >(new Map());
+  const officeAgentsListRef = useRef<OfficeAgent[]>([]);
   const deskMonitorCacheRef = useRef<
     Map<string, { agent: AgentState; monitor: OfficeDeskMonitor }>
   >(new Map());
@@ -1376,13 +1377,34 @@ export function OfficeScreen({
   }, [officeTriggerState]);
 
   useEffect(() => {
-    const timerId = window.setInterval(() => {
-      setClockTick((value) => value + 1);
-    }, 2000);
-    return () => {
-      window.clearInterval(timerId);
+    const now = Date.now();
+    let earliestExpiry = Infinity;
+    const consider = (map: Record<string, number> | undefined) => {
+      if (!map) return;
+      for (const until of Object.values(map)) {
+        if (typeof until === "number" && until > now && until < earliestExpiry) {
+          earliestExpiry = until;
+        }
+      }
     };
-  }, []);
+    consider(officeTriggerState.workingUntilByAgentId);
+    if (!sessionView) {
+      consider(officeTriggerState.manualGymUntilByAgentId);
+      consider(officeTriggerState.gymCooldownUntilByAgentId);
+      consider(officeTriggerState.streamingUntilByAgentId);
+      consider(officeTriggerState.thinkingUntilByAgentId);
+      consider(gymCooldownUntilByAgentId);
+      consider(danceUntilByAgentId);
+    }
+    if (!Number.isFinite(earliestExpiry)) return;
+    const delayMs = Math.max(50, Math.min(earliestExpiry - now + 25, 60_000));
+    const timerId = window.setTimeout(() => {
+      setClockTick((value) => value + 1);
+    }, delayMs);
+    return () => {
+      window.clearTimeout(timerId);
+    };
+  }, [clockTick, danceUntilByAgentId, gymCooldownUntilByAgentId, officeTriggerState, sessionView]);
 
   useEffect(() => {
     if (status === "connecting") {
@@ -2455,11 +2477,13 @@ export function OfficeScreen({
     setAgentEditorAgentId(null);
   }, [agentEditorAgentId, state.agents]);
 
-  const animationNowMs = Date.now();
-  const officeAnimationState = useMemo(() => ({
-    ...buildOfficeAnimationState({ state: officeTriggerState, agents: state.agents, nowMs: animationNowMs }),
-    danceUntilByAgentId,
-  }), [animationNowMs, danceUntilByAgentId, officeTriggerState, state.agents]);
+  const officeAnimationState = useMemo(() => {
+    void clockTick;
+    return {
+      ...buildOfficeAnimationState({ state: officeTriggerState, agents: state.agents, nowMs: Date.now() }),
+      danceUntilByAgentId,
+    };
+  }, [clockTick, danceUntilByAgentId, officeTriggerState, state.agents]);
 
   const { deskHoldByAgentId, githubHoldByAgentId, manualGymUntilByAgentId, phoneBoothHoldByAgentId, phoneCallByAgentId, qaHoldByAgentId, smsBoothHoldByAgentId, skillGymHoldByAgentId, textMessageByAgentId, workingUntilByAgentId, jukeboxHoldByAgentId } = officeAnimationState;
   const immediateGymHoldByAgentId = skillGymHoldByAgentId;
@@ -2851,20 +2875,22 @@ export function OfficeScreen({
   );
 
   const gymHoldByAgentId = useMemo(() => {
+    void clockTick;
+    const now = Date.now();
     const next: Record<string, boolean> = {};
     for (const agent of state.agents) {
       const agentId = agent.agentId;
       if (
         immediateGymHoldByAgentId[agentId] ||
-        (manualGymUntilByAgentId[agentId] ?? 0) > animationNowMs ||
-        (gymCooldownUntilByAgentId[agentId] ?? 0) > animationNowMs
+        (manualGymUntilByAgentId[agentId] ?? 0) > now ||
+        (gymCooldownUntilByAgentId[agentId] ?? 0) > now
       ) {
         next[agentId] = true;
       }
     }
     return next;
   }, [
-    animationNowMs,
+    clockTick,
     gymCooldownUntilByAgentId,
     immediateGymHoldByAgentId,
     manualGymUntilByAgentId,
@@ -3116,6 +3142,14 @@ export function OfficeScreen({
       return officeAgent;
     });
     officeAgentCacheRef.current = nextCache;
+    const previousList = officeAgentsListRef.current;
+    if (
+      previousList.length === nextOfficeAgents.length &&
+      nextOfficeAgents.every((agent, index) => agent === previousList[index])
+    ) {
+      return previousList;
+    }
+    officeAgentsListRef.current = nextOfficeAgents;
     return nextOfficeAgents;
   }, [
     clockTick,

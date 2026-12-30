@@ -1,6 +1,6 @@
 import { Billboard, Text } from "@react-three/drei";
 import { useFrame } from "@react-three/fiber";
-import { memo, useMemo, useRef } from "react";
+import { memo, useEffect, useMemo, useRef } from "react";
 import * as THREE from "three";
 import { createDefaultAgentAvatarProfile } from "@/lib/avatars/profile";
 import {
@@ -642,6 +642,7 @@ export const AgentModel = memo(function AgentModel({
     texture.needsUpdate = true;
     return texture;
   }, [skin]);
+  useEffect(() => () => { faceTexture.dispose(); }, [faceTexture]);
 
   const resolvedSpeechText =
     showSpeech && speechText?.trim()

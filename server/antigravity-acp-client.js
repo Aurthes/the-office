@@ -46,15 +46,29 @@ function antigravityEnvironment(options = {}) {
   return env;
 }
 
+const DEFAULT_KILL_GRACE_MS = 5_000;
+
 class AntigravityAcpClient {
   constructor(command, onMessage, onClose, options = {}) {
     this.pending = new Map();
     this.next = 0;
     this.failure = null;
+    this.killTimer = null;
+    this.killGraceMs = Number.isFinite(options?.killGraceMs) && options.killGraceMs >= 0
+      ? options.killGraceMs
+      : DEFAULT_KILL_GRACE_MS;
     const env = antigravityEnvironment({ autoCompactOverride: options?.autoCompactOverride });
     const cwd = typeof options?.cwd === "string" && options.cwd ? options.cwd : os.homedir();
     const child = this.child = spawn(command, ["acp", "--dangerously-skip-permissions"], { cwd, env, stdio: ["pipe", "pipe", "ignore"] });
-    this.exited = new Promise(resolve => { child.once("close", resolve); });
+    this.exited = new Promise(resolve => {
+      child.once("close", (...args) => {
+        if (this.killTimer) {
+          clearTimeout(this.killTimer);
+          this.killTimer = null;
+        }
+        resolve(...args);
+      });
+    });
     child.on("error", error => this.disconnect(error));
     child.on("close", () => this.disconnect(new Error("Antigravity runtime disconnected")));
     child.stdin.on("error", error => this.disconnect(error));
@@ -75,12 +89,24 @@ class AntigravityAcpClient {
     });
     this.onClose = onClose;
   }
+  get pid() {
+    return this.child?.pid ?? null;
+  }
   disconnect(error) {
     if (this.failure) return;
     this.failure = error;
     for (const { reject } of this.pending.values()) reject(error);
     this.lines.close();
-    this.child.kill();
+    try { this.child.kill("SIGTERM"); } catch {}
+    if (this.killGraceMs > 0 && this.child.exitCode === null && this.child.signalCode === null) {
+      this.killTimer = setTimeout(() => {
+        this.killTimer = null;
+        if (this.child.exitCode === null && this.child.signalCode === null) {
+          try { this.child.kill("SIGKILL"); } catch {}
+        }
+      }, this.killGraceMs);
+      this.killTimer.unref?.();
+    }
     this.onClose(this);
   }
   write(frame) {

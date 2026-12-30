@@ -2,9 +2,19 @@
 import { useEffect, useState, type ReactNode } from "react";
 
 export const SESSION_RETENTION_MS = 15 * 60 * 1000;
+export const MAX_RETAINED_INACTIVE_PANELS = 4;
 type Entry = { id: string; instance: number; inactiveAt: number | null; focusMode: boolean };
 type Cache = { activeId: string | null; sessionIds: string[]; serial: number; entries: Entry[] };
 type PanelState = { active: boolean; focusMode: boolean; onToggleFocus: () => void };
+
+function capInactiveEntries(entries: Entry[], activeId: string | null): Entry[] {
+  const evictable = entries
+    .filter(entry => entry.id !== activeId && !entry.focusMode && entry.inactiveAt !== null)
+    .sort((a, b) => (a.inactiveAt ?? 0) - (b.inactiveAt ?? 0));
+  if (evictable.length <= MAX_RETAINED_INACTIVE_PANELS) return entries;
+  const drop = new Set(evictable.slice(0, evictable.length - MAX_RETAINED_INACTIVE_PANELS).map(entry => entry.instance));
+  return entries.filter(entry => !drop.has(entry.instance));
+}
 
 export function RetainedSessionPanels({ activeId, sessionIds, renderPanel }: {
   activeId: string | null;
@@ -28,7 +38,7 @@ export function RetainedSessionPanels({ activeId, sessionIds, renderPanel }: {
       if (activeId && valid.has(activeId) && !entries.some(entry => entry.id === activeId)) {
         entries.push({ id: activeId, instance: ++serial, inactiveAt: null, focusMode: false });
       }
-      return { activeId, sessionIds, serial, entries };
+      return { activeId, sessionIds, serial, entries: capInactiveEntries(entries, activeId) };
     });
   }
 

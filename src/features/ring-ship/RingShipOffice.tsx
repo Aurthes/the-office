@@ -42,6 +42,7 @@ import { FieldCamp } from "./FieldCamp";
 import { SITE_ACTIVITIES } from "./fieldwork";
 import { advanceCrew, syncCrew, worldPoint, type MovingAgent } from "./crewMotion";
 import { BREAK_CHATTER, BREAK_ROOM, breakAction } from "./breakRoomLayout";
+import { computeCanvasFrameloop, useRenderActivity } from "./useRenderActivity";
 import { useUiText } from "@/lib/i18n/ui-language";
 import { DepartmentOverviewButton, MonitorRoomScreen, ServerRoomScreen, TaskRoomScreen } from "./MonitorRoom";
 import { TaskBoard } from "./TaskBoard";
@@ -231,10 +232,11 @@ export function CameraRig({ layout, focus, controlsRef, lookupRef, chatAgentId, 
   useFrame((_, delta) => {
     const controls = controlsRef.current;
     if (!controls) return;
+    const dt = Math.min(delta, 0.05);
     controls.autoRotate = orbitSpeed > 0 && controls.enabled && !busy && !cloneFocus && !interacting.current
       && !move.current && !followSpace.current && !npcCenter.current && !followed.current;
     // three-stdlib measures speed per 60 Hz update (1 = 6 degrees/second).
-    controls.autoRotateSpeed = orbitSpeed * delta * 10;
+    controls.autoRotateSpeed = orbitSpeed * dt * 10;
     // Auto motion has no damping tail: zero and camera handoffs stop it immediately.
     // Manual orbit retains the existing damping.
     controls.enableDamping = !busy && !controls.autoRotate;
@@ -335,6 +337,7 @@ function CrewLabel({ agent, lookupRef, placement, expanded, onOpen, deck, visibl
   const ref = useRef<THREE.Sprite>(null);
   const leader = useRef<THREE.BufferGeometry>(null);
   const leaderLine = useRef<THREE.LineSegments>(null);
+  const leaderPositions = useMemo(() => new Float32Array(6), []);
   const vectors = useMemo(() => ({ anchor: new THREE.Vector3(), up: new THREE.Vector3(), projected: new THREE.Vector3(), bottom: new THREE.Vector3() }), []);
   const t = useUiText();
   const activity = getAgentActivity(agent);
@@ -364,7 +367,7 @@ function CrewLabel({ agent, lookupRef, placement, expanded, onOpen, deck, visibl
       const smallTalk = casual && seconds % 14 < 3 ? BREAK_CHATTER[breakAction(visit)][Math.floor(seconds / 14) % 2] : "";
       const work = field ? field.time < 2.2 ? SITE_ACTIVITIES[field.phase] : "" : workChatter(agent.id, state.clock.elapsedTime * 1000);
       const bubble = t(activity.kind === "working" ? work : smallTalk);
-      const currentTexture = textureRef.current, tick = Math.floor(state.clock.elapsedTime * 10);
+      const currentTexture = textureRef.current, tick = Math.floor(state.clock.elapsedTime * 3);
       if (currentTexture && (bubble !== lastBubble.current || (!bubble && tick !== lastPaint.current))) {
         paintCrewNameplate(currentTexture.image as HTMLCanvasElement, agent, expanded, bubble, state.clock.elapsedTime * Math.PI * 2 / 3, t, casual);
         currentTexture.needsUpdate = true; lastBubble.current = bubble; lastPaint.current = tick;
@@ -393,7 +396,7 @@ function CrewLabel({ agent, lookupRef, placement, expanded, onOpen, deck, visibl
     onClick={event => { event.stopPropagation(); onOpen(agent.id); }}>
     <spriteMaterial map={texture} depthTest={false} depthWrite={false} toneMapped={false} />
   </sprite><lineSegments ref={leaderLine} frustumCulled={false} renderOrder={99}>
-    <bufferGeometry ref={leader}><bufferAttribute attach="attributes-position" args={[new Float32Array(6), 3]} /></bufferGeometry>
+    <bufferGeometry ref={leader}><bufferAttribute attach="attributes-position" args={[leaderPositions, 3]} /></bufferGeometry>
     <lineBasicMaterial color={agent.color} transparent opacity={0.6} depthTest={false} depthWrite={false} />
   </lineSegments></>;
 }
@@ -622,13 +625,21 @@ export function RingShipOffice(props: Props) {
       return cabin ? [{ id: cabin.id, name: t(["Inner ring reserve cabins", "Middle ring reserve cabins", "Outer ring reserve cabins"][ring.index]), agentIds: [] as string[], countLabel: t(" · Standby") }] : [];
     }),
   ];
+  const { hidden: documentHidden, isLeader: canvasLeader } = useRenderActivity();
+  const canvasOccluded = monitorOpen || serversOpen || todoOpen || teasersOpen || !!terminalHost || aiOpen || tasksOpen || settingsOpen || musicOpen || Boolean(props.chatExpanded);
+  const canvasFrameloop = computeCanvasFrameloop({ hidden: documentHidden, occluded: canvasOccluded, isLeader: canvasLeader });
+  const canvasPaused = canvasFrameloop !== "always";
+  const crewAgents = useMemo(
+    () => agents.filter(a => a.id !== returnFlight?.agentId && a.id !== cloneFlight?.agentId && !(cloneFlight && a.id === clonedAgentId)),
+    [agents, returnFlight?.agentId, cloneFlight, clonedAgentId],
+  );
   const button = "flex h-9 min-w-9 items-center justify-center rounded-lg border border-white/15 bg-[#122735]/90 px-2 text-xs text-[#b8cccf] hover:border-[#d7af77]/70";
   return <div ref={shipRootRef} className={`ship-office relative h-full w-full overflow-hidden bg-[#081421] text-[#deebea]${navigationOpen ? " star-navigation-active" : ""}`} data-star-system={system.id} data-navigation-phase={navigationPreview ? navigation.phase : undefined} data-ship-focused-person={props.activeChatAgentId || (currentLayout.seats[validFocus] ? validFocus : undefined)} data-ship-deck={visibleDeck} data-ship-mode={shipView ? "ship" : "deck"} data-ship-travelling={busy} data-ship-visible-crew={visibleAgents.length} data-ship-sectors={layout.allocation.sectors} data-ship-reserves={reserveCount} data-ship-projects={roster.projects.length} data-ship-placed={agents.filter(agent => layout.seats[agent.id]).length}>
     {renderProbeEnabled ? <Suspense fallback={null}><RenderProbe onShadowsChange={setProbeShadows} /></Suspense> : null}
-    <Canvas orthographic frameloop={monitorOpen || serversOpen || todoOpen || teasersOpen || !!terminalHost ? "never" : "always"} dpr={[0.85, 1.5]} camera={{ position: [25, 40, 36], zoom: 12, near: 0.1, far: 5000 }} shadows={probeShadows}
-      gl={{ antialias: true, powerPreference: "high-performance" }} onPointerMissed={() => { setLiftOpen(false); closeObject(); }} onCreated={({ gl }) => { gl.toneMapping = THREE.ACESFilmicToneMapping; gl.toneMappingExposure = 0.95; gl.domElement.dataset.shipReady = "true"; }}>
-      <GalaxyBackdrop system={system} motion={activityEnabled ? spaceMotion : undefined} />
-      {activityEnabled ? <SpaceActivity radius={layout.radius} seed={system.seed} paused={navigationOpen || busy} motion={spaceMotion} caption={spaceCaption} enabled={objectEnabled} selected={objectFocus} onSelect={inspectObject} onExpire={closeObject} /> : null}
+    <Canvas orthographic frameloop={canvasFrameloop} dpr={[0.85, 1.25]} camera={{ position: [25, 40, 36], zoom: 12, near: 0.1, far: 5000 }} shadows={probeShadows}
+      gl={{ antialias: true, powerPreference: "default" }} onPointerMissed={() => { setLiftOpen(false); closeObject(); }} onCreated={({ gl }) => { gl.toneMapping = THREE.ACESFilmicToneMapping; gl.toneMappingExposure = 0.95; gl.domElement.dataset.shipReady = "true"; }}>
+      <GalaxyBackdrop system={system} motion={activityEnabled ? spaceMotion : undefined} paused={canvasPaused} />
+      {activityEnabled ? <SpaceActivity radius={layout.radius} seed={system.seed} paused={navigationOpen || busy || canvasPaused} motion={spaceMotion} caption={spaceCaption} enabled={objectEnabled} selected={objectFocus} onSelect={inspectObject} onExpire={closeObject} /> : null}
       <Lighting radius={layout.radius} view={shipView || busy ? -1 : visibleDeck} travelling={busy} dimmed={navigationOpen && navigation.phase !== "warp"} />
       <ShipHull layout={layout} deck={visibleDeck} whole={shipView} busy={busy} />
       {decks.map((value, index) => <group key={index} position={[0, index * DECK_STEP, 0]} visible={shipView || busy || index === visibleDeck}>
@@ -650,7 +661,7 @@ export function RingShipOffice(props: Props) {
         </group>)}
         {visibleDeck === 0 && !navigationOpen ? currentLayout.cabins.filter(c => c.kind === "servers").map(cabin => <ServerRoomScreen key={cabin.id} layout={currentLayout} cabin={cabin} hosts={serverHosts} showLabels={objectEnabled && selected?.id === cabin.id} onOpen={openServers} />) : null}
       </group> : null}
-      {!busy ? <Crew agents={agents.filter(a=>a.id!==returnFlight?.agentId&&a.id!==cloneFlight?.agentId&&!(cloneFlight&&a.id===clonedAgentId))} layout={layout} visibleDeck={shipView ? -1 : visibleDeck} onDeckChange={crewDeckChanged} focus={validFocus} onOpen={open} lookupRef={crewLookupRef} chatAgentId={props.activeChatAgentId} companionsRef={companionsRef} arrivalsRef={cloneArrivals} /> : null}
+      {!busy ? <Crew agents={crewAgents} layout={layout} visibleDeck={shipView ? -1 : visibleDeck} onDeckChange={crewDeckChanged} focus={validFocus} onOpen={open} lookupRef={crewLookupRef} chatAgentId={props.activeChatAgentId} companionsRef={companionsRef} arrivalsRef={cloneArrivals} /> : null}
       {cloningCabin ? <group visible={shipView||visibleDeck===cloningCabin.deck}><CloningLab layout={layout} cabin={cloningCabin} flight={cloneFlight} resultRef={cloneResultRef} onStage={setCloneState} onComplete={cloneComplete} interactive={objectEnabled&&(shipView||visibleDeck===cloningCabin.deck)} selectedId={objectFocus?.id} onSelect={inspectObject}/></group>:null}
       {returnFlight ? <group visible={!shipView}>
         <ReturnPodJourney key={returnFlight.requestId} flight={returnFlight} resultRef={archiveResultRef} transferRef={returnTransferRef} displayDeck={visibleDeck} onStage={returnPhaseChanged} onComplete={returnComplete}/>
@@ -663,7 +674,7 @@ export function RingShipOffice(props: Props) {
     </Canvas>
     <div className="ship-alerts">
       {objectEnabled && usage.target?.provider === "codex" && usage.scoped ? <ResetCouponNotice key={usage.target.revision} client={usage.scoped} onOpen={openAiCenter} /> : null}
-      {activityEnabled ? <SpaceTrafficNotice key={system.id} motion={spaceMotion} seed={system.seed} paused={!objectEnabled} /> : null}
+      {activityEnabled ? <SpaceTrafficNotice key={system.id} motion={spaceMotion} seed={system.seed} paused={!objectEnabled || canvasPaused} /> : null}
     </div>
     <fieldset className="contents" disabled={busy||!!cloneFlight}>
     <div className="ship-heading pointer-events-none absolute left-1/2 top-5 z-10 -translate-x-1/2 text-center">

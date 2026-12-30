@@ -1,5 +1,6 @@
 "use client";
 import type { ExperienceController } from "@/features/ring-ship/useExperiencePreferences";
+import { computeCanvasFrameloop, useRenderActivity } from "@/features/ring-ship/useRenderActivity";
 
 import {
   Pencil,
@@ -2129,6 +2130,15 @@ export function RetroOffice3D({
   const activePhoneCallFlowKeyRef = useRef<string | null>(null);
   const activeTextMessageFlowKeyRef = useRef<string | null>(null);
   const boothAudioCtxRef = useRef<AudioContext | null>(null);
+  const { hidden: retroDocumentHidden, isLeader: retroCanvasLeader } = useRenderActivity();
+  const retroFrameloop = computeCanvasFrameloop({ hidden: retroDocumentHidden, occluded: false, isLeader: retroCanvasLeader });
+  useEffect(() => () => {
+    const ctx = boothAudioCtxRef.current;
+    boothAudioCtxRef.current = null;
+    if (ctx && ctx.state !== "closed") {
+      void ctx.close().catch(() => {});
+    }
+  }, []);
   const effectivePhoneBoothAgentIdRef = useRef<string | null>(null);
   const effectivePhoneCallScenarioRef = useRef<MockPhoneCallScenario | null>(
     null,
@@ -4385,7 +4395,8 @@ export function RetroOffice3D({
           <Canvas
             key={canvasResetKey}
             orthographic
-            dpr={[0.85, 1.5]}
+            frameloop={retroFrameloop}
+            dpr={[0.85, 1.25]}
             camera={{
               position: CAM_POS,
               zoom: cameraZoom,
@@ -4393,7 +4404,7 @@ export function RetroOffice3D({
               far: 100,
             }}
             shadows={{ type: THREE.PCFShadowMap }}
-            gl={{ antialias: true, powerPreference: "high-performance" }}
+            gl={{ antialias: true, powerPreference: "default" }}
             style={{ width: "100%", height: "100%" }}
             onPointerUp={() => {
               if (drag.kind === "moving") setDrag({ kind: "idle" });

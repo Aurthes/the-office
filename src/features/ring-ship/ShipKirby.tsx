@@ -73,12 +73,13 @@ export function ShipKirby({ layout, active, enabled, selectedId, onSelect, compa
       positions.needsUpdate = true; wind.current.geometry.computeBoundingSphere();
     }
   }, -.5);
+  const windPositions = useMemo(() => new Float32Array(72), []);
   return <group ref={group} name="ship-companion:kirby" position={[state.actor.position.x, .09, state.actor.position.z]} rotation={[0, state.actor.facing, 0]}
     onPointerOver={enabled ? event => { if (event.pointerType === "mouse") { event.stopPropagation(); setHovered(true); } } : undefined}
     onPointerOut={() => setHovered(false)} onClick={enabled ? event => { event.stopPropagation(); if (event.delta < 6) onSelect(objectRef.current); } : undefined}>
     <primitive object={figure.root} dispose={null} />
     <mesh ref={ring} rotation={[-Math.PI / 2, 0, 0]} visible={enabled && (hovered || selectedId === "npc:kirby")}><ringGeometry args={[.75, .81, 40]} /><meshBasicMaterial color="#ffb6dd" transparent opacity={.75} depthWrite={false} toneMapped={false} /></mesh>
     <sprite ref={bubble} visible={false} renderOrder={110} name="kirby-belly-bubble"><spriteMaterial map={bubbleTexture} transparent depthTest={false} depthWrite={false} toneMapped={false} /></sprite>
-    <lineSegments ref={wind} visible={false} name="kirby-inhale-wind"><bufferGeometry><bufferAttribute attach="attributes-position" args={[new Float32Array(72), 3]} /></bufferGeometry><lineBasicMaterial color="#fff5fb" transparent opacity={.7} depthWrite={false} /></lineSegments>
+    <lineSegments ref={wind} visible={false} name="kirby-inhale-wind"><bufferGeometry><bufferAttribute attach="attributes-position" args={[windPositions, 3]} /></bufferGeometry><lineBasicMaterial color="#fff5fb" transparent opacity={.7} depthWrite={false} /></lineSegments>
   </group>;
 }
