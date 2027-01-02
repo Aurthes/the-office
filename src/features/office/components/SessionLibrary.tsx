@@ -4,12 +4,21 @@ import { CompanyLibrary, DepartmentLibrary } from "@/features/ring-ship/Departme
 import "@/features/ring-ship/department-panel.css";
 import { CEO_ID, type OrganizationView } from "@/lib/office/organization";
 import { useUiText } from "@/lib/i18n/ui-language";
+import type { LibraryTarget } from "./SaveToLibrary";
 
 export function sessionDepartment(threadId: string, organization?: OrganizationView, gateway?: string) {
   const state = organization?.departmentAssetsState;
   if (state && gateway && (state.scope !== gateway.trim() || !state.ready)) return null;
   const person = organization?.people.find(person => person.id === threadId);
   return person && person.id !== CEO_ID ? person.departmentId || null : null;
+}
+
+export function sessionLibraryTarget(threadId: string, organization?: OrganizationView, gateway?: string): LibraryTarget | null {
+  if (!organization) return null;
+  const state = organization.departmentAssetsState;
+  if (state && (!state.ready || (gateway && state.scope !== gateway.trim()))) return null;
+  const departmentId = sessionDepartment(threadId, organization, gateway);
+  return departmentId ? { scope: "department", departmentId } : { scope: "company" };
 }
 export function SessionLibrary({ threadId, organization, gateway }: { threadId: string; organization?: OrganizationView; gateway?: string }) {
   const t = useUiText();

@@ -87,6 +87,7 @@ export const ZH_CN: Record<string, string> = {
   "Result": "结果",
   "Progress": "过程",
   "Save to Library": "保存到资料库",
+  "Save to Company Library": "保存到公司资料库",
   "Open Library": "打开资料库",
   "Preview snapshot is not available to save yet.": "当前预览内容尚无法保存。",
   "Delivery unconfirmed": "投递未确认",

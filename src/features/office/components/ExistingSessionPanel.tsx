@@ -11,7 +11,7 @@ import type { SessionVoiceController } from "./useSessionVoice";
 import { SessionControls, type LiveSessionItem, type SessionClient } from "./SessionControls";
 import { SessionPreviewContext } from "./SessionPreviewContext";
 import { LibraryContext } from "./SaveToLibrary";
-import { SessionLibrary, sessionDepartment } from "./SessionLibrary";
+import { SessionLibrary, sessionLibraryTarget } from "./SessionLibrary";
 import { SessionRefresh, type RefreshIntent } from "./SessionRefresh";
 import { SessionToolbox } from "./SessionToolbox";
 import { WorkspaceMenu } from "./WorkspaceMenu";
@@ -555,7 +555,7 @@ export function ExistingSessionPanel({ client, threadId, active = true, onReturn
     event.currentTarget.closest("details")?.removeAttribute("open");
     setCharacterMode(mode);
   };
-  return <SessionSubagents key={threadId} client={client} threadId={threadId} enabled={active && subagentDiscovery}><LibraryContext.Provider value={{ departmentId: sessionDepartment(threadId, organization, gateway), scope: `${gateway}:${threadId}`, saved: librarySaved, inFlight: libraryInFlight, open: () => { setLibraryRequest(n=>n+1); setWorkspaceOpen(true); onOpenWorkspace?.(); } }}><SessionPreviewContext.Provider value={openPreview}><section className="session-panel relative flex min-h-0 min-w-0 flex-1 flex-col text-white" aria-label={data?.runtimeLabel ? `${data.runtimeLabel} session` : t("Codex session")}>
+  return <SessionSubagents key={threadId} client={client} threadId={threadId} enabled={active && subagentDiscovery}><LibraryContext.Provider value={{ target: sessionLibraryTarget(threadId, organization, gateway), scope: `${gateway}:${threadId}`, saved: librarySaved, inFlight: libraryInFlight, open: () => { setLibraryRequest(n=>n+1); setWorkspaceOpen(true); onOpenWorkspace?.(); } }}><SessionPreviewContext.Provider value={openPreview}><section className="session-panel relative flex min-h-0 min-w-0 flex-1 flex-col text-white" aria-label={data?.runtimeLabel ? `${data.runtimeLabel} session` : t("Codex session")}>
     {messageTarget ? <SessionMessageLocation client={client} target={messageTarget} onClose={onCloseMessage ?? (() => {})} headerStart={headerStart} /> : null}
     <div inert={Boolean(messageTarget) || refreshOpen} aria-hidden={Boolean(messageTarget) || refreshOpen} className="flex min-h-0 flex-1 flex-col">
     <header className="session-panel-header flex shrink-0 items-center gap-2 border-b border-white/10 px-3 py-2">

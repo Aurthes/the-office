@@ -4,7 +4,7 @@ import { useUiText } from "@/lib/i18n/ui-language";
 
 import { SessionPreviewContext } from "@/features/office/components/SessionPreviewContext";
 import { SessionAssetPreview } from "@/features/office/components/SessionMarkdown";
-import { LibraryContext, invalidateLibrary } from "@/features/office/components/SaveToLibrary";
+import { LibraryContext, invalidateLibrary, libraryTargetKey, resolveLibraryTarget } from "@/features/office/components/SaveToLibrary";
 import type { SessionAsset } from "@/features/office/components/SessionControls";
 
 type Entry = { id: string; name: string; createdAt: string } & (
@@ -89,10 +89,14 @@ function Library({ url, departmentId }: { url: string; departmentId?: string }) 
       if(!result.deleted)throw new Error("Could not delete entry. Try again.");
       if(scope.current!==target)return;
       setEntries(previous=>(previous||[]).filter(row=>row.id!==entry.id));
-      if (departmentId) {
-        if (library?.departmentId === departmentId) library.saved.clear();
-        invalidateLibrary(departmentId);
+      const currentTarget = departmentId
+        ? ({ scope: "department", departmentId } as const)
+        : ({ scope: "company" } as const);
+      const contextTarget = resolveLibraryTarget(library);
+      if (contextTarget && libraryTargetKey(contextTarget) === libraryTargetKey(currentTarget)) {
+        library?.saved.clear();
       }
+      invalidateLibrary(currentTarget);
       if(preview?.source==="library:"+entry.id)setPreview(null);
       setNotice(result.cleanupPending?"Entry removed; stored copy cleanup is pending.":"Deleted");
     }catch(cause){if(scope.current===target)setError(cause instanceof Error?cause.message:"Could not delete entry. Try again.");}

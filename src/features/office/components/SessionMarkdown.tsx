@@ -10,7 +10,7 @@ import { useUiText } from "@/lib/i18n/ui-language";
 import { SessionPreviewContext } from "./SessionPreviewContext";
 import { SessionTaskContext } from "./SessionTaskContext";
 import { markdownCodeComponents, MarkdownCodeBlock } from "@/components/markdown-code-block";
-import { SaveToLibrary, LibraryContext } from "./SaveToLibrary";
+import { SaveToLibrary, LibraryContext, resolveLibraryTarget } from "./SaveToLibrary";
 export { visibleUserText };
 
 function AssetImage({ src, name, onOpen, fullSize = false, thumbnail = false }: { src: string; name: string; onOpen: () => void; fullSize?: boolean; thumbnail?: boolean }) {
@@ -96,7 +96,7 @@ export function SessionAssetPreview({ asset, onClose, embedded = false }: { asse
       <a href={asset.url} download={asset.name} className="shrink-0 rounded-lg px-3 py-3 text-xs text-white/60">{t("Download")}</a>
     </header>
     {asset.kind === "html" ? <div className="relative min-h-0 flex-1">
-      <iframe ref={htmlFrame} key={htmlRetry} src={asset.url + (asset.url.includes("?") ? "&" : "?") + ("preview=1" + (library?.departmentId ? "&snapshot=1" : ""))} title={asset.name} sandbox="allow-scripts" referrerPolicy="no-referrer" onLoad={() => { setHtmlLoading(false); htmlFrame.current?.contentWindow?.postMessage("claw3d:snapshot-request", "*"); }} className="h-full w-full border-0 bg-[#111923]" />
+      <iframe ref={htmlFrame} key={htmlRetry} src={asset.url + (asset.url.includes("?") ? "&" : "?") + ("preview=1" + (resolveLibraryTarget(library) ? "&snapshot=1" : ""))} title={asset.name} sandbox="allow-scripts" referrerPolicy="no-referrer" onLoad={() => { setHtmlLoading(false); htmlFrame.current?.contentWindow?.postMessage("claw3d:snapshot-request", "*"); }} className="h-full w-full border-0 bg-[#111923]" />
       {error ? <p role="alert" className="absolute bottom-2 left-2 right-2 rounded bg-[#111923] px-3 py-2 text-xs text-amber-100">{t(error)}</p> : null}
       {htmlLoading ? <div className="absolute inset-0 flex items-center justify-center bg-[#111923] px-6 text-center">
         <div className="max-w-sm space-y-3">
