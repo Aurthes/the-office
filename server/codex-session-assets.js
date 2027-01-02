@@ -27,15 +27,16 @@ function localPath(source, baseDir) {
   } catch { return null; }
 }
 
-function referenceForPath(source, { key = process.env.CLAW3D_GATEWAY_TOKEN, baseDir, label } = {}) {
+function referenceForPath(source, { key = process.env.CLAW3D_GATEWAY_TOKEN, baseDir, label, allowAny = false } = {}) {
   if (!key) return null;
   const requested = localPath(source, baseDir);
   if (!requested) return null;
   // Pin symlink resolution when the reference is issued, not when it is opened.
   let resolved; try { resolved = fs.realpathSync(requested); } catch { resolved = requested; }
-  const mime = mimeForPath(resolved);
+  const knownMime = mimeForPath(resolved);
+  const mime = knownMime || (allowAny ? "application/octet-stream" : null);
   if (!mime) return null;
-  const payload = Buffer.from(JSON.stringify({ path: resolved, mime })).toString("base64url");
+  const payload = Buffer.from(JSON.stringify({ path: resolved, mime, ...(!knownMime && allowAny ? { any: true } : {}) })).toString("base64url");
   return { source, name: label || path.basename(requested), kind: mime.startsWith("image/") ? "image" : mime === "text/html" ? "html" : mime === "text/markdown" ? "markdown" : "file", url: `/api/session-assets?ref=${payload}.${sign(payload, key)}` };
 }
 
@@ -86,7 +87,8 @@ async function readSessionAsset(reference, key = process.env.CLAW3D_GATEWAY_TOKE
   const [payload, signature] = reference.split(".");
   if (!crypto.timingSafeEqual(Buffer.from(signature), Buffer.from(sign(payload, key)))) throw new Error("Invalid file reference");
   const asset = JSON.parse(Buffer.from(payload, "base64url").toString());
-  if (!path.isAbsolute(asset.path) || mimeForPath(asset.path) !== asset.mime) throw new Error("Unsupported file");
+  const expectedMime = mimeForPath(asset.path) || (asset.any === true ? "application/octet-stream" : null);
+  if (!path.isAbsolute(asset.path) || expectedMime !== asset.mime) throw new Error("Unsupported file");
   if (await fsp.realpath(asset.path) !== asset.path) throw new Error("File location changed");
   const file = await fsp.open(asset.path, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
   try {

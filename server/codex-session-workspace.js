@@ -4,6 +4,8 @@ const path = require("node:path");
 const { referenceForPath } = require("./codex-session-assets");
 
 const FILE_BYTES = 256 * 1024;
+const MAX_ASSET_BYTES = 20 * 1024 * 1024;
+const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
 
 class CodexSessionWorkspace {
   constructor(client, options = {}) {
@@ -35,11 +37,27 @@ class CodexSessionWorkspace {
     if (!stat.isFile()) throw new Error("Not a regular file");
     const asset = referenceForPath(target.resolved);
     if (asset) return { path: target.relative, asset };
-    if (stat.size > FILE_BYTES) throw new Error("File is too large for inline preview (256 KB)");
+    if (stat.size > MAX_ASSET_BYTES) throw new Error("File is too large (max 20 MB)");
+    const rawAsset = () => referenceForPath(target.resolved, { allowAny: true });
+    if (stat.size > FILE_BYTES || path.extname(target.resolved).toLowerCase() === ".pdf") {
+      const binary = rawAsset();
+      if (binary) return { path: target.relative, asset: binary };
+      if (stat.size > FILE_BYTES) throw new Error("File is too large for inline preview (256 KB)");
+    }
     const result = await this.client.call("fs/readFile", { path: target.resolved });
     const bytes = Buffer.from(result.dataBase64, "base64");
-    if (bytes.length > FILE_BYTES || bytes.includes(0)) throw new Error("This file cannot be shown as text");
-    return { path: target.relative, content: bytes.toString("utf8") };
+    if (bytes.length > FILE_BYTES || bytes.includes(0)) {
+      const binary = rawAsset();
+      if (binary) return { path: target.relative, asset: binary };
+      throw new Error("This file cannot be shown as text");
+    }
+    try {
+      return { path: target.relative, content: utf8Decoder.decode(bytes) };
+    } catch {
+      const binary = rawAsset();
+      if (binary) return { path: target.relative, asset: binary };
+      throw new Error("This file cannot be shown as text");
+    }
   }
 }
 module.exports = { CodexSessionWorkspace };

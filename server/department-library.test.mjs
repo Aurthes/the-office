@@ -168,6 +168,16 @@ test("legacy index archives derive distinct real titles, preview exact permanent
   }
   restart();const rows=(await (await request(A)).json()).entries;assert.equal(rows.length,4);assert.deepEqual(new Set(rows.map(x=>x.title)),new Set(saved.map(x=>x.title)));
   const other=await (await post(A+'?name=binary.pdf','application/octet-stream','binary')).json();assert.equal((await request(A+'/'+other.entry.id+'?preview=1')).status,415);
+  const pngBytes=Buffer.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a,0x00,0xff,0xfe]);
+  const img=await (await post(A+'?name=chart.png','application/octet-stream',pngBytes)).json();
+  assert.equal(img.entry.previewKind,'image');
+  const imgPreview=await request(A+'/'+img.entry.id+'?preview=1');
+  assert.equal(imgPreview.status,200);
+  assert.equal(imgPreview.headers.get('content-type'),'image/png');
+  assert.equal(imgPreview.headers.get('content-security-policy'),'sandbox');
+  assert.deepEqual(Buffer.from(await imgPreview.arrayBuffer()),pngBytes);
+  assert.equal((await request(A+'/'+img.entry.id+'?format=json')).status,415);
+  assert.deepEqual(Buffer.from(await (await request(A+'/'+img.entry.id)).arrayBuffer()),pngBytes);
 });
 
 // New mutation/legacy cases use isolated loopback HTTP; 5s hard connection budget, not a unit timing claim.

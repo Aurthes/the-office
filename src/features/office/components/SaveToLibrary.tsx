@@ -45,15 +45,63 @@ export function invalidateLibrary(target: string | LibraryTarget) {
 
 export const LibraryContext = createContext<LibraryContextValue | null>(null);
 
-export function SaveToLibrary({ name, content }: { name: string; content: string | null }) {
+const MAX_LIBRARY_BYTES = 20 * 1024 * 1024;
+
+export type SaveToLibraryProps = {
+  name: string;
+  content?: string | null;
+  sourceUrl?: string | null;
+  loadBytes?: (() => Promise<Blob | ArrayBuffer | Uint8Array>) | null;
+};
+
+async function toRawBlob(source: { content?: string | null; sourceUrl?: string | null; loadBytes?: (() => Promise<Blob | ArrayBuffer | Uint8Array>) | null }): Promise<Blob> {
+  if (source.content !== undefined && source.content !== null) {
+    return new Blob([source.content]);
+  }
+  if (source.loadBytes) {
+    const loaded = await source.loadBytes();
+    if (loaded instanceof Blob) return loaded;
+    if (loaded instanceof ArrayBuffer) return new Blob([loaded], { type: "application/octet-stream" });
+    const copy = new Uint8Array(loaded.byteLength);
+    copy.set(loaded);
+    return new Blob([copy], { type: "application/octet-stream" });
+  }
+  if (source.sourceUrl) {
+    const response = await fetch(source.sourceUrl, { credentials: "same-origin", cache: "no-store" });
+    if (!response.ok) {
+      const failed = await response.json().catch(() => null);
+      throw new Error(failed?.error || "Could not read file.");
+    }
+    const contentLength = response.headers?.get?.("content-length");
+    if (contentLength && /^\d+$/.test(contentLength) && Number(contentLength) > MAX_LIBRARY_BYTES) {
+      throw new Error("File copy exceeds 20 MB.");
+    }
+    const buffer = await response.arrayBuffer();
+    return new Blob([buffer], { type: "application/octet-stream" });
+  }
+  throw new Error("Preview snapshot is not available to save yet.");
+}
+
+export function SaveToLibrary({ name, content = null, sourceUrl = null, loadBytes = null }: SaveToLibraryProps) {
   const t = useUiText(), context = useContext(LibraryContext), [busy, setBusy] = useState(false), [saved, setSaved] = useState<string | null>(null), [alreadySaved, setAlreadySaved] = useState<string | null>(null), [error, setError] = useState<{ key: string; message: string } | null>(null);
   const pending = useRef(false), current = useRef("");
   const [fingerprint, setFingerprint] = useState<{ content: string; hash: string } | null>(null);
   const target = resolveLibraryTarget(context);
   const targetKey = target ? libraryTargetKey(target) : null;
-  useEffect(() => { let cancelled = false; if (content !== null) void crypto.subtle.digest('SHA-256', new TextEncoder().encode(content)).then(value => { if (!cancelled) setFingerprint({ content, hash: Array.from(new Uint8Array(value), b => b.toString(16).padStart(2, '0')).join('') }); }).catch(() => { if (!cancelled) setFingerprint(null); }); return () => { cancelled = true; }; }, [content]);
-  const ready = content !== null && fingerprint?.content === content;
-  const key = JSON.stringify([context?.scope, targetKey, name, ready ? fingerprint?.hash : null]);
+  const hasText = content !== null;
+  const hasBinarySource = !hasText && Boolean(sourceUrl || loadBytes);
+  useEffect(() => {
+    let cancelled = false;
+    if (content !== null) {
+      void crypto.subtle.digest('SHA-256', new TextEncoder().encode(content)).then(value => {
+        if (!cancelled) setFingerprint({ content, hash: Array.from(new Uint8Array(value), b => b.toString(16).padStart(2, '0')).join('') });
+      }).catch(() => { if (!cancelled) setFingerprint(null); });
+    }
+    return () => { cancelled = true; };
+  }, [content]);
+  const ready = hasText ? fingerprint?.content === content : hasBinarySource;
+  const identity = hasText ? (ready ? fingerprint?.hash : null) : sourceUrl ? `url:${sourceUrl}` : loadBytes ? `loader:${name}` : null;
+  const key = JSON.stringify([context?.scope, targetKey, name, identity]);
   useLayoutEffect(() => { current.current = key; }, [key]);
   useEffect(() => { const promise = context?.inFlight.get(key); if (!promise) return; let active = true; void promise.then(error => { if (active) { setBusy(false); if (error) setError({ key, message: error }); if (context?.saved.has(key)) setSaved(key); } }); return () => { active = false; }; }, [context, key]);
   useEffect(() => {
@@ -72,19 +120,20 @@ export function SaveToLibrary({ name, content }: { name: string; content: string
     return () => window.removeEventListener("claw3d:library-deleted", deleted);
   }, [context, targetKey]);
   async function save() {
-    if (!context || context.inFlight.has(key) || pending.current || !ready || content === null || !target || !targetKey) return;
+    if (!context || context.inFlight.has(key) || pending.current || !ready || !target || !targetKey) return;
     const version = key, deletionVersion = deletionVersions.get(targetKey) || 0;
     pending.current = true; setBusy(true); setError(null);
     let release!: (error: string | null) => void; let failure: string | null = null;
     const finished = new Promise<string | null>(resolve => { release = resolve; });
     context.inFlight.set(version, finished);
     try {
-      const blob = new Blob([content]);
-      if (blob.size > 20 * 1024 * 1024) throw new Error("File copy exceeds 20 MB.");
+      const blob = content !== null ? new Blob([content]) : await toRawBlob({ sourceUrl, loadBytes });
+      if (blob.size > MAX_LIBRARY_BYTES) throw new Error("File copy exceeds 20 MB.");
       const endpoint = target.scope === "company"
         ? "/api/office/company-library"
         : "/api/office/department-library/" + encodeURIComponent(target.departmentId);
-      const response = await fetch(endpoint + "?" + new URLSearchParams({ name: documentName(name, content) }), { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: blob });
+      const uploadName = content !== null ? documentName(name, content) : name;
+      const response = await fetch(endpoint + "?" + new URLSearchParams({ name: uploadName }), { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: blob });
       const result = await response.json();
       if (!response.ok || !result.entry) throw new Error(result.error || 'Could not save document.');
       if ((deletionVersions.get(targetKey) || 0) !== deletionVersion) return;

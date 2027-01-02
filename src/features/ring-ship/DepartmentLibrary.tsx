@@ -8,7 +8,7 @@ import { LibraryContext, invalidateLibrary, libraryTargetKey, resolveLibraryTarg
 import type { SessionAsset } from "@/features/office/components/SessionControls";
 
 type Entry = { id: string; name: string; createdAt: string } & (
-  { kind: "link"; url: string } | { kind: "file"; size: number; title?: string; previewKind?: "html" | "markdown" | "text" }
+  { kind: "link"; url: string } | { kind: "file"; size: number; title?: string; previewKind?: "html" | "markdown" | "text" | "image" }
 );
 async function readJson<T>(url: string, options?: RequestInit): Promise<T> {
   const response = await fetch(url, { cache: "no-store", ...options });
@@ -34,8 +34,9 @@ function Library({ url, departmentId }: { url: string; departmentId?: string }) 
   useLayoutEffect(()=>{scope.current=url;return()=>{scope.current=null;};},[url]);
   const [loadedScope,setLoadedScope]=useState("");
   function open(entry: Entry) {
-    if(entry.kind!=="file"||!entry.previewKind)return;
-    const asset:SessionAsset={source:"library:"+entry.id,name:entry.title||entry.name,kind:entry.previewKind==="html"?"html":"markdown",plainText:entry.previewKind==="text",archived:true,url:url+"/"+entry.id};
+    if(entry.kind!=="file")return;
+    const kind: SessionAsset["kind"] = entry.previewKind==="html" ? "html" : entry.previewKind==="image" ? "image" : entry.previewKind==="markdown" || entry.previewKind==="text" ? "markdown" : "file";
+    const asset:SessionAsset={source:"library:"+entry.id,name:entry.title||entry.name,kind,plainText:entry.previewKind==="text",archived:true,url:url+"/"+entry.id+(kind==="image"?"?preview=1":"")};
     if(sidePreview)sidePreview(asset);else setPreview(asset);
   }
   const [entries, setEntries] = useState<Entry[] | null>(null);
@@ -122,7 +123,7 @@ function Library({ url, departmentId }: { url: string; departmentId?: string }) 
       {busy ? <p role="status">{t("Saving…")}</p> : null}
       {entries.length === 0 ? <p>{t("This library is empty.")}</p> : <ul>
         {entries.map(entry => <li key={entry.id}>
-          {entry.kind==="file"&&entry.previewKind ? <button type="button" className="min-h-11 min-w-0 text-left break-words text-cyan-100 underline" onClick={()=>open(entry)}>{entry.title||entry.name}</button> : <strong>{entry.name}</strong>}
+          {entry.kind==="file" ? <button type="button" className="min-h-11 min-w-0 text-left break-words text-cyan-100 underline" onClick={()=>open(entry)}>{entry.title||entry.name}</button> : <strong>{entry.name}</strong>}
           {entry.kind==="file"&&<small className="w-full break-words">{entry.name} · {entry.createdAt} · {entry.id.slice(0,8)}</small>}
           {entry.kind === "link" ? <a href={entry.url} target="_blank" rel="noopener noreferrer">{t("Open external link")}</a> :
             <a href={url + "/" + entry.id} download>{t("Download")}</a>}

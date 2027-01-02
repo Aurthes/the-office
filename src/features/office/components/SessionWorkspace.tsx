@@ -108,7 +108,7 @@ export function SessionWorkspace({ client, threadId, active = true, asset, asset
         <h3 className="text-sm font-medium">{t("Use the original Codex browser")}</h3>
         <p className="text-sm leading-6 text-white/55">{t("Open this chat in Codex, then use its browser tabs. Your existing pages and sign-ins stay there.")}</p>
         <a className="session-workspace-link" href={`codex://threads/${encodeURIComponent(threadId)}`}><ExternalLink size={15} />{t("Open in Codex")}</a>
-      </div> : asset ? <SessionAssetPreview key={asset.url} asset={asset} embedded onClose={() => { onSelectAsset(null); setFile(null); setTab("files"); }} /> : file?.content !== undefined ? <>
+      </div> : (asset || file?.asset) ? <SessionAssetPreview key={(asset || file?.asset)!.url} asset={(asset || file?.asset)!} embedded onClose={() => { onSelectAsset(null); setFile(null); setTab("files"); }} /> : file?.content !== undefined ? <>
         <div className="session-workspace-toolbar"><span className="min-w-0 flex-1 truncate text-xs text-white/55" title={file.path}>{file.path}</span><button type="button" disabled={busy} aria-label={t("Reload file")} onClick={() => void read(file.path)}><RefreshCw size={14} /></button></div>
         <SaveToLibrary name={file.path.split("/").pop() || "document.txt"} content={file.content} /><pre className="m-0 min-h-0 flex-1 overflow-auto p-4 text-xs leading-6 text-white/80"><code>{file.content}</code></pre>
       </> : <div className="min-h-0 flex-1 overflow-auto p-3">

@@ -10,6 +10,7 @@ const WebSocket = require("ws");
 const { loadUpstreamGatewaySettings } = require("./studio-settings");
 
 const MiB = 1024 * 1024;
+const IMAGE_MIME = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp" };
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const departmentId = id => id === "open-workspace" || UUID.test(id);
 const companyFolder = "company";
@@ -291,15 +292,24 @@ function createDepartmentLibrary({
     if (file.size !== entry.size) { fs.closeSync(file.fd); missing(); }
     const info=describeFile(folder,entry,file);
     if(url.searchParams.get('format')==='json') {
-      try {if(!info.previewKind)fail(415,'Preview unavailable for this file. Download it instead.');
+      try {if(!["html","markdown","text"].includes(info.previewKind))fail(415,'Preview unavailable for this file. Download it instead.');
         const bytes=await new Promise((resolve,reject)=>fs.readFile(file.fd,(error,bytes)=>error?reject(error):resolve(bytes)));if(bytes.length!==entry.size)missing();
         return json(res,200,{content:bytes.toString('utf8'),assets:[],kind:info.previewKind,title:info.title||entry.name});
       }finally{fs.closeSync(file.fd);}
     }
     if(url.searchParams.get('preview')==='1') {
-      if(info.previewKind!=='html'){fs.closeSync(file.fd);fail(415,'Preview unavailable for this file.');}
-      res.writeHead(200,{...noStore,'Content-Type':'text/html; charset=utf-8','Content-Length':file.size,'Content-Security-Policy':HTML_POLICY});
-      await pipeline(fs.createReadStream(null,{fd:file.fd}),res);return;
+      if(info.previewKind==='html') {
+        res.writeHead(200,{...noStore,'Content-Type':'text/html; charset=utf-8','Content-Length':file.size,'Content-Security-Policy':HTML_POLICY});
+        await pipeline(fs.createReadStream(null,{fd:file.fd}),res);return;
+      }
+      if(info.previewKind==='image') {
+        const mime = IMAGE_MIME[entry.name.toLowerCase().split('.').pop()];
+        if(mime) {
+          res.writeHead(200,{...noStore,'Content-Type':mime,'Content-Length':file.size,'Content-Security-Policy':'sandbox'});
+          await pipeline(fs.createReadStream(null,{fd:file.fd}),res);return;
+        }
+      }
+      fs.closeSync(file.fd);fail(415,'Preview unavailable for this file.');
     }
     const name = encodeURIComponent(entry.name).replace(/['()*]/g, char => "%" + char.charCodeAt(0).toString(16));
     res.writeHead(200, { ...noStore, "Content-Type": "application/octet-stream", "Content-Length": file.size,

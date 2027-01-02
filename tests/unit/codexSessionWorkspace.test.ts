@@ -36,5 +36,35 @@ describe("native Codex workspace", () => {
     fs.symlinkSync(os.homedir(), path.join(b, "escape"));
     await expect(workspace.files(f.row, "escape", b)).rejects.toThrow("outside");
   });
+  it("returns signed raw file assets for workspace binary, PDF, and large files up to 20 MiB while enforcing the 20 MiB cap", async () => {
+    const { readSessionAsset } = require("../../server/codex-session-assets.js");
+    const { root, row, client, workspace } = setup();
+    const prior = process.env.CLAW3D_GATEWAY_TOKEN;
+    process.env.CLAW3D_GATEWAY_TOKEN = "test-only";
+    try {
+      const rawBytes = Buffer.from([0x25, 0x50, 0x44, 0x46, 0x00, 0xff, 0xfe, 0x80]);
+      fs.writeFileSync(path.join(root, "report.pdf"), rawBytes);
+      fs.writeFileSync(path.join(root, "data.bin"), rawBytes);
+      fs.writeFileSync(path.join(root, "big.csv"), Buffer.alloc(300_000, 65));
+      client.call.mockImplementation(async (method: string, params: unknown) => {
+        if (method === "fs/readFile") return { dataBase64: fs.readFileSync((params as { path: string }).path).toString("base64") };
+        return { entries: [] };
+      });
+      for (const name of ["report.pdf", "data.bin", "big.csv"]) {
+        const res = await workspace.file(row, name);
+        expect(res.asset).toMatchObject({ kind: "file", name, url: expect.stringContaining("/api/session-assets?ref=") });
+        const ref = new URL(res.asset.url, "http://localhost").searchParams.get("ref");
+        const read = await readSessionAsset(ref, "test-only");
+        expect(Buffer.compare(read.bytes, fs.readFileSync(path.join(root, name)))).toBe(0);
+      }
+      const huge = path.join(root, "huge.bin");
+      fs.writeFileSync(huge, "");
+      fs.truncateSync(huge, 20 * 1024 * 1024 + 1);
+      await expect(workspace.file(row, "huge.bin")).rejects.toThrow("too large");
+    } finally {
+      if (prior === undefined) delete process.env.CLAW3D_GATEWAY_TOKEN;
+      else process.env.CLAW3D_GATEWAY_TOKEN = prior;
+    }
+  });
 
 });
